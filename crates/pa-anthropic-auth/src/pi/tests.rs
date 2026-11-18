@@ -82,6 +82,8 @@ fn send(case: &Case, index: usize, settings: &serde_json::Value) -> (CapturedReq
         case.identity.device_id.as_deref().expect("a device id"),
     );
     write_pi_settings(&source, settings);
+    // The goldens were recorded claiming 2.1.280.
+    source.keepalive().pin_version("2.1.280");
     pa_core::auth::install_credential_source(&provider, source.clone());
     pa_ai::request_hooks::install_request_hooks(&provider, "test", source.clone());
     let (base, requests) = messages_endpoint(vec![(200, Vec::new(), OK_STREAM)]);

@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 
 use anthropic::quota::{is_quota_bearing_header_frame, normalize_quota_headers};
 use anthropic::refresh::{RefreshFailure, classify_refresh_failure};
+use anthropic::retry::{is_claude_code_version_too_old_error, required_claude_code_version};
 use anthropic::{AccountStore, SharedRefreshOptions};
 use pa_ai::request_hooks::{
     Admission,
@@ -253,6 +254,43 @@ impl SharedStoreSource {
         self.reread_store_token(rejected)
     }
 
+    /// After a 400 that gates the model on a newer Claude Code
+    /// (`claude_code_version_too_old`): raise the claimed version and re-send
+    /// with the same token, when the version moved. Any other 400 is
+    /// reported as it is.
+    fn retry_after_version_gate(&self, rejected: &RejectedRequest<'_>) -> Option<String> {
+        if !self.served(rejected.api_key)
+            || !is_claude_code_version_too_old_error(rejected.status, rejected.body)
+        {
+            return None;
+        }
+        let required = required_claude_code_version(rejected.body);
+        let claimed = self.claude_code_version();
+        let raised = block_on_own_runtime(
+            self.keepalive()
+                .raise_version_after_gate(required, chrono::Utc::now()),
+        )
+        .unwrap_or(false);
+        if raised {
+            tracing::info!(
+                model = rejected.model.id.as_str(),
+                claimed = claimed.as_str(),
+                required,
+                now = self.claude_code_version().as_str(),
+                "Anthropic gated the model on a newer Claude Code; re-sending with the raised version"
+            );
+            Some(rejected.api_key.to_string())
+        } else {
+            tracing::warn!(
+                model = rejected.model.id.as_str(),
+                claimed = claimed.as_str(),
+                required,
+                "Anthropic gated the model on a newer Claude Code and the claimed version could not be raised"
+            );
+            None
+        }
+    }
+
     /// After a 401, re-read the store's current token: a tool that shares the
     /// store (Claude Code) may have rotated a fresh one in. `Some` only when it
     /// differs from the rejected token - otherwise there is nothing new to try.
@@ -308,6 +346,8 @@ impl ProviderRequestHooks for SharedStoreSource {
             log_send(model, request.api_key, None, "unserved");
             return Admission::Send;
         }
+        // `prepare` claims the version this read leaves current.
+        self.keepalive().read_version_once();
         self.counts
             .last_context_bytes
             .store(request.context_bytes, Ordering::SeqCst);
@@ -355,6 +395,7 @@ impl ProviderRequestHooks for SharedStoreSource {
         let kind = match rejected.rejection {
             Rejection::Unauthorized => "unauthorized",
             Rejection::RateLimited => "rate-limited",
+            Rejection::BadRequest => return self.retry_after_version_gate(rejected),
         };
         let token_fp = token_fingerprint(rejected.api_key);
         let Some(served) = self.served_token(rejected.api_key) else {
@@ -384,6 +425,7 @@ impl ProviderRequestHooks for SharedStoreSource {
         let recovered = match rejected.rejection {
             Rejection::Unauthorized => self.recover_unauthorized(rejected),
             Rejection::RateLimited => self.rotate_after_rate_limit(rejected),
+            Rejection::BadRequest => None,
         };
         if recovered.is_none() {
             tracing::warn!(

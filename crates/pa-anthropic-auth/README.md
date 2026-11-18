@@ -186,12 +186,13 @@ auth.json resolves the `anthropic` provider exactly as before.
     fresh `x-client-request-id`; the environment-forwarded headers (`CLAUDE_CODE_CONTAINER_ID`,
     `CLAUDE_CODE_REMOTE_SESSION_ID`, `CLAUDE_AGENT_SDK_CLIENT_APP`, `CLAUDE_CODE_ADDITIONAL_PROTECTION`); headers the
     shape does not set (a provider's configured headers) follow, `x-api-key` never;
-  - the version: the npm registry's latest Claude Code (the SDK's `claude_version`), read on the keep-alive thread
-    at its start and hourly, never below the verified floor (2.1.280);
-    `OPENCODE_ANTHROPIC_AUTH_DISABLE_VERSION_CHECK=1` keeps the floor.
+  - the version: the npm registry's latest Claude Code (the SDK's `claude_version`), read once before the process's
+    first request (which waits for it) and hourly on the keep-alive thread, never below the floor (2.1.290); a 400
+    `claude_code_version_too_old` re-reads it at once, claims at least the version the rejection names, and re-sends
+    the request once; `OPENCODE_ANTHROPIC_AUTH_DISABLE_VERSION_CHECK=1` keeps the floor (a gate still raises it).
 
   Native or fork: upstream TS v0.9.8's own OAuth path sent `claude-code-20250219,oauth-2025-04-20` (+ its own betas),
-  `claude-cli/2.1.281` and `x-app: cli` (pa-ai sends exactly these natively), a pinned version (no lookup), no
+  `claude-cli/2.1.281` and `x-app: cli` (pa-ai sends these natively, its version since raised to 2.1.290), a pinned version (no lookup), no
   session id, no billing block and no `metadata.user_id` of its own. Its `x-stainless-*` headers were the JS SDK's
   transport artefacts (the SDK's own package version and the Node runtime's version, on every Anthropic request,
   OAuth or not), which the Rust port does not emulate for any provider. So every piece above is fork behaviour and

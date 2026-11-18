@@ -4,6 +4,7 @@
 use std::sync::atomic::Ordering;
 
 use anthropic::AccountStore;
+use anthropic::claude_version::CLAUDE_CODE_VERSION;
 use anthropic::token::Credential;
 use chrono::{Duration, Utc};
 
@@ -131,7 +132,7 @@ fn the_live_claude_code_version_is_read_and_cached() {
         r#"{"name":"@anthropic-ai/claude-code","version":"2.1.400"}"#,
     );
     let keepalive = version_reader(&url);
-    assert_eq!(keepalive.claude_code_version(), "2.1.280");
+    assert_eq!(keepalive.claude_code_version(), CLAUDE_CODE_VERSION);
 
     assert_eq!(read_version(&keepalive), "2.1.400");
     // Cached for the hour: no second lookup.
@@ -142,9 +143,48 @@ fn the_live_claude_code_version_is_read_and_cached() {
 #[test]
 fn an_older_or_unreadable_version_keeps_the_floor() {
     let (older, _) = token_endpoint(200, r#"{"version":"2.1.100"}"#);
-    assert_eq!(read_version(&version_reader(&older)), "2.1.280");
+    assert_eq!(read_version(&version_reader(&older)), CLAUDE_CODE_VERSION);
     let (failing, _) = token_endpoint(500, "{}");
-    assert_eq!(read_version(&version_reader(&failing)), "2.1.280");
+    assert_eq!(read_version(&version_reader(&failing)), CLAUDE_CODE_VERSION);
+}
+
+#[test]
+fn the_first_version_read_runs_once() {
+    let (url, hits) = token_endpoint(200, r#"{"version":"2.1.400"}"#);
+    let keepalive = version_reader(&url);
+    keepalive.read_version_once();
+    keepalive.read_version_once();
+    assert_eq!(keepalive.claude_code_version(), "2.1.400");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+fn raise_after_gate(keepalive: &super::KeepAlive, required: Option<&str>) -> bool {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(keepalive.raise_version_after_gate(required, Utc::now()))
+}
+
+#[test]
+fn a_version_gate_re_reads_the_registry_inside_the_hour() {
+    let (url, hits) = token_endpoint(200, r#"{"version":"2.1.400"}"#);
+    let keepalive = version_reader(&url);
+    assert_eq!(read_version(&keepalive), "2.1.400");
+    // The registry still answers the claimed version: nothing moved.
+    assert!(!raise_after_gate(&keepalive, None));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_version_gate_claims_at_least_the_version_it_names() {
+    let (failing, _) = token_endpoint(500, "{}");
+    let keepalive = version_reader(&failing);
+    assert!(raise_after_gate(&keepalive, Some("2.1.400")));
+    assert_eq!(keepalive.claude_code_version(), "2.1.400");
+    // A requirement the claimed version meets moves nothing.
+    assert!(!raise_after_gate(&keepalive, Some("2.1.300")));
+    assert_eq!(keepalive.claude_code_version(), "2.1.400");
 }
 
 #[test]

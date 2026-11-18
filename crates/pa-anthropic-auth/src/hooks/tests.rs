@@ -59,6 +59,57 @@ fn a_401_is_retried_once_with_a_claimed_refresh() {
     assert_eq!((source.usage().refreshed, source.usage().recovered), (1, 1));
 }
 
+const VERSION_GATE: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Claude Code 2.1.280 does not support this model; version 2.1.400 or newer is required. Run 'claude update', or update the Claude desktop app, then try again."}}"#;
+const BAD_REQUEST: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages: at least one message is required"}}"#;
+
+#[test]
+fn a_version_gate_is_re_sent_once_claiming_the_required_version() {
+    let provider = "anthropic-hooks-version-gate";
+    let (token_url, _) = token_endpoint(200, ROTATED);
+    let (_home, source) = source_over(vec![row("gated", Duration::hours(2))], &token_url);
+    install(provider, &source);
+    let (base, requests) = messages_endpoint(vec![
+        (400, Vec::new(), VERSION_GATE),
+        (400, Vec::new(), VERSION_GATE),
+    ]);
+    let served = pa_core::auth::ProviderCredentialSource::credential(source.as_ref())
+        .expect("the store's token")
+        .api_key;
+
+    let message = complete(&messages_model(provider, &base), &served);
+
+    assert_eq!(message.stop_reason, pa_ai::types::StopReason::Error);
+    let requests = requests.lock_or_recover();
+    let claimed: Vec<&str> = requests
+        .iter()
+        .map(|request| request.header("user-agent").unwrap_or_default())
+        .collect();
+    assert_eq!(claimed.len(), 2, "one re-send, then the gate is reported");
+    assert!(claimed[0].starts_with(&format!(
+        "claude-cli/{} ",
+        anthropic::claude_version::CLAUDE_CODE_VERSION
+    )));
+    assert!(claimed[1].starts_with("claude-cli/2.1.400 "));
+    assert_eq!(requests[1].bearer(), served);
+}
+
+#[test]
+fn another_400_is_reported_without_a_re_send() {
+    let provider = "anthropic-hooks-400";
+    let (token_url, _) = token_endpoint(200, ROTATED);
+    let (_home, source) = source_over(vec![row("bad", Duration::hours(2))], &token_url);
+    install(provider, &source);
+    let (base, requests) = messages_endpoint(vec![(400, Vec::new(), BAD_REQUEST)]);
+    let served = pa_core::auth::ProviderCredentialSource::credential(source.as_ref())
+        .expect("the store's token")
+        .api_key;
+
+    let message = complete(&messages_model(provider, &base), &served);
+
+    assert_eq!(message.stop_reason, pa_ai::types::StopReason::Error);
+    assert_eq!(requests.lock_or_recover().len(), 1);
+}
+
 #[test]
 fn a_401_the_refresh_cannot_recover_is_reported() {
     let provider = "anthropic-hooks-401-dead";

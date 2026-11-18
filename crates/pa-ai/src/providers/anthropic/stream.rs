@@ -336,6 +336,7 @@ async fn run_stream(
         if response.status >= 400 {
             let body = response.read_all_text().await.unwrap_or_default();
             let rejection = match response.status {
+                400 => Some(Rejection::BadRequest),
                 401 => Some(Rejection::Unauthorized),
                 429 => Some(Rejection::RateLimited),
                 _ => None,

@@ -42,10 +42,11 @@ mod stream_tests;
 
 pub const API_ANTHROPIC_MESSAGES: &str = "anthropic-messages";
 
-/// Claude Code version mimicked in OAuth mode. The API gates newer models on the claimed client
-/// version (e.g. claude-opus-5.5 requires >= 2.280), so keep this at or above the latest released
-/// Claude Code.
-const CLAUDE_CODE_VERSION: &str = "2.1.281";
+/// Claude Code version mimicked in OAuth mode when no request hook shapes the request (a store
+/// login's requests claim `anthropic::claude_version`'s live version instead). The API gates newer
+/// models on the claimed client version (2026-11-18: 2.1.290 or newer), so keep this at or above
+/// that crate's `CLAUDE_CODE_VERSION` floor.
+const CLAUDE_CODE_VERSION: &str = "2.1.290";
 const FINE_GRAINED_TOOL_STREAMING_BETA: &str = "fine-grained-tool-streaming-2025-05-14";
 const INTERLEAVED_THINKING_BETA: &str = "interleaved-thinking-2025-05-14";
 

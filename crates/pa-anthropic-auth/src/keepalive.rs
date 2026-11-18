@@ -6,8 +6,8 @@
 //!   expiry are refreshed, one process per machine at a time behind the
 //!   store's keep-alive lease;
 //! - the live Claude Code version the requests claim (the npm registry's
-//!   `latest`, read at the thread's start and hourly; never below the
-//!   verified floor);
+//!   `latest`, read hourly; never below the verified floor). The process's
+//!   first read is shared with the first request, which waits for it;
 //! - the request path's store writes (quota readings, use) and usage polls
 //!   (`quota.rs`), between passes, at most one poll a second (the plugins'
 //!   quota API gate);
@@ -17,10 +17,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration as StdDuration, Instant, SystemTime, UNIX_EPOCH};
 
-use anthropic::claude_version::{ClaudeCodeVersionTracker, fetch_latest_claude_code_version_from};
+use anthropic::claude_version::{
+    ClaudeCodeVersionTracker,
+    compare_versions,
+    fetch_latest_claude_code_version_from,
+};
 use anthropic::keepalive::KeepAliveSkip;
 use anthropic::{AccountStore, KeepAliveOptions, OAuthClient, SharedRefreshOptions};
 use chrono::{DateTime, Duration, Utc};
@@ -28,7 +32,7 @@ use pa_types::sync::MutexExt;
 
 use crate::SharedStoreConfig;
 use crate::quota::{PollRun, QuotaTracker, StoreWrite, poll_usage};
-use crate::source::token_fingerprint;
+use crate::source::{block_on_own_runtime, token_fingerprint};
 
 /// The least time between two usage polls (the plugins' `API_CALL_GAP_MS`).
 const POLL_GAP: StdDuration = StdDuration::from_secs(1);
@@ -78,6 +82,10 @@ pub(crate) struct KeepAlive {
     expired_noted: Mutex<HashSet<String>>,
     /// The live Claude Code version (floored), refreshed on this thread.
     version: Mutex<ClaudeCodeVersionTracker>,
+    /// The process's first live-version read: the first request waits for
+    /// it, so a new process never claims the floor while the registry is
+    /// reachable.
+    first_version_read: Once,
     /// The quota readings the polls land in (shared with the source).
     quota: Arc<QuotaTracker>,
 }
@@ -89,6 +97,7 @@ impl KeepAlive {
             in_use: Mutex::new(HashMap::new()),
             expired_noted: Mutex::new(HashSet::new()),
             version: Mutex::new(ClaudeCodeVersionTracker::new()),
+            first_version_read: Once::new(),
             quota,
         }
     }
@@ -117,6 +126,44 @@ impl KeepAlive {
         if let Some(latest) = latest {
             self.version.lock_or_recover().adopt(&latest, now);
         }
+    }
+
+    /// Claim `version` from here on, below the floor too (goldens recorded
+    /// at an older version).
+    #[cfg(test)]
+    pub(crate) fn pin_version(&self, version: &str) {
+        *self.version.lock_or_recover() = ClaudeCodeVersionTracker::with_floor(version);
+    }
+
+    /// Read the live version once per process, on the caller's thread;
+    /// concurrent callers wait for the one read.
+    pub(crate) fn read_version_once(&self) {
+        self.first_version_read.call_once(|| {
+            if let Err(error) = block_on_own_runtime(self.refresh_version(Utc::now())) {
+                tracing::warn!(%error, "the live Claude Code version read could not run");
+            }
+        });
+    }
+
+    /// Anthropic gated a model on a newer Claude Code than the requests
+    /// claim: re-read the live version now (ignoring the hour) and claim at
+    /// least `required`, the version the rejection named. Whether the
+    /// claimed version moved.
+    pub(crate) async fn raise_version_after_gate(
+        &self,
+        required: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let before = self.claude_code_version();
+        self.version.lock_or_recover().invalidate();
+        self.refresh_version(now).await;
+        if let Some(required) = required {
+            let mut version = self.version.lock_or_recover();
+            if compare_versions(required, version.current()) == std::cmp::Ordering::Greater {
+                version.adopt(required, now);
+            }
+        }
+        self.claude_code_version() != before
     }
 
     /// A login was served to a request of this process.
@@ -235,7 +282,7 @@ impl KeepAlive {
             tracing::warn!("the shared store's keep-alive could not start a runtime");
             return;
         };
-        runtime.block_on(self.refresh_version(Utc::now()));
+        self.read_version_once();
         let mut next = Instant::now() + FIRST_TICK;
         let mut last_poll: Option<Instant> = None;
         loop {

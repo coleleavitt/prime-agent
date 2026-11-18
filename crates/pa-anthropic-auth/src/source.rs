@@ -378,7 +378,6 @@ impl SharedStoreSource {
     }
 
     /// The keep-alive's state (its passes run on the crate's thread).
-    #[cfg(test)]
     pub(crate) fn keepalive(&self) -> &KeepAlive {
         &self.keepalive
     }

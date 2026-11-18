@@ -22,11 +22,13 @@
 //!    headers, and [`ProviderRequestHooks::response_event`] with each event
 //!    of the streamed response (the events the provider then reads);
 //! 4. [`ProviderRequestHooks::rejected`] when the provider rejected the
-//!    credential (HTTP 401) or rate-limited it (HTTP 429, or a stream that
-//!    opens with a rate-limit or overload error; with the error body): a
-//!    credential to re-send the request with. A 401 is re-sent at most once per request; a rate
-//!    limit as long as the hook names a credential the request has not
-//!    used yet, up to [`MAX_CREDENTIAL_ATTEMPTS`] sends in all.
+//!    credential (HTTP 401), rate-limited it (HTTP 429, or a stream that
+//!    opens with a rate-limit or overload error) or turned the request
+//!    down (HTTP 400), with the error body: a credential to re-send the
+//!    request with (re-running [`ProviderRequestHooks::prepare`]). A 401 or
+//!    a 400 is re-sent at most once per request; a rate limit as long as
+//!    the hook names a credential the request has not used yet, up to
+//!    [`MAX_CREDENTIAL_ATTEMPTS`] sends in all.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -127,6 +129,10 @@ pub enum Rejection {
     /// HTTP 429, or a stream that opened with a rate-limit or overload
     /// error event: the credential's account cannot serve now.
     RateLimited,
+    /// HTTP 400: the request was malformed for the provider. A hook that
+    /// shapes the request may know a cause it fixes on a re-send (a client
+    /// version the provider no longer accepts for the model).
+    BadRequest,
 }
 
 /// A rejected request.
@@ -345,6 +351,7 @@ pub(crate) const RATE_LIMIT_STREAM_ERRORS: [&str; 2] = ["rate_limit_error", "ove
 pub(crate) struct CredentialAttempts {
     used: Vec<String>,
     unauthorized_retried: bool,
+    bad_request_retried: bool,
 }
 
 impl CredentialAttempts {
@@ -352,6 +359,7 @@ impl CredentialAttempts {
         Self {
             used: vec![first.to_string()],
             unauthorized_retried: false,
+            bad_request_retried: false,
         }
     }
 
@@ -360,6 +368,7 @@ impl CredentialAttempts {
         self.used.len() < MAX_CREDENTIAL_ATTEMPTS
             && match rejection {
                 Rejection::Unauthorized => !self.unauthorized_retried,
+                Rejection::BadRequest => !self.bad_request_retried,
                 Rejection::RateLimited => true,
             }
     }
@@ -370,6 +379,7 @@ impl CredentialAttempts {
     pub(crate) fn admit(&mut self, rejection: Rejection, next: &str) -> bool {
         match rejection {
             Rejection::Unauthorized => self.unauthorized_retried = true,
+            Rejection::BadRequest => self.bad_request_retried = true,
             Rejection::RateLimited => {
                 if self.used.iter().any(|used| used == next) {
                     return false;
@@ -391,6 +401,14 @@ mod tests {
         assert!(attempts.may_retry(Rejection::Unauthorized));
         assert!(attempts.admit(Rejection::Unauthorized, "a2"));
         assert!(!attempts.may_retry(Rejection::Unauthorized));
+    }
+
+    #[test]
+    fn a_bad_request_is_re_sent_once_with_the_same_credential() {
+        let mut attempts = CredentialAttempts::new("a");
+        assert!(attempts.may_retry(Rejection::BadRequest));
+        assert!(attempts.admit(Rejection::BadRequest, "a"));
+        assert!(!attempts.may_retry(Rejection::BadRequest));
     }
 
     #[test]
