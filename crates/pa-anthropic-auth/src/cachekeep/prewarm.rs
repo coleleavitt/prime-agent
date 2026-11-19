@@ -161,7 +161,7 @@ impl SharedStoreSource {
 
     /// The store's current token for `account_id` (refreshed under the
     /// store's claim when expired), and the identity its requests carry.
-    fn prewarm_login(&self, account_id: &str) -> Option<(String, ShapeIdentity)> {
+    pub(crate) fn prewarm_login(&self, account_id: &str) -> Option<(String, ShapeIdentity)> {
         let grant = {
             let _flight = self.flight.lock_or_recover();
             block_on_own_runtime(get_access_token(

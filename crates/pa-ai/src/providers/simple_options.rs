@@ -58,6 +58,7 @@ pub fn build_base_options(
         transport: base.transport,
         service_tier: base.service_tier,
         cache_retention: base.cache_retention,
+        origin: base.origin,
         session_id: base.session_id,
         on_payload: base.on_payload,
         on_response: base.on_response,

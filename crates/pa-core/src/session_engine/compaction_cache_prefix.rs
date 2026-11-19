@@ -140,6 +140,10 @@ pub async fn summarize(
         on_response: None,
         headers,
         tool_choice: None,
+        // A compaction reads the conversation's cached prefix; its own tail
+        // is written once, so it is a helper call for the cache lifetime.
+        origin: Some(pa_types::ai::RequestOrigin::Helper),
+        cache_retention: None,
     };
     let opened = pa_agent::abort::race_with_abort(
         (request.stream_fn)(request.model.clone(), context, options),

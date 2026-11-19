@@ -8,6 +8,7 @@ pub mod launch;
 pub(crate) mod load;
 pub(crate) mod manager;
 pub(crate) mod merge;
+pub mod prompt_cache;
 pub mod side_ux;
 pub(crate) mod storage;
 pub(crate) mod types;

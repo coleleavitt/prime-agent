@@ -38,6 +38,9 @@ impl Case {
             context: &self.context,
             options: &self.options,
             session_id: None,
+            // The plugin's goldens: its plain five-minute breakpoints.
+            origin: None,
+            cache_retention: pa_ai::types::CacheRetention::Short,
         }
     }
 }
@@ -131,4 +134,63 @@ fn openai_reasoning_signatures_are_recognized() {
     )));
     assert!(!is_openai_reasoning_signature(Some("EqQB")));
     assert!(!is_openai_reasoning_signature(None));
+}
+
+/// Every `cache_control` object in `value`.
+fn markers(value: &Value) -> Vec<Value> {
+    match value {
+        Value::Array(items) => items.iter().flat_map(markers).collect(),
+        Value::Object(map) => map
+            .iter()
+            .flat_map(|(key, item)| {
+                if key == "cache_control" {
+                    vec![item.clone()]
+                } else {
+                    markers(item)
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// With the plugin's `/claude-cache` off, the breakpoints carry the
+/// lifetime pa-ai's policy chose: an hour for a subscriber's main
+/// conversation, none at all when caching is disabled.
+#[test]
+fn breakpoints_carry_the_policy_s_lifetime() {
+    let case = cases()
+        .into_iter()
+        .find(|case| !case.settings.cache_enabled)
+        .expect("a case with the plugin's cache off");
+    let build = |retention| {
+        build_request(
+            &case.model,
+            &RequestSource {
+                cache_retention: retention,
+                origin: Some(pa_ai::types::RequestOrigin::MainThread),
+                ..case.source()
+            },
+            case.settings,
+            &case.identity,
+            &version(),
+            None,
+        )
+        .body
+    };
+    let hour = markers(&build(CacheRetention::Long));
+    assert!(!hour.is_empty());
+    assert!(
+        hour.iter()
+            .all(|marker| *marker == serde_json::json!({"type": "ephemeral", "ttl": "1h"})),
+        "{hour:?}"
+    );
+    let short = markers(&build(CacheRetention::Short));
+    assert!(
+        short
+            .iter()
+            .all(|marker| *marker == serde_json::json!({"type": "ephemeral"})),
+        "{short:?}"
+    );
+    assert_eq!(markers(&build(CacheRetention::None)), Vec::<Value>::new());
 }

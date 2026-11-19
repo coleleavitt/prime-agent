@@ -319,6 +319,8 @@ async fn stream_assistant_response_inner(
         on_response: None,
         headers: None,
         tool_choice: config.tool_choice,
+        origin: None,
+        cache_retention: None,
     };
 
     let mut response = race_with_abort(

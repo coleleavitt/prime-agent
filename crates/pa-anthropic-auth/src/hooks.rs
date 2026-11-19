@@ -329,6 +329,8 @@ impl ProviderRequestHooks for SharedStoreSource {
             session_id: self.session_id(&served.account_id),
         };
         crate::pi::prepare(self, request, &identity);
+        // Claude Code's server-side keepalive for the main conversation.
+        self.prepare_cache_touch(request);
         // The plugin tracks each send for its cache keep-alive.
         self.track_cachekeep(request, &served.account_id);
     }
@@ -395,7 +397,22 @@ impl ProviderRequestHooks for SharedStoreSource {
         let kind = match rejected.rejection {
             Rejection::Unauthorized => "unauthorized",
             Rejection::RateLimited => "rate-limited",
-            Rejection::BadRequest => return self.retry_after_version_gate(rejected),
+            Rejection::BadRequest => {
+                // A request turned down for the keepalive beta goes again
+                // without it (no request asks for it again).
+                if self.served(rejected.api_key)
+                    && !self.cache_touch.beta_refused()
+                    && crate::cache_touch::send::names_the_beta(rejected.body)
+                {
+                    tracing::info!(
+                        status = rejected.status,
+                        "the cache keepalive beta was turned down; re-sending without it"
+                    );
+                    self.cache_touch.refuse_beta();
+                    return Some(rejected.api_key.to_string());
+                }
+                return self.retry_after_version_gate(rejected);
+            }
         };
         let token_fp = token_fingerprint(rejected.api_key);
         let Some(served) = self.served_token(rejected.api_key) else {
@@ -439,10 +456,11 @@ impl ProviderRequestHooks for SharedStoreSource {
         recovered
     }
 
-    fn observe(&self, _model: &Model, api_key: &str, response: &ProviderResponse) {
+    fn observe(&self, model: &Model, api_key: &str, response: &ProviderResponse) {
         let Some(served) = self.served_token(api_key) else {
             return;
         };
+        self.observe_cache_touch(model, &served.account_id, response);
         let headers: Vec<(String, String)> = response
             .headers
             .iter()

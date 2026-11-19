@@ -16,6 +16,7 @@ use pa_ai::request_hooks::RequestSource;
 use pa_ai::types::{
     AssistantContent,
     AssistantMessage,
+    CacheRetention,
     Message,
     Tool,
     ToolResultMessage,
@@ -537,9 +538,43 @@ fn add_ttl(value: &mut Value) {
     }
 }
 
-/// `applyCacheMode`.
-fn apply_cache_mode(body: &mut Map<String, Value>, settings: RequestSettings) {
+/// Every `cache_control` object anywhere in `value` removed.
+fn strip_cache_control(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(strip_cache_control),
+        Value::Object(map) => {
+            map.remove("cache_control");
+            map.values_mut().for_each(strip_cache_control);
+        }
+        _ => {}
+    }
+}
+
+/// `applyCacheMode`, after pa-ai's lifetime policy (`retention`, Claude
+/// Code's rules): with the plugin's `/claude-cache` off, the breakpoints
+/// carry the lifetime the policy chose (an hour for a subscriber's main
+/// conversation), and none at all when caching is disabled.
+fn apply_cache_mode(
+    body: &mut Map<String, Value>,
+    settings: RequestSettings,
+    retention: CacheRetention,
+) {
+    if retention == CacheRetention::None {
+        let mut value = Value::Object(std::mem::take(body));
+        strip_cache_control(&mut value);
+        if let Value::Object(map) = value {
+            *body = map;
+        }
+        return;
+    }
     if !settings.cache_enabled {
+        if retention == CacheRetention::Long {
+            let mut value = Value::Object(std::mem::take(body));
+            add_ttl(&mut value);
+            if let Value::Object(map) = value {
+                *body = map;
+            }
+        }
         return;
     }
     if settings.cache_mode == CacheMode::Automatic {
@@ -742,7 +777,7 @@ pub(crate) fn build_request(
     }
     apply_thinking(&mut body, model, source, max_tokens, disable_adaptive_flag);
     add_ephemeral_cache_control(&mut body);
-    apply_cache_mode(&mut body, settings);
+    apply_cache_mode(&mut body, settings, source.cache_retention);
     apply_metadata(&mut body, identity);
     let body = Value::Object(body);
     let body_text =

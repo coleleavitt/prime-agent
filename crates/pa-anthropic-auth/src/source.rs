@@ -265,6 +265,12 @@ pub struct SharedStoreSource {
     pub(crate) cachekeep_jobs: OnceLock<std::sync::mpsc::Sender<()>>,
     /// The scheduler's thread starts once.
     cachekeep_started: std::sync::Once,
+    /// Claude Code's server-side cache keepalive (`cache_touch.rs`).
+    pub(crate) cache_touch: crate::cache_touch::CacheTouch,
+    /// The keepalive sender's wake-ups, once its thread runs.
+    pub(crate) cache_touch_jobs: OnceLock<std::sync::mpsc::Sender<()>>,
+    /// The sender's thread starts once.
+    cache_touch_started: std::sync::Once,
     /// This source, for the threads it starts (set by [`Self::attach`]).
     this: OnceLock<std::sync::Weak<SharedStoreSource>>,
     /// The revoked logins this process reported.
@@ -332,6 +338,9 @@ impl SharedStoreSource {
             cachekeep_registry: crate::cachekeep::Registry::new(config_registry_dir),
             cachekeep_jobs: OnceLock::new(),
             cachekeep_started: std::sync::Once::new(),
+            cache_touch: crate::cache_touch::CacheTouch::default(),
+            cache_touch_jobs: OnceLock::new(),
+            cache_touch_started: std::sync::Once::new(),
             this: OnceLock::new(),
             revocations: Mutex::default(),
             malformed_login_reported: std::sync::atomic::AtomicBool::new(false),
@@ -365,6 +374,31 @@ impl SharedStoreSource {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "the cache keep-alive's thread did not start");
+                }
+            }
+        });
+    }
+
+    /// Start the keepalive sender's thread (once; not in a source built
+    /// without background work).
+    pub(crate) fn start_cache_touch(&self) {
+        if !self.config.background {
+            return;
+        }
+        let Some(this) = self.this.get().cloned() else {
+            return;
+        };
+        self.cache_touch_started.call_once(|| {
+            let (sender, wake_ups) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("anthropic-cache-touch".to_string())
+                .spawn(move || crate::cache_touch::send::run(&this, &wake_ups));
+            match spawned {
+                Ok(_) => {
+                    let _ = self.cache_touch_jobs.set(sender);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the cache keepalive's thread did not start");
                 }
             }
         });

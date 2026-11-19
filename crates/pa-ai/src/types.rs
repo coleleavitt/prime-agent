@@ -39,6 +39,7 @@ pub use pa_types::ai::{
     OpenRouterThreshold,
     Provider,
     ProviderResponse,
+    RequestOrigin,
     ServiceTier,
     StopReason,
     TextContent,
@@ -119,6 +120,9 @@ pub struct StreamOptions {
     pub transport: Option<Transport>,
     pub service_tier: Option<ServiceTier>,
     pub cache_retention: Option<CacheRetention>,
+    /// What the request is for (`None`: unknown, read as a helper call by
+    /// the prompt-cache policy).
+    pub origin: Option<pa_types::ai::RequestOrigin>,
     pub session_id: Option<String>,
     pub on_payload: Option<OnPayloadHook>,
     pub on_response: Option<OnResponseHook>,
@@ -145,6 +149,7 @@ impl std::fmt::Debug for StreamOptions {
             .field("transport", &self.transport)
             .field("service_tier", &self.service_tier)
             .field("cache_retention", &self.cache_retention)
+            .field("origin", &self.origin)
             .field("session_id", &self.session_id)
             .field("on_payload", &self.on_payload.is_some())
             .field("on_response", &self.on_response.is_some())

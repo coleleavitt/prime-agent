@@ -129,6 +129,40 @@ pub struct ProviderTarget {
     pub headers: Option<std::collections::BTreeMap<String, String>>,
 }
 
+/// The origin a request states, or the one [`stream_once`] infers for it:
+/// the session's own conversation when it carries the session id, else a
+/// helper call.
+fn effective_origin(options: &StreamRequestOptions) -> pa_types::ai::RequestOrigin {
+    options.origin.unwrap_or(if options.session_id.is_some() {
+        pa_types::ai::RequestOrigin::MainThread
+    } else {
+        pa_types::ai::RequestOrigin::Helper
+    })
+}
+
+/// `inner` with the session's prompt-cache role on every request: a child
+/// agent's conversation turns are subagent requests (`is_child`, asked per
+/// request: the identity can arrive after the build), and a lifetime the
+/// settings pin for the request's origin rides it unless the request pins
+/// its own.
+pub fn prompt_cache_stream_fn(
+    inner: StreamFn,
+    is_child: Arc<dyn Fn() -> bool + Send + Sync>,
+    settings: crate::settings::prompt_cache::PromptCacheSettings,
+) -> StreamFn {
+    Arc::new(
+        move |model: AgentModel, context: LlmContext, mut options: StreamRequestOptions| {
+            if options.origin.is_none() && options.session_id.is_some() && is_child() {
+                options.origin = Some(pa_types::ai::RequestOrigin::Subagent);
+            }
+            if options.cache_retention.is_none() {
+                options.cache_retention = settings.for_origin(effective_origin(&options));
+            }
+            inner(model, context, options)
+        },
+    )
+}
+
 /// A real pa-ai stream adapter reading its target from a shared slot the host can swap live
 /// (`set_model`, failover); `None` only before the host sets the build-time target.
 ///
@@ -294,7 +328,12 @@ pub fn stream_once(
             // session's Codex socket and its continuation) carries it through.
             transport: options.transport.as_ref().and_then(json_round_trip),
             service_tier,
-            cache_retention: None,
+            cache_retention: options.cache_retention,
+            // A request without a stated origin is the session's own
+            // conversation when it carries the session id (the turn loop's
+            // requests do), else a helper call (side questions, titles,
+            // compaction): the prompt-cache policy keeps the former an hour.
+            origin: Some(effective_origin(&options)),
             session_id: options.session_id.clone(),
             // The loop-level request hooks cross the crate boundary here: the payload
             // hook may replace the wire payload, the response hook observes headers.

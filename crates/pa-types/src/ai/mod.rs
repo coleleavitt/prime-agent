@@ -168,6 +168,22 @@ pub enum CacheRetention {
     Long,
 }
 
+/// What a model request is for, as the prompt-cache policy reads it
+/// (Claude Code's `querySource` classes): the session's own conversation,
+/// a child agent's, or a one-off helper call (a title, a summary, a side
+/// question). Claude Code caches the main conversation for an hour on a
+/// subscription and everything else for five minutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RequestOrigin {
+    /// A turn of the session the user is talking to.
+    MainThread,
+    /// A turn of a child agent's session.
+    Subagent,
+    /// A one-off call outside any conversation's turn loop.
+    Helper,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Transport {

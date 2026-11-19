@@ -63,6 +63,11 @@ pub struct RequestSource<'a> {
     pub options: &'a CallerOptions,
     /// The caller's session id, if any.
     pub session_id: Option<&'a str>,
+    /// What the request is for (`None`: not stated).
+    pub origin: Option<pa_types::ai::RequestOrigin>,
+    /// The prompt-cache lifetime the provider's policy chose for the
+    /// request: a hook that builds its own body marks it with the same one.
+    pub cache_retention: pa_types::ai::CacheRetention,
 }
 
 /// A request about to be sent: the hook may rewrite its headers and its

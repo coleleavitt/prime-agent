@@ -24,8 +24,11 @@ use crate::providers::anthropic::params::build_params;
 use crate::providers::anthropic::{
     AnthropicOptions,
     build_request_headers,
+    cache_policy,
+    cache_watch,
     from_claude_code_name,
     get_cache_control,
+    is_oauth_token,
     should_use_fine_grained_tool_streaming_beta,
 };
 use crate::providers::stream_end::end_stream;
@@ -46,6 +49,7 @@ use crate::request_hooks::{
 use crate::types::{
     AssistantContent,
     AssistantMessage,
+    CacheRetention,
     Context,
     Model,
     StopReason,
@@ -254,7 +258,32 @@ async fn run_stream(
         .unwrap_or(true);
     let use_fine_grained = should_use_fine_grained_tool_streaming_beta(model, context);
 
-    let (_retention, cache_control) = get_cache_control(model, base_options.cache_retention);
+    // Claude Code's lifetime rules: an hour for a subscriber's main
+    // conversation, five minutes for the rest (`cache_policy`).
+    let cache_decision = cache_policy::decide_from_env(
+        base_options.origin,
+        base_options.cache_retention,
+        is_oauth_token(&api_key),
+    );
+    let (_retention, cache_control) = get_cache_control(model, Some(cache_decision.retention));
+    let cache_retention = match &cache_control {
+        None => CacheRetention::None,
+        Some(control) if control.ttl == Some("1h") => CacheRetention::Long,
+        Some(_) => CacheRetention::Short,
+    };
+    // The context manager reads the main conversation's lifetime to know
+    // when a rewrite of earlier messages no longer costs a warm cache.
+    if let (Some(session), Some(pa_types::ai::RequestOrigin::MainThread)) =
+        (base_options.session_id.as_deref(), base_options.origin)
+    {
+        crate::conversation_cache::record(session, cache_retention);
+    }
+    // The conversation's requests are watched for cache breaks.
+    let watch_key = base_options
+        .session_id
+        .as_deref()
+        .map(|session| format!("{session}:{:?}", base_options.origin));
+    let mut sent_fingerprint: Option<cache_watch::Fingerprint> = None;
     let uses_anthropic_cache_pricing = has_standard_anthropic_cache_pricing(model);
     let mut cache_write_cost: Option<f64> = match (&cache_control, uses_anthropic_cache_pricing) {
         (Some(cache_control), true) => Some(get_anthropic_cache_write_cost(
@@ -298,8 +327,13 @@ async fn run_stream(
                     context,
                     options: &caller,
                     session_id: base_options.session_id.as_deref(),
+                    origin: base_options.origin,
+                    cache_retention,
                 },
             });
+        }
+        if watch_key.is_some() {
+            sent_fingerprint = Some(cache_watch::fingerprint(&params, &headers, cache_retention));
         }
 
         let mut response: HttpResponse = send(RequestOptions {
@@ -327,6 +361,7 @@ async fn run_stream(
         if let Some(hooks) = &hooks {
             hooks.observe(model, &api_key, &provider_response);
         }
+        cache_policy::observe_response_headers(&response.headers);
         let request_id = response
             .headers
             .get("request-id")
@@ -772,6 +807,7 @@ async fn run_stream(
         }
         events
     };
+    let reported_request_id = request_id.clone();
     let stream_result: Result<(), ProviderError> = async {
         for sse in std::mem::take(&mut opening) {
             handle_sse(&sse, request_id.as_deref(), |event| {
@@ -840,8 +876,73 @@ async fn run_stream(
         blocks.settle_partial_tool_calls(&mut output.content);
         return Err(error);
     }
+    if let (Some(key), Some(sent)) = (watch_key, sent_fingerprint) {
+        report_cache(
+            &key,
+            sent,
+            cache_decision,
+            cache_watch::CacheUsage {
+                input: output.usage.input,
+                cache_read: output.usage.cache_read,
+                cache_write: output.usage.cache_write,
+            },
+            reported_request_id.as_deref(),
+        );
+    }
 
     Ok(())
+}
+
+/// Log a conversation request's cache use, and why it broke the cache when
+/// it read clearly less than the previous request (`cache_watch`).
+fn report_cache(
+    key: &str,
+    sent: cache_watch::Fingerprint,
+    decision: cache_policy::CacheDecision,
+    usage: cache_watch::CacheUsage,
+    request_id: Option<&str>,
+) {
+    let ttl = match decision.retention {
+        CacheRetention::Long => "1h",
+        CacheRetention::Short => "5m",
+        CacheRetention::None => "off",
+    };
+    let Some(found) = cache_watch::observe(
+        key,
+        sent,
+        usage,
+        i64::try_from(crate::utils_inner::diagnostics::now_ms()).unwrap_or(i64::MAX),
+    ) else {
+        tracing::debug!(
+            conversation = key,
+            ttl,
+            ttl_reason = decision.reason,
+            input = usage.input,
+            cache_read = usage.cache_read,
+            cache_write = usage.cache_write,
+            "prompt cache"
+        );
+        return;
+    };
+    tracing::info!(
+        conversation = key,
+        request_id,
+        ttl,
+        ttl_reason = decision.reason,
+        causes = found.causes.join(","),
+        first_changed_message = found.first_changed_message,
+        added_tools = found.added_tools.join(","),
+        removed_tools = found.removed_tools.join(","),
+        changed_tools = found.changed_tools.join(","),
+        added_betas = found.added_betas.join(","),
+        removed_betas = found.removed_betas.join(","),
+        previous_cache_read = found.previous_cache_read,
+        cache_read = usage.cache_read,
+        cache_write = usage.cache_write,
+        input = usage.input,
+        gap_s = found.gap_ms / 1_000,
+        "[PROMPT CACHE] break"
+    );
 }
 
 /// The hooks' admission of a request about to be built, asked on the

@@ -1047,6 +1047,34 @@ impl AgentSessionEngine {
             std::sync::Arc::clone(&self.provider_target),
             live_auth,
         );
+        // A child agent's turns are subagent requests for the prompt-cache
+        // policy (five minutes by default, Claude Code's rule), and the
+        // settings' lifetimes ride every request.
+        let stream_fn = {
+            let weak = self.self_weak.lock_or_recover().clone();
+            let is_child: std::sync::Arc<dyn Fn() -> bool + Send + Sync> =
+                std::sync::Arc::new(move || {
+                    weak.as_ref()
+                        .and_then(std::sync::Weak::upgrade)
+                        .is_some_and(|engine| {
+                            engine.rlm_depth.load(std::sync::atomic::Ordering::Relaxed) > 0
+                        })
+                });
+            let prompt_cache = {
+                let cwd = self.cwd();
+                let agent_dir = self.config.agent_dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    pa_core::settings::SettingsManager::create(&cwd, &agent_dir).prompt_cache()
+                })
+                .await
+                .unwrap_or_default()
+            };
+            pa_core::session_engine::provider_adapter::prompt_cache_stream_fn(
+                stream_fn,
+                is_child,
+                prompt_cache,
+            )
+        };
         {
             // The build's slot install serializes with the other slot
             // writers' fence (`set_model`, the failover switch and

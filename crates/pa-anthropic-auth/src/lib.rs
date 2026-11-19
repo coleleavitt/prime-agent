@@ -31,6 +31,7 @@ use pa_telemetry::Properties;
 use pa_types::slash_commands::{BuiltinSlashCommand, SlashCommandExecution};
 use pa_types::sync::MutexExt;
 
+mod cache_touch;
 mod cachekeep;
 mod config;
 mod custody;

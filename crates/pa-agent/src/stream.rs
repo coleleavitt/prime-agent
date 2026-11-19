@@ -153,6 +153,12 @@ pub struct StreamRequestOptions {
     /// A per-request tool choice (the dropped-tool-call recovery turn
     /// requires one); `None` keeps the provider default.
     pub tool_choice: Option<pa_types::ai::RequestToolChoice>,
+    /// What the request is for (`None`: the adapter infers it, a request
+    /// with a session id being the session's own conversation).
+    pub origin: Option<pa_types::ai::RequestOrigin>,
+    /// A prompt-cache lifetime the session's settings pin (`None`: the
+    /// provider's policy decides).
+    pub cache_retention: Option<pa_types::ai::CacheRetention>,
 }
 
 impl std::fmt::Debug for StreamRequestOptions {
@@ -170,6 +176,8 @@ impl std::fmt::Debug for StreamRequestOptions {
             .field("on_response", &self.on_response.is_some())
             .field("headers", &self.headers)
             .field("tool_choice", &self.tool_choice)
+            .field("origin", &self.origin)
+            .field("cache_retention", &self.cache_retention)
             .finish()
     }
 }
@@ -189,6 +197,8 @@ impl Default for StreamRequestOptions {
             on_response: None,
             headers: None,
             tool_choice: None,
+            origin: None,
+            cache_retention: None,
         }
     }
 }
