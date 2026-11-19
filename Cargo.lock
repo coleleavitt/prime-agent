@@ -2845,6 +2845,7 @@ version = "0.10.3"
 dependencies = [
  "anyhow",
  "pa-agent",
+ "pa-ai",
  "pa-core",
  "regex",
  "serde",

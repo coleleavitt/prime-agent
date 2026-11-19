@@ -1,6 +1,7 @@
 //! The session feature: the request-context hook, the `ctx.*` requests and
 //! skill, the reduce nudge after tool batches, and the reset of folded
-//! history after a native compaction. Top-level sessions only.
+//! history after a native compaction. RLM children run magic-context's
+//! subagent mode: everything but the historian and its folded history.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -38,9 +39,7 @@ impl ContextFeature {
     }
 
     fn enabled(context: &SessionFeatureContext) -> bool {
-        context.rlm_depth == 0
-            && context.model.context_window > 0
-            && !switched_off(CONTEXT_MANAGER_ENV)
+        context.model.context_window > 0 && !switched_off(CONTEXT_MANAGER_ENV)
     }
 
     fn session(&self, context: &SessionFeatureContext) -> Arc<ContextSession> {
@@ -164,12 +163,17 @@ mod tests {
         })
     }
 
-    #[test]
-    fn children_are_left_alone() {
+    /// A child gets tags, drops and the `ctx` skill, but no historian.
+    #[tokio::test]
+    async fn children_run_the_subagent_mode() {
+        let child = context(1, None);
         let feature = ContextFeature::new();
-        assert!(feature.request_context_hook(&context(1, None)).is_none());
-        assert!(!feature.session_skill_visible(&context(1, None), CTX_SKILL));
-        assert!(feature.session_skill_visible(&context(1, None), "other"));
+        let hook = feature.request_context_hook(&child).unwrap();
+        assert!(feature.session_skill_visible(&child, CTX_SKILL));
+        assert!(!feature.session(&child).has_historian());
+        let messages = vec![user("task", 0), tool_result("c0", "out", 1)];
+        let sent = hook.transform(messages).await.unwrap();
+        assert_eq!(crate::message::text(&sent[1]), "§2§ out");
     }
 
     /// The hook tags the request, a `ctx.reduce` queued through the

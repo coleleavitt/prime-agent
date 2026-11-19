@@ -15,7 +15,10 @@ use crate::historian;
 use crate::state::{self, ContextState};
 use crate::transform::{self, Inputs, Job, Report};
 
-/// The provider's prompt cache is assumed cold after this long idle.
+/// The provider's prompt cache is assumed cold after this long idle when
+/// the provider did not say how long it keeps this conversation's prefix
+/// (`pa_ai::conversation_cache`: an hour for a subscriber's main
+/// conversation).
 const CACHE_IDLE_MS: u64 = 5 * 60 * 1_000;
 /// The historian's backoff after one failure...
 const RETRY_MS: u64 = 10 * 60 * 1_000;
@@ -66,21 +69,26 @@ impl ContextSession {
     /// artifacts (in memory only without them).
     pub(crate) fn new(context: &SessionFeatureContext) -> Self {
         let state_path = context.session_artifact_dir.as_deref().map(state::path);
-        let model = (!switched_off(HISTORIAN_ENV) && !context.daemonless).then(|| {
-            let selector =
-                pa_core::settings::SettingsManager::create(&context.cwd, &context.agent_dir)
-                    .get_auxiliary_model()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("{}/{}", context.model.provider, context.model.id));
-            (
-                SideModel::Selector {
-                    selector: selector.clone(),
-                    agent_dir: context.agent_dir.clone(),
-                    cwd: context.cwd.clone(),
-                },
-                selector,
-            )
-        });
+        // A subagent has no historian (magic-context's session modes): its
+        // tags, drops, emergency drop and nudges are all it gets.
+        let model = (context.rlm_depth == 0 && !switched_off(HISTORIAN_ENV) && !context.daemonless)
+            .then(|| {
+                let selector =
+                    pa_core::settings::SettingsManager::create(&context.cwd, &context.agent_dir)
+                        .get_auxiliary_model()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            format!("{}/{}", context.model.provider, context.model.id)
+                        });
+                (
+                    SideModel::Selector {
+                        selector: selector.clone(),
+                        agent_dir: context.agent_dir.clone(),
+                        cwd: context.cwd.clone(),
+                    },
+                    selector,
+                )
+            });
         Self::with(
             context.session_id.clone(),
             state_path,
@@ -131,7 +139,9 @@ impl ContextSession {
     pub(crate) fn transform(self: &Arc<Self>, messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
         let now = now_ms();
         let previous = self.last_request_ms.swap(now, Ordering::SeqCst);
-        let cold = previous == 0 || now.saturating_sub(previous) >= CACHE_IDLE_MS;
+        let lifetime =
+            pa_ai::conversation_cache::lifetime_ms(&self.session_id).unwrap_or(CACHE_IDLE_MS);
+        let cold = previous == 0 || now.saturating_sub(previous) >= lifetime;
         let raw = Arc::new(messages);
         let (out, report) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -167,6 +177,11 @@ impl ContextSession {
     /// Whether a historian run is in flight.
     pub(crate) fn historian_running(&self) -> bool {
         self.historian_running.load(Ordering::SeqCst)
+    }
+
+    /// Whether this session runs a historian (a subagent does not).
+    pub(crate) fn has_historian(&self) -> bool {
+        self.model.is_some()
     }
 
     fn start_historian(self: &Arc<Self>, job: Job, now: u64) {

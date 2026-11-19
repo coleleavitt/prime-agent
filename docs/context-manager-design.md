@@ -33,7 +33,9 @@ kernel's state are never touched: only the request's copy changes.
    `§N§ ` in front. Assistant messages are never edited (signed thinking, text signatures).
 2. **Permission.** Changing an earlier message invalidates the provider's prompt cache from that message on, so
    queued work (drops, new compartments) lands only on a pass allowed to rebuild: the first request of the
-   process (cache cold), a request after 5 minutes idle (cache expired), usage at or above the execute threshold
+   process (cache cold), a request idle past the conversation's cache lifetime (cache expired: the lifetime
+   the provider last sent it with, `pa_ai::conversation_cache`, an hour for a subscriber's main conversation;
+   5 minutes when unknown), usage at or above the execute threshold
    (65% of the window), or the force band (85%). Otherwise the request replays the previous decisions byte for
    byte.
 3. **Compartments.** Published compartments cover a contiguous range of messages cut at user-message boundaries
@@ -94,7 +96,8 @@ the same bytes.
 
 ## Scope and switches
 
-Top-level sessions only (`rlm_depth == 0`); RLM children keep their messages. `PRIME_AGENT_CONTEXT_MANAGER=0`
+RLM children (`rlm_depth > 0`) run magic-context's subagent mode: tags, `ctx.reduce`, drops, the emergency drop
+and nudges, but no historian and so no folded history. `PRIME_AGENT_CONTEXT_MANAGER=0`
 turns the transform off; `PRIME_AGENT_CONTEXT_HISTORIAN=0` keeps tags and drops but runs no historian.
 
 ## Deferred

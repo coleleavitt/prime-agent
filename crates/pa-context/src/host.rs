@@ -85,6 +85,7 @@ pub(crate) fn status(session: &ContextSession) -> Value {
         "compartments": state.compartments.len(),
         "appliedCompartments": state.applied,
         "historian": {
+            "enabled": session.has_historian(),
             "running": session.historian_running(),
             "runs": state.historian.runs,
             "failures": state.historian.failures,
@@ -140,7 +141,7 @@ pub(crate) fn reduce(session: &ContextSession, data: &Value) -> anyhow::Result<V
     Ok(json!({
         "queued": queued,
         "skipped": skipped,
-        "appliesWhen": "the next request with a cold prompt cache (first after a restart or 5 minutes idle), at 65% usage, or after ctx.flush()",
+        "appliesWhen": "the next request with a cold prompt cache (first after a restart, or idle past the cache lifetime: an hour for a subscription main conversation, 5 minutes otherwise), at 65% usage, or after ctx.flush()",
     }))
 }
 

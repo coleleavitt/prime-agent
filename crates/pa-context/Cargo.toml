@@ -8,6 +8,7 @@ description = "Context manager (CortexKit magic-context's context features): tag
 [dependencies]
 pa-core = { path = "../pa-core" }
 pa-agent = { workspace = true }
+pa-ai = { workspace = true }
 anyhow = { workspace = true }
 regex = "1"
 serde = { workspace = true }

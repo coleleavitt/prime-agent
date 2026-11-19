@@ -1,14 +1,15 @@
 # pa-context
 
 The context manager: CortexKit magic-context's context features (`docs/context-manager-design.md`). Every model
-request of a top-level session carries stable `§N§` tags on user messages and tool outputs; the model drops spent
+request carries stable `§N§` tags on user messages and tool outputs; the model drops spent
 outputs with `ctx.reduce`; a background historian folds old history into compartments rendered at a tier that decays
 with age; `ctx.expand` brings any of it back. Queued changes land only on requests whose prompt cache is cold anyway.
 
 ## Scope
 
-- The per-request pipeline (`transform`): tags, the rebuild permission (cold cache: first request or 5 minutes idle;
-  65% usage; `ctx.flush`), applied compartments replaced by one `<session-history>` message, drops as the one
+- The per-request pipeline (`transform`): tags, the rebuild permission (cold cache: first request, or idle past the
+  lifetime the provider last sent the conversation with, `pa_ai::conversation_cache`, else 5 minutes; 65% usage;
+  `ctx.flush`), applied compartments replaced by one `<session-history>` message, drops as the one
   placeholder `[dropped §N§]`, the emergency drop of the oldest outputs at 85%, the historian's next range at 63%.
 - The historian (`historian`): a side-model call (`auxiliaryModel`, else the session's model; billed as `context`)
   with a condensed magic-context compartment prompt; a reply publishes only whole and only while the history it
@@ -20,7 +21,8 @@ with age; `ctx.expand` brings any of it back. Queued changes land only on reques
 ## Non-goals
 
 - No change to the stored session, the TUI transcript or the kernel's state: only the request's copy.
-- RLM children (`rlm_depth > 0`): their messages pass through untouched.
+- A historian for RLM children (`rlm_depth > 0`): they run magic-context's subagent mode (tags, `ctx.reduce`,
+  drops, the emergency drop, nudges) without folded history.
 - Assistant messages are never rewritten (signed thinking, text signatures).
 - Not yet: notes, primers, caveman compression, reasoning clearing, dedup, blocking at 95% for the historian (the
   native compaction stays the last resort).
