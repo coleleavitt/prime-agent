@@ -46,11 +46,15 @@ kernel's state are never touched: only the request's copy changes.
    only on a refold) and the compartments published since (`m1`, newest tier). Refold when `m1` exceeds 20% of
    the history budget or on a cold-cache pass. A compartment whose messages are gone (native compaction) renders
    nothing.
-4. **Drops.** A dropped tool result keeps its message (the `tool_use` pairing) with the one placeholder
+4. **Superseded outputs.** On a permitted pass, a tool output whose call (same tool, same arguments) ran again
+   later drops too: a file read twice or a command re-run keeps only its newest output (magic-context's
+   deduplication, widened from one assistant message to the conversation). A group whose newest output is an error
+   keeps its older ones; the newest 3 tags are protected.
+5. **Drops.** A dropped tool result keeps its message (the `tool_use` pairing) with the one placeholder
    `[dropped §N§]`; a dropped user message becomes the placeholder.
-5. **Emergency.** At the force band with nothing queued, the oldest tool results outside the protected tail are
+6. **Emergency.** At the force band with nothing queued, the oldest tool results outside the protected tail are
    dropped (oldest first) until the estimate is under 75%.
-6. **Historian trigger.** At 63% (execute minus 2) with at least 12 messages and 6k tokens older than the
+7. **Historian trigger.** At 63% (execute minus 2) with at least 12 messages and 6k tokens older than the
    protected tail, a background run folds that range (capped at 100k tokens) into compartments.
 
 Usage is the last assistant reply's input + cache tokens plus a 4-characters-per-token estimate of what came after
@@ -102,6 +106,6 @@ turns the transform off; `PRIME_AGENT_CONTEXT_HISTORIAN=0` keeps tags and drops 
 
 ## Deferred
 
-`ctx_note` and smart notes, primers, caveman compression, reasoning clearing, duplicate-output dedup, the
+`ctx_note` and smart notes, primers, caveman compression, reasoning clearing, the
 two-message `m0`/`m1` split across separate messages, channel-2 nudges, provider-overflow learning, blocking the
 turn at 95% until the historian finishes.

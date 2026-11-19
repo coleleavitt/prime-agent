@@ -80,6 +80,9 @@ pub(crate) struct Report {
     pub(crate) outputs: Vec<Output>,
     /// Tags the emergency drop added.
     pub(crate) emergency_dropped: Vec<u32>,
+    /// Tags dropped on this request because a later run of the same call
+    /// superseded them.
+    pub(crate) superseded: Vec<u32>,
     /// The newest tags (protected from `ctx.reduce`).
     pub(crate) newest_tags: Vec<u32>,
     pub(crate) job: Option<Job>,
@@ -249,6 +252,14 @@ pub(crate) fn run(
     if report.permitted {
         let queued = std::mem::take(&mut state.queued);
         state.dropped.extend(queued);
+        // Outputs a later run of the same call replaced land in the same
+        // rewrite (the newest tags stay, as for `ctx.reduce`).
+        let newest: std::collections::HashSet<u32> =
+            tags.iter().flatten().rev().take(3).copied().collect();
+        report.superseded = crate::supersede::superseded(messages, &tags, &newest)
+            .into_iter()
+            .filter(|tag| state.dropped.insert(*tag))
+            .collect();
         state.applied = state.compartments.len();
         state.flush_requested = false;
     }
@@ -567,6 +578,48 @@ mod tests {
         assert_eq!(out, again, "the history replays byte for byte");
     }
 
+    /// A re-run call's older output drops only on a pass that rewrites the
+    /// cache anyway; a warm pass replays it untouched.
+    #[test]
+    fn superseded_outputs_wait_for_a_permitted_pass() {
+        // Turns 0 and 1 run the same call (same tool, same arguments).
+        let mut messages = conversation(6, 40);
+        let first_call = messages[1].clone();
+        if let (
+            AgentMessage::Standard(Message::Assistant(rerun)),
+            AgentMessage::Standard(Message::Assistant(original)),
+        ) = (&mut messages[5], &first_call)
+        {
+            rerun.content = original.content.clone();
+            if let Some(pa_agent::types::AssistantContent::ToolCall(call)) =
+                rerun.content.last_mut()
+            {
+                call.id = "c1".to_string();
+            }
+        }
+        let mut state = ContextState::default();
+        let (warm_out, warm_report) = run(&messages, &mut state, &warm(1_000_000));
+        assert!(warm_report.superseded.is_empty());
+        assert_eq!(
+            message::text(&warm_out[2]),
+            format!("§2§ {}", "o".repeat(40))
+        );
+        let (cold_out, cold_report) = run(
+            &messages,
+            &mut state,
+            &Inputs {
+                window: 1_000_000,
+                cold: true,
+            },
+        );
+        assert_eq!(cold_report.superseded, [2]);
+        assert_eq!(message::text(&cold_out[2]), "[dropped §2§]");
+        assert_eq!(
+            message::text(&cold_out[6]),
+            format!("§4§ {}", "o".repeat(40))
+        );
+    }
+
     #[test]
     fn the_historian_range_respects_user_boundaries_and_the_tail() {
         let mut state = ContextState::default();
@@ -582,7 +635,7 @@ mod tests {
         assert!(job.tokens <= MAX_RANGE_TOKENS);
         assert!(
             job.transcript
-                .starts_with("§3§ U: task 1\nA: working\n[call python_repl] print(1)")
+                .starts_with("§3§ U: task 1\nA: working\n[call python_repl] print(\"c1\")")
         );
         assert!(job.transcript.contains("§4§ T: "));
         let (_, quiet) = run(&messages, &mut ContextState::default(), &warm(10_000_000));

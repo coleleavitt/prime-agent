@@ -304,7 +304,7 @@ pub(crate) mod tests {
             content.push(AssistantContent::ToolCall(pa_agent::types::ToolCall {
                 id: call.to_string(),
                 name: "python_repl".to_string(),
-                arguments: serde_json::json!({"code": "print(1)"}),
+                arguments: serde_json::json!({ "code": format!("print({call:?})") }),
                 thought_signature: None,
             }));
         }

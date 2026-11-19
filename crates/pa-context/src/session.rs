@@ -159,6 +159,14 @@ impl ContextSession {
             }
             result
         };
+        if !report.superseded.is_empty() {
+            tracing::info!(
+                target: "pa_context",
+                session = %self.session_id,
+                tags = ?report.superseded,
+                "superseded tool outputs dropped"
+            );
+        }
         if let Some(job) = report.job.clone() {
             self.start_historian(job, now);
         }

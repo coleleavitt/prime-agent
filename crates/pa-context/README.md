@@ -10,7 +10,7 @@ with age; `ctx.expand` brings any of it back. Queued changes land only on reques
 - The per-request pipeline (`transform`): tags, the rebuild permission (cold cache: first request, or idle past the
   lifetime the provider last sent the conversation with, `pa_ai::conversation_cache`, else 5 minutes; 65% usage;
   `ctx.flush`), applied compartments replaced by one `<session-history>` message, drops as the one
-  placeholder `[dropped §N§]`, the emergency drop of the oldest outputs at 85%, the historian's next range at 63%.
+  placeholder `[dropped §N§]` (also the older outputs of a call re-run with the same arguments: `supersede`), the emergency drop of the oldest outputs at 85%, the historian's next range at 63%.
 - The historian (`historian`): a side-model call (`auxiliaryModel`, else the session's model; billed as `context`)
   with a condensed magic-context compartment prompt; a reply publishes only whole and only while the history it
   continues is still the published one; failures back off 10 minutes, an hour after three.
@@ -24,7 +24,7 @@ with age; `ctx.expand` brings any of it back. Queued changes land only on reques
 - A historian for RLM children (`rlm_depth > 0`): they run magic-context's subagent mode (tags, `ctx.reduce`,
   drops, the emergency drop, nudges) without folded history.
 - Assistant messages are never rewritten (signed thinking, text signatures).
-- Not yet: notes, primers, caveman compression, reasoning clearing, dedup, blocking at 95% for the historian (the
+- Not yet: notes, primers, caveman compression, reasoning clearing, blocking at 95% for the historian (the
   native compaction stays the last resort).
 
 ## Seams
