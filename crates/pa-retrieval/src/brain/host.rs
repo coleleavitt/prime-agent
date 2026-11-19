@@ -323,10 +323,10 @@ pub(crate) async fn synthesize(
             },
         )
         .await;
-    let result = match reply {
-        Ok(reply) => {
+    let result = match reply.and_then(|reply| synth::parse_summary(&reply)) {
+        Ok(lines) => {
             let summary = ScopeSummary {
-                lines: synth::parse(&reply),
+                lines,
                 synthesized: true,
                 model: selector,
                 updated_at: now.clone(),

@@ -196,6 +196,29 @@ pub(crate) fn parse(reply: &str) -> Vec<String> {
         .collect()
 }
 
+/// The summary lines of a reply, or an error when the reply holds no
+/// bullet and does not say there is nothing durable: a model that answered
+/// in another shape (prose, a table) must not replace a good summary with an
+/// empty one.
+///
+/// # Errors
+///
+/// When no line parses and the reply lacks the empty marker.
+pub(crate) fn parse_summary(reply: &str) -> anyhow::Result<Vec<String>> {
+    let lines = parse(reply);
+    if lines.is_empty() && !reply.contains(EMPTY_MARKER) {
+        let preview: String = reply
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(160)
+            .collect();
+        anyhow::bail!("the reply held no summary bullets: {preview:?}");
+    }
+    Ok(lines)
+}
+
 /// Whether the automatic run is switched off.
 pub(crate) fn auto_disabled() -> bool {
     std::env::var(AUTO_ENV).is_ok_and(|value| {
@@ -387,6 +410,16 @@ mod tests {
             text
         });
         assert_eq!(parse(&many).len(), MAX_LINES);
+    }
+
+    #[test]
+    fn an_unparseable_reply_is_a_failure_not_an_empty_summary() {
+        assert!(parse_summary("Here is a summary of the project in prose.").is_err());
+        assert_eq!(
+            parse_summary("- (no durable memories)\n").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(parse_summary("- kept\n").unwrap(), ["kept"]);
     }
 
     #[test]
