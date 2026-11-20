@@ -8,9 +8,10 @@ use super::*;
 /// A worker socket the test drives by hand: it stands in for the real worker on the
 /// far side of `connect_worker`, so the oracles hold the handshake at exact points.
 struct FakeWorkerSocket {
-    // The listener is held so the bound socket path stays owned by the
-    // test for the connection's whole lifetime.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the listener is held so the bound socket path stays owned by the test for the connection's whole lifetime"
+    )]
     listener: Box<dyn pa_types::platform::transport::TransportListener>,
     read_half: Box<dyn pa_types::platform::transport::AsyncReadHalf>,
     write_half: Box<dyn pa_types::platform::transport::AsyncWriteHalf>,
@@ -674,4 +675,135 @@ async fn a_retry_after_a_lost_connection_relaunches_the_worker() {
         "the retry relaunched the worker (the spawn record names the new pid)"
     );
     assert_ne!(descriptor.lifecycle, DaemonWorkerLifecycle::Ready);
+}
+
+/// Accept the fake worker's connections until one carries a frame: a relaunch
+/// first probes the socket (a connection it drops at once), then dials for real.
+async fn accept_dialed_fake_worker(
+    listener: Box<dyn pa_types::platform::transport::TransportListener>,
+) -> (FakeWorkerSocket, crate::framing::PrivateFrame) {
+    loop {
+        let stream = listener.accept().await.expect("accept fake worker");
+        let (mut read_half, write_half) = stream.split();
+        let frame = PrivateFrameReader::new(&mut read_half, DEFAULT_PRIVATE_FRAME_LIMITS)
+            .read_frame()
+            .await;
+        if let Ok(Some(frame)) = frame {
+            return (
+                FakeWorkerSocket {
+                    listener,
+                    read_half,
+                    write_half,
+                },
+                frame,
+            );
+        }
+    }
+}
+
+/// F3 (`docs/tla-lifecycle.md`, `WorkerRelaunch_retry`): a client `retry_worker` that
+/// lands while a crash relaunch is inside `relaunch_worker` must not start a second
+/// relaunch of the same resident. Both would race on the one worker socket path; the
+/// loser's exits count as failures until the give-up sweep kills the healthy worker.
+/// The crash relaunch is held at its create replay (the fake worker has answered the
+/// auth and holds the create's answer), so the window is exact, not timed.
+#[tokio::test]
+async fn a_retry_during_a_crash_relaunch_is_refused_instead_of_relaunching_twice() {
+    let dir = crate::test_support::TestDir::new_for_sockets("pa-relaunch-race-");
+    let socket_path = dir.join("worker.sock");
+    let agent_dir = dir.join("agent");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let supervisor = Arc::new(
+        Supervisor::new(SupervisorOptions {
+            tcp_port: None,
+            tcp_bind_host: None,
+            remote_agent_mesh: None,
+            socket_path: dir.join("daemon.sock"),
+            agent_dir,
+        })
+        .expect("supervisor"),
+    );
+    let descriptor: DaemonWorkerDescriptor = serde_json::from_value(json!({
+        "version": 2, "workerId": "w-race", "pid": 4242,
+        "socketPath": socket_path.to_string_lossy(),
+        "recoveryJournalPath": "/tmp/none.jsonl", "supervisorSocketPath": "/tmp/none.sock",
+        "authenticationToken": "race-token", "rootActiveSessionId": "w-race",
+        "createdAt": "2026-11-20T00:00:00Z", "updatedAt": "2026-11-20T00:00:00Z",
+        "lifecycle": "ready", "createCommand": {}, "consecutiveFailures": 0,
+    }))
+    .expect("descriptor");
+    let resident = ResidentWorker::new("w-race".to_string(), descriptor, dir.join("w-race.json"));
+    supervisor.registry.insert(Arc::clone(&resident)).await;
+    assert!(!resident.route_state().connected, "the old worker is gone");
+
+    // The crash watch's relaunch: it spawns, probes and dials the worker, whose fake
+    // holds the auth answer. Until that answer the resident is not connected, which is
+    // exactly the state `retry_worker` reads as "relaunch it".
+    let listener = bind_fake_worker(&socket_path).await;
+    let crash_relaunch = {
+        let supervisor = Arc::clone(&supervisor);
+        let resident = Arc::clone(&resident);
+        tokio::spawn(async move { supervisor.relaunch_worker(&resident).await })
+    };
+    let (mut fake, auth) = accept_dialed_fake_worker(listener).await;
+    assert_eq!(auth.header.get("commandType"), Some(&json!("worker_auth")));
+    assert!(
+        !resident.route_state().connected,
+        "the relaunch is mid-handshake"
+    );
+    let relaunched_pid = resident.descriptor.lock().await.pid;
+    assert_ne!(
+        relaunched_pid, 4242,
+        "the crash relaunch spawned its worker"
+    );
+    let epoch = resident.monitor_epoch.load(Ordering::SeqCst);
+
+    // The client retries inside that window. A second relaunch would spawn again
+    // (a new pid in the descriptor); its own connect budget is 1 ms so it cannot
+    // hang the test either way.
+    supervisor.pin_worker_connect_budget_for_tests(Duration::from_millis(1));
+    let command = DaemonCommand::RetryWorker {
+        id: None,
+        active_session_id: "w-race".to_string(),
+        rest: Map::default(),
+    };
+    let (lines, _) = supervisor
+        .handle_retry_worker(&command, "client-1", "rt-race", "retry_worker")
+        .await;
+    assert_eq!(lines[0]["success"], json!(false), "{lines:?}");
+    assert!(
+        lines[0]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("recovering")),
+        "the retry is refused while the relaunch runs: {lines:?}"
+    );
+    assert_eq!(
+        resident.descriptor.lock().await.pid,
+        relaunched_pid,
+        "no second worker was spawned"
+    );
+    assert_eq!(
+        resident.monitor_epoch.load(Ordering::SeqCst),
+        epoch,
+        "the retry did not retire the crash watch"
+    );
+
+    // The held relaunch completes normally: auth, then the create replay.
+    let auth_id = auth.header["requestId"]
+        .as_str()
+        .expect("request id")
+        .to_string();
+    answer_supervisor_frame(&mut fake, &auth_id, "worker_auth").await;
+    let create = read_supervisor_frame(&mut fake).await;
+    assert_eq!(create.header.get("commandType"), Some(&json!("create")));
+    let create_id = create.header["requestId"]
+        .as_str()
+        .expect("request id")
+        .to_string();
+    answer_supervisor_frame(&mut fake, &create_id, "create").await;
+    let mut child = crash_relaunch
+        .await
+        .expect("the relaunch task lives")
+        .expect("the crash relaunch lands");
+    let _ = child.kill().await;
 }

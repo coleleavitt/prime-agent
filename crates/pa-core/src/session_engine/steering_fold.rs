@@ -30,6 +30,11 @@ pub struct FoldedSteer {
     /// A host notice's session custom row (`role: "custom"`): it joins as
     /// that row instead of a user prompt built from `text`.
     pub custom: Option<serde_json::Value>,
+    /// The user row's text as admitted (after skill and prompt-template
+    /// expansion), set before an `Ok` settle of a user steer: the text the
+    /// transcript row carries, which the embedding's crash recovery matches
+    /// (`None` when taken, and for a host notice).
+    pub admitted: Option<String>,
 }
 
 /// The embedding's queued steering, consulted at every turn boundary.
@@ -81,8 +86,9 @@ impl FoldAdmission {
             .ok_or_else(|| "the queued notice has no loop form".to_string())
     }
 
-    /// The rows one folded steer joins the run as, or the refusal.
-    async fn admit(&self, text: &str) -> Result<AgentMessageBatch, String> {
+    /// The rows one folded steer joins the run as and its user row's text,
+    /// or the refusal.
+    async fn admit(&self, text: &str) -> Result<(AgentMessageBatch, String), String> {
         let skills = match &self.dynamic_skills {
             Some(dynamic) => dynamic.with_known(&self.skills),
             None => self.skills.clone(),
@@ -127,11 +133,12 @@ impl FoldAdmission {
                 .filter_map(|row| session_message_to_loop(&SessionAgentMessage::Custom(row))),
         );
         rows.push(user_prompt_message(&normalized, &[]));
-        Ok(if rows.len() == 1 {
+        let batch = if rows.len() == 1 {
             rows.remove(0).into()
         } else {
             rows.into()
-        })
+        };
+        Ok((batch, normalized))
     }
 }
 
@@ -144,10 +151,17 @@ pub(super) async fn fold_queued_steers(fold: &dyn SteeringFold, slot: &FoldAdmis
     let Some(agent) = admission.agent.upgrade() else {
         return;
     };
-    for steer in fold.take() {
-        let admitted = match &steer.custom {
-            Some(row) => FoldAdmission::admit_notice(row),
-            None => admission.admit(&steer.text).await,
+    for mut steer in fold.take() {
+        let admitted = if let Some(row) = &steer.custom {
+            FoldAdmission::admit_notice(row)
+        } else {
+            match admission.admit(&steer.text).await {
+                Ok((batch, text)) => {
+                    steer.admitted = Some(text);
+                    Ok(batch)
+                }
+                Err(reason) => Err(reason),
+            }
         };
         match admitted {
             Ok(batch) => {

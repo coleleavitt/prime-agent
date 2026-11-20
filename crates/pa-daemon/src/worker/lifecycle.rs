@@ -145,14 +145,22 @@ impl Worker {
             still_interrupted
         };
         // The user steers already folded into the aborted turn that no model
-        // call read exist only in the agent's memory: they return to the
-        // steering lane right behind the continuation, so the restart folds
-        // them into it (a user-aborted lane stays parked with them).
-        let restored_steers = match (&self.agent_engine, daemon_wide) {
-            (Some(agent_engine), true) => agent_engine.take_unread_user_steers(),
-            _ => Vec::new(),
+        // call read exist only in the agent's memory: every graceful stop, not
+        // only a daemon-wide one, returns them to the steering lane (right
+        // behind a continuation), where the journal keeps them and the attached
+        // clients see them queued (a user-aborted lane stays parked with them).
+        // Their folded records go with them: the lane holds them now.
+        let restored_steers = match &self.agent_engine {
+            Some(agent_engine) => agent_engine.take_unread_user_steers(),
+            None => Vec::new(),
         };
         let restored_any = !restored_steers.is_empty();
+        let dropped_folded = {
+            let mut core = self.core.lock_or_recover();
+            let dropped = !core.steer_fold.unconsumed.is_empty();
+            core.steer_fold.unconsumed.clear();
+            dropped
+        };
         if restored_any {
             let mut core = self.core.lock_or_recover();
             let behind = usize::from(continue_turn);
@@ -177,10 +185,14 @@ impl Worker {
                 );
             }
         }
-        if continue_turn || restored_any {
+        if continue_turn || restored_any || dropped_folded {
             self.checkpoint_queue(QueueCheckpoint::Admitted {
                 operation: "prompt_accepted",
             });
+        }
+        if restored_any {
+            let snapshot = session_snapshot(&self.core.lock_or_recover());
+            let _ = self.emit_action_update(&snapshot);
         }
         // The children close before the exit (an unreachable child must not
         // block the worker's own exit); their resume entries and scheduled

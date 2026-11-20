@@ -254,7 +254,6 @@ async fn abort_and_send_queued_delivers_the_parked_queue_at_the_boundary() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn a_send_now_abort_labels_the_cut_row() {
     let dir = crate::test_support::TestDir::new("pa-worker-send-now-cut-");
     let config = WorkerConfig {
@@ -1103,8 +1102,6 @@ async fn abort_and_send_queued_under_a_held_pause_delivers_on_the_release() {
 /// the journaled steering lane, so the restart delivers it. The crash case
 /// keeps the gap (the fold's checkpoint already dropped it from the lane).
 #[tokio::test]
-// the faux registry is process-global: the guard must span the async flow
-#[allow(clippy::await_holding_lock)]
 async fn a_folded_unread_steer_survives_a_graceful_daemon_shutdown() {
     let dir = crate::test_support::TestDir::new("pa-worker-folded-steer-");
     let config = WorkerConfig {

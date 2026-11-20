@@ -445,6 +445,8 @@ struct SupervisorChildSessionsInner {
     /// Spawn-name reservations held until admission is durable, so
     /// parallel same-name spawns cannot both admit (default names never reserve).
     pending_spawn_names: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Caller-picked child ids whose admission runs (`child_id_reservation`).
+    pending_child_ids: child_id_reservation::PendingChildIds,
     /// Delete-receipt tombstones: a deleted child's identity stays behind
     /// the registry so `collect` answers a just-deleted selector.
     deleted_children: std::sync::Mutex<std::collections::HashMap<String, DeletedChild>>,
@@ -520,6 +522,7 @@ impl SupervisorChildSessions {
                 ephemeral_child_dirs: std::sync::Mutex::new(std::collections::HashMap::new()),
                 retired_usage: std::sync::Mutex::new(Vec::new()),
                 pending_spawn_names: std::sync::Mutex::new(std::collections::HashSet::new()),
+                pending_child_ids: std::sync::Mutex::new(std::collections::HashMap::new()),
                 deleted_children: std::sync::Mutex::new(std::collections::HashMap::new()),
                 parent_turn: tokio::sync::watch::Sender::new(ParentTurn::default()),
                 settle_hook: std::sync::Mutex::new(None),
@@ -1298,6 +1301,7 @@ impl Drop for EphemeralChildDirs {
     }
 }
 
+mod child_id_reservation;
 mod delegation;
 mod host;
 mod lifecycle;

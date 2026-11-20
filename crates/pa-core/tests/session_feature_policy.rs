@@ -1,6 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines).
-#![allow(clippy::large_futures, clippy::too_many_lines)]
-
 //! The session-feature policy seams end to end: an installed feature refuses
 //! a tool call (the model sees the reason as the tool's error and the tool
 //! never runs), adds hidden context ahead of an admitted prompt, refuses a
@@ -370,6 +367,7 @@ impl pa_core::session_engine::steering_fold::SteeringFold for QueuedSteers {
                     text: (*text).to_string(),
                     ticket: ticket as u64,
                     custom: None,
+                    admitted: None,
                 },
             )
             .collect()
@@ -491,6 +489,7 @@ impl pa_core::session_engine::steering_fold::SteeringFold for QueuedNotice {
             custom: Some(
                 serde_json::to_value(pa_types::session::AgentMessage::Custom(row)).unwrap(),
             ),
+            admitted: None,
         }]
     }
 

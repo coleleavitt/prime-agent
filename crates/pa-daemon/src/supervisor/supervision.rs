@@ -38,7 +38,7 @@ use super::{
     write_frame,
 };
 use crate::lease::is_process_alive;
-use crate::registry::WorkerRelay;
+use crate::registry::{RelaunchClaim, WorkerRelay};
 
 /// The immutable cleanup identity of one worker process lifetime.
 #[derive(Clone, Debug)]
@@ -352,7 +352,16 @@ impl Supervisor {
             if self.superseded(&resident, monitor_epoch) {
                 return;
             }
-            match self.relaunch_worker(&resident).await {
+            // One relaunch per resident at a time, and the superseded check again under
+            // the claim: a `retry_worker` (or an update abandon) that relaunched while this
+            // watch waited for the claim owns the resident now (F3).
+            let claim = resident.claim_relaunch().await;
+            if self.superseded(&resident, monitor_epoch) {
+                return;
+            }
+            let relaunched = self.relaunch_worker_claimed(&resident, &claim).await;
+            drop(claim);
+            match relaunched {
                 Ok(new_child) => {
                     // No counter reset on a successful relaunch: a spawn that dies fast must
                     // accumulate toward the give-up cap (the reset comes only from a stable
@@ -405,7 +414,17 @@ impl Supervisor {
         self: &Arc<Self>,
         resident: &Arc<ResidentWorker>,
     ) -> Result<()> {
-        match self.relaunch_worker(resident).await {
+        let claim = resident.claim_relaunch().await;
+        self.relaunch_supervised_claimed(resident, &claim).await
+    }
+
+    /// [`Self::relaunch_supervised`] under a relaunch claim the caller already holds.
+    pub(crate) async fn relaunch_supervised_claimed(
+        self: &Arc<Self>,
+        resident: &Arc<ResidentWorker>,
+        claim: &RelaunchClaim<'_>,
+    ) -> Result<()> {
+        match self.relaunch_worker_claimed(resident, claim).await {
             Ok(child) => {
                 self.spawn_monitor(Arc::clone(resident), Some(child), 0, None);
                 Ok(())
@@ -420,10 +439,23 @@ impl Supervisor {
         }
     }
 
-    /// Spawn a fresh worker process, connect, and replay the durable create.
+    /// Spawn a fresh worker process, connect, and replay the durable create, under the
+    /// resident's relaunch claim (waiting out a relaunch already running).
     pub(crate) async fn relaunch_worker(
         self: &Arc<Self>,
         resident: &Arc<ResidentWorker>,
+    ) -> Result<SpawnedWorker> {
+        let claim = resident.claim_relaunch().await;
+        self.relaunch_worker_claimed(resident, &claim).await
+    }
+
+    /// [`Self::relaunch_worker`] under a relaunch claim the caller already holds: the
+    /// claim spans the spawn, the probe, the connect and the create replay, the whole
+    /// window in which the resident reads as not connected.
+    async fn relaunch_worker_claimed(
+        self: &Arc<Self>,
+        resident: &Arc<ResidentWorker>,
+        _claim: &RelaunchClaim<'_>,
     ) -> Result<SpawnedWorker> {
         if self.is_stopping(resident) {
             return Err(anyhow!("supervisor is shutting down"));

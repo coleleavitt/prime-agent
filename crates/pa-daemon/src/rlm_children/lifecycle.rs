@@ -95,7 +95,10 @@ impl SupervisorChildSessionsInner {
     /// child — TS runs those in-process inside the parent worker, so
     /// parity means the child inherits the parent's environment — or
     /// the minimal TS set for a depth-0 `create_session` root.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "A child's creation takes its parent, identity, model and environment inputs separately, as the TS create path does"
+    )]
     pub(super) async fn create_child(
         &self,
         child_id: &str,
@@ -201,7 +204,10 @@ impl SupervisorChildSessionsInner {
 
     /// Create and promptly admit one child's task (the depth-0 resident
     /// session path: the prompt is part of the awaited admission).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "A child's launch takes its parent, identity, model, environment and prompt separately, as the TS create path does"
+    )]
     pub(super) async fn launch_child(
         &self,
         child_id: &str,
@@ -1214,6 +1220,10 @@ pub(super) fn child_busy_flags(state: &Value) -> bool {
     let flag = |name: &str| state.get(name).and_then(Value::as_bool).unwrap_or(false);
     flag("isStreaming")
         || flag("hasRunningSubagents")
+        // A child that ended its turn to wait for its own background job
+        // parks (Claude Code's async subagent): the job's completion notice
+        // wakes it, so it has not finished for its parent.
+        || flag("hasRunningBackgroundJobs")
         || state
             .get("sessionActions")
             .and_then(|actions| actions.get("queuedCount"))
@@ -1225,6 +1235,19 @@ pub(super) fn child_busy_flags(state: &Value) -> bool {
 #[cfg(test)]
 pub(super) mod exit_capture_tests {
     use super::*;
+
+    /// A child idle on its own turn but waiting for a background job it
+    /// started has not finished: it parks until the job's notice wakes it
+    /// (55% of the "finished without replying" notices in the 2026-11
+    /// sessions were children that had only ended a turn to wait).
+    #[test]
+    fn a_child_waiting_on_its_background_job_is_still_running() {
+        let idle = serde_json::json!({"isStreaming": false, "sessionActions": {"queuedCount": 0}});
+        assert!(!child_busy_flags(&idle));
+        let mut waiting = idle.clone();
+        waiting["hasRunningBackgroundJobs"] = serde_json::json!(true);
+        assert!(child_busy_flags(&waiting));
+    }
 
     /// One serialized assistant row with the given text.
     fn assistant_row(text: &str) -> String {

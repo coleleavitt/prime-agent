@@ -198,6 +198,18 @@ impl Supervisor {
                 "Session worker is stopping; retry after it finishes",
             );
         }
+        // A relaunch already running (the crash watch past its backoff, an update
+        // abandon) owns the recovery: a second one would race it on the one worker
+        // socket path, and the loser's exits would count as the winner's crashes
+        // (`docs/tla-lifecycle.md` F3). The claim is held through this retry's own
+        // relaunch below.
+        let Some(relaunch_claim) = resident.try_claim_relaunch() else {
+            return Self::owned_failure(
+                command_id,
+                type_name,
+                "Session worker is recovering; retry after it finishes",
+            );
+        };
         // The recovery reset (TS `retryWorkerRecovery`): the persisted stop
         // flags go, the lifecycle reports recovering until the relaunch lands.
         resident
@@ -230,7 +242,10 @@ impl Supervisor {
             // parent's resident children close before the replacement, as the crash
             // path closes them.
             self.close_children_of_dead_parent(&resident).await;
-            if let Err(error) = self.relaunch_supervised(&resident).await {
+            if let Err(error) = self
+                .relaunch_supervised_claimed(&resident, &relaunch_claim)
+                .await
+            {
                 return Self::owned_failure(
                     command_id,
                     type_name,
@@ -238,6 +253,7 @@ impl Supervisor {
                 );
             }
         }
+        drop(relaunch_claim);
         let lifecycle = resident.descriptor.lock().await.lifecycle;
         if lifecycle != DaemonWorkerLifecycle::Ready {
             return Self::owned_failure(

@@ -151,8 +151,20 @@ impl RlmSubagentHost for SupervisorChildSessions {
             // twice, unless it did not survive the restart (lost); one whose
             // dir exists without a record may have been admitted mid-crash,
             // and the caller decides.
-            let child_id = match request.child_id.clone() {
-                Some(child_id) => {
+            // The id is reserved before these checks and held until the admission
+            // settles: a concurrent spawn of the same id waits for that settle and checks
+            // again, so it answers the registered child's handle (F4).
+            let (child_id, _child_id_reservation) = match request.child_id.clone() {
+                Some(child_id) => loop {
+                    let reservation = match this.reserve_child_id(&child_id) {
+                        Ok(reservation) => reservation,
+                        Err(mut settled) => {
+                            // Resolves (as an error) when the running admission's
+                            // reservation drops.
+                            let _ = settled.changed().await;
+                            continue;
+                        }
+                    };
                     for record in this.children.lock().await.iter() {
                         let record = record.lock().await;
                         if record.rlm_child_id == child_id {
@@ -178,9 +190,12 @@ impl RlmSubagentHost for SupervisorChildSessions {
                             &child_id
                         ));
                     }
-                    child_id
-                }
-                None => format!("sub-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                    break (child_id, Some(reservation));
+                },
+                None => (
+                    format!("sub-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                    None,
+                ),
             };
             let name = request.name.clone().unwrap_or_else(|| {
                 create_default_rlm_subagent_session_name(&request.prompt, &child_id)

@@ -675,3 +675,71 @@ async fn a_pre_picked_child_id_adopts_a_known_child_and_refuses_an_unknown_admis
         "neither the adoption nor the refusal creates a child"
     );
 }
+
+/// F4 (`docs/tla-lifecycle.md`, `ChildAdoption_concurrent_answer`): two in-flight
+/// `rlm.spawn` calls with one caller-picked child id (a resumed workflow re-driving an
+/// id its original is still spawning, a retried host request). The second must answer
+/// the first's handle, idempotently, never a second create (which the real supervisor's
+/// name reservation would refuse as "Agent name ... is unavailable"), and its failure
+/// must not remove the first child's temp dir (this parent has no session id).
+///
+/// The test runs on the current-thread runtime: each `yield_now` lets the second spawn
+/// run to its first pending point, past the host's registry and dir checks, before the
+/// first admission registers.
+#[tokio::test]
+async fn a_concurrent_same_id_spawn_answers_the_first_spawns_handle() {
+    let (create_seen_tx, mut create_seen_rx) = mpsc::unbounded_channel();
+    let (verdict_tx, verdict_rx) = mpsc::unbounded_channel();
+    let (rename_seen_tx, _rename_seen_rx) = mpsc::unbounded_channel();
+    let sessions =
+        sessions_with_gated_supervisor(create_seen_tx, verdict_rx, rename_seen_tx, None).await;
+    let request = |prompt: &str| RlmSpawnRequest {
+        child_id: Some("wf-agent-1".to_string()),
+        name: None,
+        ..spawn_request("unused", prompt)
+    };
+
+    // The first spawn parks inside its create admission.
+    let first = tokio::spawn(sessions.spawn(request("the task")));
+    let create = create_seen_rx
+        .recv()
+        .await
+        .expect("the first create reaches the supervisor");
+    // The second spawn starts while the first is in flight.
+    let second = tokio::spawn(sessions.spawn(request("the task")));
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    // Admit the first create; a second create (the race) is refused, as the real
+    // supervisor's name reservation refuses it.
+    verdict_tx.send(true).expect("admit the first create");
+    verdict_tx.send(false).expect("refuse a second create");
+    let first = first.await.expect("first task").expect("first admission");
+    let second = second
+        .await
+        .expect("second task")
+        .expect("the second caller gets the first spawn's handle");
+    assert_eq!(
+        (
+            &second.rlm_child_id,
+            &second.name,
+            &second.session_dir,
+            &second.model
+        ),
+        (
+            &first.rlm_child_id,
+            &first.name,
+            &first.session_dir,
+            &first.model
+        )
+    );
+    assert_eq!(create["type"], "create");
+    assert!(
+        create_seen_rx.try_recv().is_err(),
+        "only one create reached the supervisor"
+    );
+    assert!(
+        std::path::Path::new(&first.session_dir).exists(),
+        "the first child's temp dir survives"
+    );
+}

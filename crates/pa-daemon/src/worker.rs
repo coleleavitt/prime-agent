@@ -9,7 +9,6 @@ mod session_core;
 pub(crate) use config::WorkerConfig;
 // KillCloseReason is read only by the commands module (via `use super::*`), so allow the unused
 // import.
-#[allow(unused_imports)]
 use env::KillCloseReason;
 use pa_types::sync::MutexExt;
 pub(crate) mod input;
@@ -27,6 +26,7 @@ mod digest;
 pub(crate) use digest::AGENT_MESSAGE_INBOX_ENTRY_CUSTOM_TYPE;
 pub(crate) use digest::AgentMessageDigest;
 
+mod folded_steers;
 mod queue;
 pub(crate) mod steer_fold;
 
@@ -70,8 +70,13 @@ mod side_ux;
 mod turn;
 
 use create::{active_session_id_of, worker_server_capabilities};
-// session_summary/SummaryInputs serve the in-crate test modules only, so allow the unused import.
-#[allow(unused_imports)]
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "`session_summary` and `SummaryInputs` serve the in-crate test modules only"
+    )
+)]
 pub(crate) use summary::{
     RosterPushContext,
     SummaryInputs,
@@ -92,8 +97,13 @@ mod session_cwd;
 mod worktree_seam;
 
 use std::collections::VecDeque;
-// PathBuf is read only by this facade's in-file test modules (via `use super::*`).
-#[allow(unused_imports)]
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "only this facade's in-file test modules read `PathBuf` (via `use super::*`)"
+    )
+)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

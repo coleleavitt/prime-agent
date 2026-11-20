@@ -42,7 +42,7 @@ use crate::journal::WorkerRecoveryJournal;
 #[derive(Default)]
 pub(crate) struct FoldState {
     /// Items taken from the lane, awaiting the session's verdict, by ticket.
-    taken: HashMap<u64, QueuedItem>,
+    pub(crate) taken: HashMap<u64, QueuedItem>,
     /// Waiters of folded items: they settle with the running turn.
     pub(crate) done: Vec<oneshot::Sender<TurnSettle>>,
     /// Admission ids of folded items: cleared with the running turn.
@@ -50,6 +50,9 @@ pub(crate) struct FoldState {
     /// The lane's front item was refused by the fold: it waits for the
     /// restart (cleared when a turn picks up the lane).
     pub(crate) front_refused: bool,
+    /// The user steers taken that no settled run has consumed: journaled with
+    /// the lanes, so a crash cannot lose them (`super::folded_steers`).
+    pub(crate) unconsumed: Vec<super::folded_steers::UnconsumedSteer>,
 }
 
 /// The host notice rows that join a running turn: a finished background
@@ -173,11 +176,25 @@ impl SteeringFold for WorkerSteeringFold {
             {
                 return taken;
             }
+            let anchor = super::folded_steers::fold_anchor(&core);
             while core.steering.front().is_some_and(joinable) {
                 let Some(item) = core.steering.pop_front() else {
                     break;
                 };
                 let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
+                if super::folded_steers::is_user_steer(&item) {
+                    // Journaled by the publish below, with the lanes it left.
+                    core.steer_fold
+                        .unconsumed
+                        .push(super::folded_steers::UnconsumedSteer {
+                            ticket,
+                            record: crate::journal::WorkerFoldedSteerRecord {
+                                item: super::queue::queue_item_record(&item),
+                                after_entry_id: anchor.clone(),
+                                admitted_text: None,
+                            },
+                        });
+                }
                 if let Some(admission) = &item.admission_id {
                     core.running_admission_ids.insert(admission.clone());
                 }
@@ -185,6 +202,7 @@ impl SteeringFold for WorkerSteeringFold {
                     text: item.message.clone(),
                     ticket,
                     custom: item.custom_message.clone(),
+                    admitted: None,
                 });
                 core.steer_fold.taken.insert(ticket, item);
             }
@@ -208,12 +226,34 @@ impl SteeringFold for WorkerSteeringFold {
                 if let Some(admission) = item.admission_id.take() {
                     core.steer_fold.admissions.push(admission);
                 }
+                // The row the transcript will carry: an expanded steer's text must be
+                // durable before a model call can persist it (the crash restore matches it).
+                let expanded = core
+                    .steer_fold
+                    .unconsumed
+                    .iter_mut()
+                    .find(|unconsumed| unconsumed.ticket == steer.ticket)
+                    .is_some_and(|unconsumed| {
+                        let expanded = steer
+                            .admitted
+                            .as_ref()
+                            .is_some_and(|text| *text != unconsumed.record.item.message);
+                        unconsumed.record.admitted_text.clone_from(&steer.admitted);
+                        expanded
+                    });
+                drop(core);
+                if expanded {
+                    self.publish();
+                }
             }
             Err(reason) => {
                 eprintln!("a queued steer was refused mid-run; it waits for the restart: {reason}");
                 if let Some(admission) = &item.admission_id {
                     core.running_admission_ids.remove(admission);
                 }
+                core.steer_fold
+                    .unconsumed
+                    .retain(|unconsumed| unconsumed.ticket != steer.ticket);
                 core.steering.push_front(item);
                 core.steer_fold.front_refused = true;
                 drop(core);

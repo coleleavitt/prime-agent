@@ -37,9 +37,10 @@ fn probe_mtime() -> (i64, i64) {
     (seconds, 5_000_000)
 }
 
-// The `libc::timespec` field names are the syscall's own vocabulary; the struct-literal shorthand
-// below is the point.
-#[allow(clippy::similar_names)]
+#[expect(
+    clippy::similar_names,
+    reason = "the `libc::timespec` field names are the syscall's own vocabulary; the struct-literal shorthand below is the point"
+)]
 #[cfg(unix)]
 fn set_mtime(path: &Path, tv_sec: i64, tv_nsec: i64) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
@@ -62,9 +63,10 @@ fn set_mtime(path: &Path, tv_sec: i64, tv_nsec: i64) -> io::Result<()> {
 /// Windows: set the directory's last-write time via `CreateFileW` (with
 /// `FILE_FLAG_BACKUP_SEMANTICS`, the only way to open a directory) +
 /// `SetFileTime` - the mtime probe `utimensat` performs on Unix.
-// The `libc::timespec` field names are the syscall's own vocabulary; the struct-literal shorthand
-// below is the point.
-#[allow(clippy::similar_names)]
+#[expect(
+    clippy::similar_names,
+    reason = "the `libc::timespec` field names are the syscall's own vocabulary; the struct-literal shorthand below is the point"
+)]
 #[cfg(windows)]
 fn set_mtime(path: &Path, tv_sec: i64, tv_nsec: i64) -> io::Result<()> {
     win32::set_last_write_time(path, tv_sec, tv_nsec)
@@ -81,7 +83,10 @@ fn set_mtime(_path: &Path, _tv_sec: i64, _tv_nsec: i64) -> io::Result<()> {
 /// policy: pinned constants/externs, no windows-sys dependency).
 #[cfg(windows)]
 mod win32 {
-    #![allow(non_snake_case)]
+    #![expect(
+        non_snake_case,
+        reason = "the Win32 externs keep their C names verbatim"
+    )]
 
     use std::ffi::c_void;
     use std::io;
@@ -132,9 +137,10 @@ mod win32 {
     /// `(tv_sec, tv_nsec)` -> FILETIME. The Windows epoch trails the Unix
     /// epoch by 11644473600 seconds; the sub-second part is nanoseconds
     /// against FILETIME's 100ns ticks.
-    // `tv_sec`/`tv_nsec` are the POSIX timespec spellings the callers
-    // pass through; the pair is the domain's own vocabulary.
-    #[allow(clippy::similar_names)]
+    #[expect(
+        clippy::similar_names,
+        reason = "`tv_sec`/`tv_nsec` are the POSIX timespec spellings the callers pass through; the pair is the domain's own vocabulary"
+    )]
     fn unix_to_filetime(tv_sec: i64, tv_nsec: i64) -> FileTime {
         const EPOCH_DELTA_TICKS: i64 = 11_644_473_600 * 10_000_000;
         let ticks = tv_sec * 10_000_000 + EPOCH_DELTA_TICKS + tv_nsec / 100;
@@ -146,7 +152,10 @@ mod win32 {
 
     /// Set the directory's last-write time. The `tv_sec`/`tv_nsec` pair
     /// is the POSIX timespec vocabulary, same as `unix_to_filetime`.
-    #[allow(clippy::similar_names)]
+    #[expect(
+        clippy::similar_names,
+        reason = "`tv_sec`/`tv_nsec` are the POSIX timespec spellings, same as `unix_to_filetime`"
+    )]
     pub(crate) fn set_last_write_time(path: &Path, tv_sec: i64, tv_nsec: i64) -> io::Result<()> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let handle = unsafe {
@@ -306,11 +315,41 @@ impl LockDir {
         Self::acquire_with_owner(&Self::path_for(file), stale_after, Some(Self::new_owner()))
     }
 
-    /// A fresh owner record: this process's id and a per-acquisition token.
+    /// A fresh owner record: this process's id, a per-acquisition token and, where the
+    /// platform reports one, the process's start identity (`{pid} {token} {start}`). The
+    /// start identity tells a recycled pid from the owner: a lock is never kept for an
+    /// unrelated process that inherited a dead holder's pid. Readers that predate the
+    /// third field see it as part of the token.
     fn new_owner() -> String {
         static PROCESS_TOKEN: std::sync::OnceLock<uuid::Uuid> = std::sync::OnceLock::new();
+        static PROCESS_START: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         let token = PROCESS_TOKEN.get_or_init(uuid::Uuid::new_v4);
-        format!("{} {token}.{}", std::process::id(), uuid::Uuid::new_v4())
+        let pid = std::process::id();
+        let start =
+            PROCESS_START.get_or_init(|| pa_types::platform::process::process_start_id(pid));
+        match start {
+            Some(start) => format!("{pid} {token}.{} {start}", uuid::Uuid::new_v4()),
+            None => format!("{pid} {token}.{}", uuid::Uuid::new_v4()),
+        }
+    }
+
+    /// This guard's owner record, for an owned lock ([`Self::acquire_owned`]): a holder
+    /// that takes its vanished lock directory again ([`Self::retake_owned`]) writes the
+    /// same record.
+    #[must_use]
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
+    /// Create the owned lock directory at `path` again with `owner`'s record, for a
+    /// long-lived holder whose directory vanished (a /tmp wipe) while nobody took it.
+    /// `create_dir` is atomic: losing the race to a successor is `AlreadyExists`.
+    ///
+    /// # Errors
+    ///
+    /// The directory or its owner record cannot be created.
+    pub fn retake_owned(path: &Path, owner: &str) -> io::Result<()> {
+        Self::create(path, Some(owner)).map(|_| ())
     }
 
     /// Acquire a harness-state lock with a PID and per-process token.
@@ -379,8 +418,12 @@ impl LockDir {
     }
 
     fn owner_dead(recorded: &str) -> bool {
-        let Some((pid, token)) = recorded.trim().split_once(' ') else {
+        let Some((pid, rest)) = recorded.trim().split_once(' ') else {
             return true;
+        };
+        let (token, start) = match rest.split_once(' ') {
+            Some((token, start)) => (token, Some(start)),
+            None => (rest, None),
         };
         if token.is_empty() {
             return true;
@@ -392,21 +435,23 @@ impl LockDir {
             return true;
         }
         #[cfg(unix)]
-        {
+        let gone = {
             let result = unsafe { libc::kill(pid as i32, 0) };
             result != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        }
+        };
         #[cfg(windows)]
-        {
-            matches!(
-                pa_types::platform::process::is_process_alive(pid),
-                Ok(false)
-            )
-        }
+        let gone = matches!(
+            pa_types::platform::process::is_process_alive(pid),
+            Ok(false)
+        );
         #[cfg(not(any(unix, windows)))]
-        {
-            false
-        }
+        let gone = false;
+        // A live pid whose start identity differs is a recycled pid, not the owner. An
+        // unobservable identity counts as the owner (reclaiming a live lock is worse).
+        gone || start.is_some_and(|start| {
+            pa_types::platform::process::process_start_id(pid)
+                .is_some_and(|current| current != start)
+        })
     }
 
     /// A complete owner record (newline-terminated, as [`Self::create`]
@@ -948,6 +993,24 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         guard.ensure_owned().unwrap();
+    }
+
+    /// The owner record carries the start identity: a live pid with another start
+    /// identity is a recycled pid, so its lock is reclaimable; the owner's own is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_recycled_owner_pid_does_not_keep_the_lock() {
+        let pid = std::process::id();
+        let start = pa_types::platform::process::process_start_id(pid).expect("start id");
+        assert!(!LockDir::owner_dead(&format!("{pid} token {start}\n")));
+        assert!(LockDir::owner_dead(&format!("{pid} token proc:1\n")));
+        // A record without the field (older writers) falls back to the pid check.
+        assert!(!LockDir::owner_dead(&format!("{pid} token\n")));
+        let dir = tempfile::tempdir().unwrap();
+        let guard = LockDir::acquire_owned(&dir.path().join("state.json"), MIN_STALE).unwrap();
+        let owner = guard.owner().expect("an owned lock records its owner");
+        assert!(owner.ends_with(&format!(" {start}")), "{owner}");
+        assert!(!LockDir::owner_dead(owner));
     }
 
     #[cfg(unix)]

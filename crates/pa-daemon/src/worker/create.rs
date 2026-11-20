@@ -143,13 +143,26 @@ impl Worker {
         }
         // Restore the persisted queue snapshot (crash/respawn recovery) from
         // the worker recovery journal.
-        let (steering, follow_up, restored_suspended) = {
+        let (mut steering, follow_up, restored_suspended, folded) = {
             let guard = self.recovery.lock_or_recover();
             match guard.as_ref() {
-                Some(journal) => restore_queue_snapshot(journal, &self.config.active_session_id),
-                None => (VecDeque::new(), VecDeque::new(), false),
+                Some(journal) => {
+                    let (steering, follow_up, suspended) =
+                        restore_queue_snapshot(journal, &self.config.active_session_id);
+                    let folded = journal.latest_folded_steers(&self.config.active_session_id);
+                    (steering, follow_up, suspended, folded)
+                }
+                None => (VecDeque::new(), VecDeque::new(), false, Vec::new()),
             }
         };
+        // The user steers a crashed worker had folded into a turn that never read
+        // them: the ones the transcript does not show go back to the lane's front.
+        for item in super::folded_steers::unconsumed_after_restart(folded, Some(&store))
+            .into_iter()
+            .rev()
+        {
+            steering.push_front(super::queue::queued_item_from_record(item));
+        }
         // The session's settings-seeded switches: a restarted session re-seeds
         // its auto-compaction flag from the persisted `compaction.enabled`.
         let steering_mode = queue_mode_wire(settings.get_steering_mode());

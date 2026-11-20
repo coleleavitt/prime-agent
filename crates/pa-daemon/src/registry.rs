@@ -189,6 +189,11 @@ pub(crate) struct ResidentWorker {
     /// A watch whose generation was superseded returns at the exit check
     /// instead of running crash bookkeeping over the new owner's process.
     pub(crate) monitor_epoch: AtomicU64,
+    /// Held for the whole of a relaunch (spawn, probe, connect, create replay): two
+    /// relaunches of one resident would race on its one worker socket path, and the
+    /// loser's exits would count as crashes of the healthy winner
+    /// (`docs/tla-lifecycle.md` F3). See [`ResidentWorker::claim_relaunch`].
+    relaunch: Mutex<()>,
     /// The worker advertised `direct_peer_transport` in its `worker_auth` response.
     pub(crate) peer_transport_capable: AtomicBool,
     /// The last-good heartbeats catalog answer, tagged with its generation: served when the worker
@@ -230,6 +235,11 @@ pub(crate) struct ResidentWorker {
     pub(crate) launch_env: std::sync::Mutex<Option<std::collections::BTreeMap<String, String>>>,
 }
 
+/// Proof that the holder runs the resident's only relaunch (released on drop).
+pub(crate) struct RelaunchClaim<'a>(
+    #[expect(dead_code, reason = "held only for its drop")] tokio::sync::MutexGuard<'a, ()>,
+);
+
 /// The last-good heartbeats rows, tagged with the catalog generation they
 /// were read at; only trustworthy while their generation is still current.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +276,7 @@ impl ResidentWorker {
             consecutive_failures: AtomicU32::new(0),
             spawned_at_ms: AtomicU64::new(0),
             monitor_epoch: AtomicU64::new(0),
+            relaunch: Mutex::new(()),
             peer_transport_capable: AtomicBool::new(false),
             heartbeat_snapshot: Mutex::new(None),
             cron_snapshot: Mutex::new(None),
@@ -293,6 +304,18 @@ impl ResidentWorker {
     /// Drop the stored launch env (the ready-time and promotion clears).
     pub(crate) fn clear_launch_env(&self) {
         self.set_launch_env(None);
+    }
+
+    /// Wait for the resident's relaunch claim (the crash watch, an update abandon, a
+    /// boot revival): relaunches of one resident run one at a time.
+    pub(crate) async fn claim_relaunch(&self) -> RelaunchClaim<'_> {
+        RelaunchClaim(self.relaunch.lock().await)
+    }
+
+    /// Take the relaunch claim only when no relaunch runs: a client `retry_worker`
+    /// refuses instead of queueing a second relaunch behind the running one.
+    pub(crate) fn try_claim_relaunch(&self) -> Option<RelaunchClaim<'_>> {
+        self.relaunch.try_lock().ok().map(RelaunchClaim)
     }
 
     pub(crate) fn route_state(&self) -> WorkerRouteState {

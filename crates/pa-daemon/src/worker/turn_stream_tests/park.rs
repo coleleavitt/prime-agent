@@ -420,3 +420,79 @@ async fn idle_passivation_fire_rechecks_the_fresh_state_and_reports_the_threshol
     // No local stop occurred (the dead-socket link answers errors
     // best-effort).
 }
+
+/// F5 (`docs/tla-lifecycle.md`, `SteerFold_passivate`): a user steer the fold handed
+/// to the running turn and the abort parked in the agent's queue lives only in the
+/// agent's memory (the fold's checkpoint already took it off the journaled lane). The
+/// idle passivation's stop is not daemon-wide, so it never hands the row back: the
+/// window must not arm while the agent holds it.
+#[tokio::test]
+async fn idle_passivation_refuses_while_the_agent_holds_a_parked_steer() {
+    let dir = crate::test_support::TestDir::new("pa-worker-parked-passivate-");
+    let agent_dir = dir.join("agent");
+    passivation_settings(&agent_dir, &serde_json::json!(1));
+    let config = WorkerConfig {
+        socket_path: dir.join("worker.sock"),
+        supervisor_socket_path: std::path::PathBuf::new(),
+        token: "token".to_string(),
+        worker_instance_id: String::new(),
+        active_session_id: "parked-passivate-session".to_string(),
+        agent_dir: agent_dir.clone(),
+        recovery_journal_path: dir.join("recovery.jsonl"),
+        telemetry_disabled: None,
+        script: Some(json!({ "engine": "faux", "responses": ["ack"] })),
+    };
+    let worker = Arc::new(Worker::new(config, None));
+    let created = worker
+        .dispatch(
+            "create",
+            &json!({ "noSession": true, "cwd": "/tmp", "name": "parked-passivate" }),
+        )
+        .await;
+    assert!(created.success, "create failed: {created:?}");
+    // A turn builds the session's agent.
+    let first = worker
+        .dispatch(
+            "prompt_and_wait",
+            &json!({ "activeSessionId": "parked-passivate-session", "message": "hi" }),
+        )
+        .await;
+    assert!(first.success, "the first turn failed: {first:?}");
+    let agent_engine = Arc::clone(
+        worker
+            .agent_engine
+            .as_ref()
+            .expect("the faux script runs the agent engine"),
+    );
+    let mut runner = burst_runner(Arc::clone(&agent_engine) as Arc<dyn SessionEngine>);
+    runner.passivation.agent_dir = agent_dir;
+    {
+        let mut core = runner.core.lock().unwrap();
+        core.cwd = dir.to_string_lossy().to_string();
+        // The idle clock long crossed the 1-minute threshold.
+        core.last_activity_ms = crate::util::now_ms().saturating_sub(120_000);
+    }
+    assert!(
+        runner.idle_passivation_window().is_some(),
+        "an idle unattached session with nothing parked arms"
+    );
+
+    // The abort's parking: the folded steer waits in the agent's queue, the lanes and
+    // the suspension are clear (`resume_queue` cleared it with nothing queued).
+    let agent = agent_engine
+        .built_handles()
+        .expect("the created session's agent")
+        .turn_agent
+        .clone();
+    agent.steer(pa_agent::types::AgentMessage::Standard(
+        pa_agent::types::Message::User(pa_agent::types::UserMessage {
+            content: pa_agent::types::UserContent::Text("also check the tests".to_string()),
+            timestamp: 0,
+        }),
+    ));
+    assert!(
+        runner.idle_passivation_window().is_none(),
+        "a steer parked in the agent's queue must keep the worker resident"
+    );
+    assert!(agent.has_queued_messages(), "the gate only reads the queue");
+}

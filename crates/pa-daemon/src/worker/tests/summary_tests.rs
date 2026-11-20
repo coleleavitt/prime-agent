@@ -9,6 +9,7 @@ fn inputs() -> SummaryInputs {
         bash_running: false,
         quota_parked: false,
         subagents_running: false,
+        background_jobs_running: false,
         model_context_window: None,
         progress_note: None,
     }
@@ -124,6 +125,25 @@ fn summary_lifecycle_is_message_based() {
 /// its subagents runs (each child counts its own descendants the same
 /// way), so every roster surface classifies it running; with no running
 /// subagents it is idle again. Its own-work flag stays its own.
+/// A running background job rides the summary, so a parent's settle
+/// watcher keeps a child that only ended its turn to wait for it running.
+#[test]
+fn running_background_jobs_ride_the_summary() {
+    let core = SessionCore::test_core(None, "/tmp".to_string());
+    let summary = |background_jobs_running| {
+        serde_json::to_value(session_summary(
+            &core,
+            SummaryInputs {
+                background_jobs_running,
+                ..inputs()
+            },
+        ))
+        .unwrap()
+    };
+    assert_eq!(summary(false)["hasRunningBackgroundJobs"], false);
+    assert_eq!(summary(true)["hasRunningBackgroundJobs"], true);
+}
+
 #[test]
 fn running_subagents_keep_an_idle_session_working() {
     let core = SessionCore::test_core(None, "/tmp".to_string());
@@ -344,6 +364,7 @@ fn summary_reports_the_in_flight_tool_call_count_and_oldest_start() {
             bash_running: false,
             quota_parked: false,
             subagents_running: false,
+            background_jobs_running: false,
             model_context_window: None,
             progress_note: None,
         },
@@ -366,6 +387,7 @@ fn summary_reports_the_in_flight_tool_call_count_and_oldest_start() {
             bash_running: false,
             quota_parked: false,
             subagents_running: false,
+            background_jobs_running: false,
             model_context_window: None,
             progress_note: None,
         },

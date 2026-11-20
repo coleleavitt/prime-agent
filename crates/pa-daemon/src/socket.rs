@@ -89,6 +89,30 @@ async fn acquire_cleanup_lock(path: &Path) -> Result<pa_core::platform::LockDir>
     ))
 }
 
+/// Take the supervisor-lifetime lease's lock directory with an owner record (pid,
+/// token and start identity): a stale lock is reclaimed only once its owner process is
+/// gone, never on age alone. A supervisor paused past the staleness window (SIGSTOP, a
+/// laptop suspend) refreshes nothing yet is alive; reclaiming its lease would let the
+/// successor unlink its live socket (`docs/tla-lifecycle.md` F1).
+#[cfg(unix)]
+async fn acquire_lease_lock(path: &Path) -> Result<pa_core::platform::LockDir> {
+    for attempt in 0..=LOCK_RETRIES {
+        match pa_core::platform::LockDir::acquire_owned(path, LOCK_STALE_AFTER) {
+            Ok(lock) => return Ok(lock),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(anyhow!("Daemon socket lease lock: {error}")),
+        }
+        if attempt == LOCK_RETRIES {
+            break;
+        }
+        tokio::time::sleep(LOCK_RETRY_INTERVAL).await;
+    }
+    Err(anyhow!(
+        "Timed out waiting for the daemon socket lease: {}",
+        path.display()
+    ))
+}
+
 /// A supervisor-lifetime proper-lockfile lease on `{socket}.lock`.
 /// The opened directory pins the acquired inode across stale takeovers: a
 /// displaced holder never refreshes or removes the successor's lock.
@@ -98,6 +122,9 @@ pub struct SocketLease {
     socket_path: std::path::PathBuf,
     lock_path: std::path::PathBuf,
     lock_dir: std::fs::File,
+    /// The lock's owner record (`LockDir::acquire_owned`): written again when the
+    /// refresh thread takes a vanished directory back.
+    owner: String,
     /// The held lock directory's inode: replaced when the refresh thread takes a vanished
     /// directory again.
     identity: std::sync::Arc<std::sync::Mutex<SocketIdentity>>,
@@ -119,7 +146,11 @@ impl SocketLease {
         if let Some(parent) = path.parent() {
             crate::paths::ensure_dir(parent)?;
         }
-        let lock = acquire_cleanup_lock(path).await?;
+        let lock = acquire_lease_lock(path).await?;
+        let owner = lock
+            .owner()
+            .ok_or_else(|| anyhow!("Daemon socket lease lock has no owner record"))?
+            .to_string();
         let lock_path = lock.into_path();
         // If the open fails, ownership is unprovable; leave the artifact to
         // expire instead of risking removal of a racing successor's lock.
@@ -134,6 +165,7 @@ impl SocketLease {
         let task_identity = std::sync::Arc::clone(&identity);
         let task_compromised = std::sync::Arc::clone(&compromised);
         let task_tx = compromise_tx.clone();
+        let task_owner = owner.clone();
         let (refresh_stop, stop_rx) = std::sync::mpsc::channel();
         let refresh = std::thread::spawn(move || {
             while stop_rx.recv_timeout(Duration::from_secs(1)).is_err() {
@@ -142,7 +174,7 @@ impl SocketLease {
                 // again, and the supervisor keeps its place. A different directory at the
                 // path is a successor's, never ours to refresh.
                 if lock_state(&task_path, &held) == LockState::Missing
-                    && let Ok(dir) = retake_lock_dir(&task_path)
+                    && let Ok(dir) = retake_lock_dir(&task_path, &task_owner)
                     && let Ok(metadata) = dir.metadata()
                 {
                     *held = metadata_identity(&metadata);
@@ -162,6 +194,7 @@ impl SocketLease {
             socket_path: path.to_path_buf(),
             lock_path,
             lock_dir,
+            owner,
             identity,
             compromised,
             compromise_tx,
@@ -233,6 +266,12 @@ impl Drop for SocketLease {
         // The pinned fd prevents inode reuse while this lease is alive.
         // A successor that reclaimed a stale lock must never be released by us.
         if !self.compromised() {
+            let owner_path = self.lock_path.join("owner");
+            if std::fs::read_to_string(&owner_path)
+                .is_ok_and(|recorded| recorded.trim() == self.owner)
+            {
+                let _ = std::fs::remove_file(&owner_path);
+            }
             let _ = std::fs::remove_dir(&self.lock_path);
         }
         let _ = &self.lock_dir;
@@ -273,14 +312,15 @@ fn lock_state(path: &Path, expected: &SocketIdentity) -> LockState {
     }
 }
 
-/// Create the vanished lock directory again, and its parent when that vanished too.
-/// `create_dir` is atomic: losing the race to a successor surfaces as an error.
+/// Create the vanished lock directory again with the lease's owner record, and its
+/// parent when that vanished too. `create_dir` is atomic: losing the race to a
+/// successor surfaces as an error.
 #[cfg(unix)]
-fn retake_lock_dir(path: &Path) -> std::io::Result<std::fs::File> {
+fn retake_lock_dir(path: &Path, owner: &str) -> std::io::Result<std::fs::File> {
     if let Some(parent) = path.parent() {
         let _ = crate::paths::ensure_dir(parent);
     }
-    std::fs::create_dir(path)?;
+    pa_core::platform::LockDir::retake_owned(path, owner)?;
     std::fs::File::open(path)
 }
 
@@ -456,7 +496,13 @@ async fn unlink_stale_socket_with_lease(
 // The signature stays async for the shared unix callers (the await is
 // the unix arm's own; the pipe arm has no path to prepare).
 #[cfg(not(unix))]
-#[cfg_attr(not(unix), allow(clippy::unused_async))]
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unused_async,
+        reason = "the signature stays async for the shared unix callers; the pipe arm has no path to prepare"
+    )
+)]
 pub async fn prepare_socket_path(_path: &Path) -> Result<()> {
     Ok(())
 }
@@ -579,6 +625,60 @@ mod tests {
             "old lease must not remove successor lock"
         );
         drop(listener);
+    }
+
+    /// F1 (`docs/tla-lifecycle.md`, `SupervisorLease_stall*`): a supervisor paused past
+    /// the staleness window (SIGSTOP, a laptop suspend) refreshes nothing, so its lock
+    /// ages, yet the process is alive. A successor must not reclaim that lease on age
+    /// alone: it would then unlink the live socket of a stalled listener whose backlog
+    /// is full and serve beside it. The pause is the refresh thread stopped and the
+    /// lock's mtime set a minute back; time is paused so the successor's retry budget
+    /// (600 x 25 ms) runs instantly.
+    #[tokio::test(start_paused = true)]
+    async fn a_paused_live_holder_keeps_its_lease_past_the_stale_window() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let socket = dir.path().join("daemon.sock");
+        let mut lease = SocketLease::acquire(&socket).await.unwrap();
+        let _ = lease.refresh_stop.send(());
+        if let Some(refresh) = lease.refresh.take() {
+            refresh.join().unwrap();
+        }
+        let lock_path = pa_core::platform::LockDir::path_for(&socket);
+        std::fs::File::open(&lock_path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+
+        let successor = SocketLease::acquire(&socket).await;
+        assert!(
+            successor.is_err(),
+            "a live holder's lease must not be reclaimed on age alone"
+        );
+        assert!(
+            !lease.compromised(),
+            "the paused holder still owns its lease"
+        );
+        drop(lease);
+        assert!(!lock_path.exists(), "the holder releases its own lock");
+    }
+
+    /// A crashed holder's lease is reclaimed: its owner record names a dead process.
+    #[tokio::test]
+    async fn a_dead_holders_lease_is_reclaimed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let socket = dir.path().join("daemon.sock");
+        let lock_path = pa_core::platform::LockDir::path_for(&socket);
+        std::fs::create_dir(&lock_path).unwrap();
+        // The record a holder whose process exited leaves behind.
+        std::fs::write(
+            lock_path.join("owner"),
+            format!("{} dead-token\n", i32::MAX - 7),
+        )
+        .unwrap();
+        let lease = SocketLease::acquire(&socket).await.unwrap();
+        lease.assert_held().unwrap();
+        drop(lease);
+        assert!(!lock_path.exists());
     }
 
     /// A /tmp wipe removes the lock directory and its parent, and nobody takes the lock:

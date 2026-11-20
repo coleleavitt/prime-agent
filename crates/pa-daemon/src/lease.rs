@@ -131,8 +131,11 @@ fn leases_enabled() -> bool {
 }
 
 fn read_owner(directory: &Path) -> Result<Option<LeaseOwner>> {
-    let owner_path = directory.join("owner.json");
-    let content = match fs::read_to_string(&owner_path) {
+    read_owner_file(&directory.join("owner.json"))
+}
+
+fn read_owner_file(owner_path: &Path) -> Result<Option<LeaseOwner>> {
+    let content = match fs::read_to_string(owner_path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -207,22 +210,57 @@ fn reclaim_retry_delay_ms(
     transient.then(|| 10 * u64::from(attempt))
 }
 
-fn reclaim_stale(directory: &Path) -> bool {
-    let stale = directory.with_extension(format!(
-        "lock.stale-{}-{}",
+/// The prefix of an owner record a reclaim moved aside inside its lease directory:
+/// `owner.json.reclaim-<pid>-<uuid>`, the pid being the reclaimer's.
+const RECLAIM_ASIDE_PREFIX: &str = "owner.json.reclaim-";
+
+/// Reclaim the judged lease: compare-and-reclaim that never moves a lease directory a
+/// live owner may hold. The caller judged the lease whose owner token is
+/// `expected_token` (`None`: a directory without an owner file). Another process can
+/// take the path between that judgement and the reclaim (a guard holder stalled past
+/// the stale window, `docs/tla-lifecycle.md` F2), so the owner record is moved aside
+/// INSIDE the lease directory (`owner.json.reclaim-<pid>-<uuid>`) and compared there:
+/// the directory stays non-empty the whole time, so no acquirer's
+/// `rename(candidate, lease)` can take the path while a record that was not judged is
+/// out of place. A judged record is removed, then the directory with a non-recursive
+/// `rmdir` (an acquirer that renamed onto the emptied directory keeps its lease); any
+/// other record is linked back. Returns whether the path is now free.
+fn reclaim_stale(directory: &Path, expected_token: Option<&str>) -> bool {
+    reclaim_stale_observed(directory, expected_token, &mut || {})
+}
+
+/// [`reclaim_stale`] with a hook run while the owner record is aside (tests).
+fn reclaim_stale_observed(
+    directory: &Path,
+    expected_token: Option<&str>,
+    window: &mut dyn FnMut(),
+) -> bool {
+    let owner = directory.join("owner.json");
+    let aside = directory.join(format!(
+        "{RECLAIM_ASIDE_PREFIX}{}-{}",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
     let platform_windows = cfg!(windows);
     let mut attempt = 1;
     loop {
-        match fs::rename(directory, &stale) {
+        match fs::rename(&owner, &aside) {
             Ok(()) => {
-                let _ = fs::remove_dir_all(&stale);
-                return true;
+                window();
+                let judged = read_owner_file(&aside).is_ok_and(|owner| {
+                    owner.as_ref().map(|owner| owner.token.as_str()) == expected_token
+                });
+                if !judged {
+                    // Not the lease that was judged: its record goes back where it was.
+                    restore_aside_owner(&aside, &owner);
+                    return false;
+                }
+                let _ = fs::remove_file(&aside);
+                return remove_empty_lease_dir(directory);
             }
-            // The lease path is already free: nothing to reclaim.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return reclaim_ownerless(directory, expected_token);
+            }
             Err(error) => match reclaim_retry_delay_ms(platform_windows, &error, attempt) {
                 Some(delay) => {
                     std::thread::sleep(Duration::from_millis(delay));
@@ -231,6 +269,129 @@ fn reclaim_stale(directory: &Path) -> bool {
                 None => return false,
             },
         }
+    }
+}
+
+/// Put a moved-aside owner record back without overwriting one already in place.
+fn restore_aside_owner(aside: &Path, owner: &Path) {
+    match fs::hard_link(aside, owner) {
+        Ok(()) => {
+            let _ = fs::remove_file(aside);
+        }
+        // Never replace a record that is already back.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        // A filesystem without hard links: the rename is the only way back.
+        Err(_) => {
+            let _ = fs::rename(aside, owner);
+        }
+    }
+}
+
+/// `rmdir` the emptied lease directory: an acquirer that renamed its lease onto it
+/// first keeps it (`ENOTEMPTY`). Whether the path is free.
+fn remove_empty_lease_dir(directory: &Path) -> bool {
+    match fs::remove_dir(directory) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// The reclaim of a lease path with no owner record: gone already, emptied by
+/// another reclaim, hollow (a reclaim's record is aside), or ownerless.
+fn reclaim_ownerless(directory: &Path, expected_token: Option<&str>) -> bool {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    let paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    let asides: Vec<(&PathBuf, String)> = paths
+        .iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            name.starts_with(RECLAIM_ASIDE_PREFIX)
+                .then_some((path, name))
+        })
+        .collect();
+    if !asides.is_empty() {
+        // A hollow lease. A live reclaimer is still comparing: leave it. A dead one's
+        // record goes back, so the next judgement sees the real owner.
+        for (aside, name) in asides {
+            if aside_reclaimer_is_dead(&name) {
+                restore_aside_owner(aside, &directory.join("owner.json"));
+            }
+        }
+        return false;
+    }
+    if paths.is_empty() {
+        return remove_empty_lease_dir(directory);
+    }
+    // An ownerless directory with other content (never written by this code): it
+    // cannot be a live lease, and a non-empty directory cannot be renamed onto.
+    if expected_token.is_some() {
+        return false;
+    }
+    let stale = directory.with_extension(format!(
+        "lock.stale-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    if fs::rename(directory, &stale).is_err() {
+        return false;
+    }
+    if read_owner(&stale).is_ok_and(|owner| owner.is_none()) {
+        let _ = fs::remove_dir_all(&stale);
+        return true;
+    }
+    let _ = fs::rename(&stale, directory);
+    false
+}
+
+/// Whether the reclaimer that left `name` (`owner.json.reclaim-<pid>-<uuid>`) is
+/// provably dead: an unparsable or unverifiable one counts as alive.
+fn aside_reclaimer_is_dead(name: &str) -> bool {
+    name.strip_prefix(RECLAIM_ASIDE_PREFIX)
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .is_some_and(|pid| is_process_alive(pid).is_ok_and(|alive| !alive))
+}
+
+/// The guard directory this holder created, pinned by an open descriptor (unix): the
+/// inode cannot be reused while it is open, so a holder whose guard was stolen while
+/// it stalled past the stale window removes only its own guard, never the thief's
+/// (`docs/tla-lifecycle.md` F2; [`crate::socket::SocketLease`] pins its lock the same way).
+struct HeldGuard {
+    path: PathBuf,
+    #[cfg(unix)]
+    pinned: Option<(fs::File, (u64, u64))>,
+}
+
+impl HeldGuard {
+    fn pin(path: PathBuf) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let pinned = fs::File::open(&path).ok().and_then(|dir| {
+                let metadata = dir.metadata().ok()?;
+                Some((dir, (metadata.dev(), metadata.ino())))
+            });
+            Self { path, pinned }
+        }
+        #[cfg(not(unix))]
+        Self { path }
+    }
+
+    fn release(self) {
+        #[cfg(unix)]
+        if let Some((_dir, identity)) = &self.pinned {
+            use std::os::unix::fs::MetadataExt;
+            let current = fs::symlink_metadata(&self.path)
+                .ok()
+                .map(|metadata| (metadata.dev(), metadata.ino()));
+            if current != Some(*identity) {
+                return;
+            }
+        }
+        let _ = fs::remove_dir_all(&self.path);
     }
 }
 
@@ -322,8 +483,9 @@ fn with_lease_guard<T>(
             directory.display()
         ));
     }
+    let held = HeldGuard::pin(guard);
     let result = action();
-    let _ = fs::remove_dir_all(&guard);
+    held.release();
     result
 }
 
@@ -387,7 +549,7 @@ impl SessionLease {
             if let Ok(Some(owner)) = read_owner(&self.directory)
                 && owner.token == self.token
             {
-                reclaim_stale(&self.directory);
+                reclaim_stale(&self.directory, Some(&self.token));
             }
             Ok(())
         });
@@ -562,7 +724,10 @@ pub fn acquire_runtime_session_lease(
                             )
                             .into());
                         }
-                        reclaim_stale(&directory);
+                        reclaim_stale(
+                            &directory,
+                            existing.as_ref().map(|owner| owner.token.as_str()),
+                        );
                         continue;
                     }
                     return Err(error.into());
@@ -604,7 +769,8 @@ pub(crate) fn reclaim_dead_owner_leases(agent_dir: &Path) -> usize {
         {
             let reclaimed = with_lease_guard(&path, GuardWait::Fast, || {
                 let existing = read_owner(&path)?;
-                Ok(lease_reclaimable(existing.as_ref()) && reclaim_stale(&path))
+                Ok(lease_reclaimable(existing.as_ref())
+                    && reclaim_stale(&path, existing.as_ref().map(|owner| owner.token.as_str())))
             });
             if reclaimed.unwrap_or(false) {
                 removed += 1;
@@ -619,6 +785,166 @@ pub(crate) fn reclaim_dead_owner_leases(agent_dir: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `owner.json` a lease directory carries, for the compare-and-reclaim tests.
+    #[cfg(unix)]
+    fn write_lease_owner(directory: &Path, token: &str, pid: u32) {
+        std::fs::create_dir_all(directory).unwrap();
+        let owner = LeaseOwner {
+            version: 1,
+            token: token.to_string(),
+            pid,
+            process_start_id: None,
+            active_session_id: None,
+            session_path: "/tmp/session.jsonl".to_string(),
+            created_at: "2026-11-20T00:00:00Z".to_string(),
+        };
+        std::fs::write(
+            directory.join("owner.json"),
+            serde_json::to_string(&owner).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// F2 (`docs/tla-lifecycle.md`, `SessionLease_stall`): a stale reclaim judged the
+    /// lease of a dead owner, and before its rename a live process took the lease path
+    /// (a stalled guard holder races a successor). The reclaim must not remove the
+    /// lease it did not judge: two live owners would then both append to one journal.
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_reclaim_never_removes_a_lease_it_did_not_judge() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = dir.path().join("session.lock");
+        // What the reclaimer judged: a dead owner's lease.
+        write_lease_owner(&lease, "dead-token", u32::MAX / 2);
+        let judged = read_owner(&lease).unwrap().expect("owner");
+        assert!(lease_reclaimable(Some(&judged)));
+        // Between the judgement and the rename: the dead lease went, a live owner's came.
+        std::fs::remove_dir_all(&lease).unwrap();
+        write_lease_owner(&lease, "live-token", std::process::id());
+
+        assert!(
+            !reclaim_stale(&lease, Some(judged.token.as_str())),
+            "the reclaim reports that it removed nothing"
+        );
+        let now = read_owner(&lease)
+            .unwrap()
+            .expect("the live lease stays in place");
+        assert_eq!(now.token, "live-token");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, [std::ffi::OsString::from("session.lock")]);
+    }
+
+    /// The rest of F2 (`docs/tla-lifecycle.md`, `SessionLease_window`): a reclaim that
+    /// judged a dead owner's lease finds a live owner's lease in its place (a guard holder
+    /// stalled past the stale window). While the reclaim inspects it, a third process
+    /// acquires: the reclaim must never leave the path free with the live lease moved
+    /// aside, or the third process and the displaced live owner both own the session.
+    #[cfg(unix)]
+    #[test]
+    fn a_reclaim_never_frees_the_path_under_a_live_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = dir.path().join("session.lock");
+        write_lease_owner(&lease, "live-token", std::process::id());
+        let third = dir.path().join("session.lock.candidate-third");
+        write_lease_owner(&third, "third-token", std::process::id());
+        let mut third_acquired = None;
+
+        let reclaimed = reclaim_stale_observed(&lease, Some("dead-token"), &mut || {
+            // The third acquirer's `rename(candidate, lease)` inside the window.
+            third_acquired = Some(fs::rename(&third, &lease).is_ok());
+        });
+
+        assert!(!reclaimed, "the reclaim reports that it removed nothing");
+        assert_eq!(
+            third_acquired,
+            Some(false),
+            "a third acquirer took the lease path while the live lease was moved aside"
+        );
+        let owner = read_owner(&lease)
+            .unwrap()
+            .expect("the live lease is in place");
+        assert_eq!(owner.token, "live-token");
+        let mut leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        leftovers.sort();
+        assert_eq!(
+            leftovers,
+            [
+                std::ffi::OsString::from("session.lock"),
+                std::ffi::OsString::from("session.lock.candidate-third"),
+            ]
+        );
+    }
+
+    /// A reclaimer that died with the owner record aside leaves a hollow lease: the next
+    /// reclaim puts a dead reclaimer's record back (and the acquire then reclaims a dead
+    /// owner as usual); a live reclaimer's hollow lease is left alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_hollow_lease_is_repaired_only_when_its_reclaimer_is_dead() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = dir.path().join("session.lock");
+        write_lease_owner(&lease, "live-token", std::process::id());
+        let live_aside = lease.join(format!("{RECLAIM_ASIDE_PREFIX}{}-abc", std::process::id()));
+        fs::rename(lease.join("owner.json"), &live_aside).unwrap();
+        assert!(!reclaim_stale(&lease, None));
+        assert!(
+            live_aside.is_file(),
+            "a live reclaimer's record stays aside"
+        );
+        assert!(!lease.join("owner.json").exists());
+
+        let dead_aside = lease.join(format!("{RECLAIM_ASIDE_PREFIX}{}-abc", u32::MAX / 2));
+        fs::rename(&live_aside, &dead_aside).unwrap();
+        assert!(!reclaim_stale(&lease, None));
+        assert!(!dead_aside.exists());
+        let owner = read_owner(&lease).unwrap().expect("the record is back");
+        assert_eq!(owner.token, "live-token");
+    }
+
+    /// The judged lease itself is still reclaimed (the compare passes).
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_reclaim_removes_the_lease_it_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = dir.path().join("session.lock");
+        write_lease_owner(&lease, "dead-token", u32::MAX / 2);
+        assert!(reclaim_stale(&lease, Some("dead-token")));
+        assert!(!lease.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// F2: a guard holder that stalled past the stale window had its guard stolen;
+    /// leaving its section it must not remove the thief's guard, or a third process
+    /// enters the guarded section beside the thief.
+    #[cfg(unix)]
+    #[test]
+    fn a_guard_holder_never_removes_a_guard_it_does_not_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = dir.path().join("session.lock");
+        let guard = dir.path().join("session.lock.guard");
+        with_lease_guard(&lease, GuardWait::Fast, || {
+            // The steal: the stale guard is removed and the thief creates its own.
+            std::fs::remove_dir(&guard)?;
+            std::fs::create_dir(&guard)?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            guard.is_dir(),
+            "the thief's guard survives the holder's exit"
+        );
+        // The holder's own guard is still removed on exit.
+        std::fs::remove_dir(&guard).unwrap();
+        with_lease_guard(&lease, GuardWait::Fast, || Ok(())).unwrap();
+        assert!(!guard.exists());
+    }
 
     #[test]
     fn process_start_id_reflects_the_platform_ladder() {

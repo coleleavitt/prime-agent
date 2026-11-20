@@ -231,7 +231,8 @@ impl TurnRunner {
                 core.cwd.clone(),
             )
         };
-        if !attached || compacting || shutdown || queued {
+        // The agent's parked rows are queued work too (F5): the stop would drop them.
+        if !attached || compacting || shutdown || queued || self.engine.holds_parked_input() {
             return None;
         }
         // A live background bash keeps the worker resident (a snapshot
@@ -282,7 +283,7 @@ impl TurnRunner {
         };
         // Any state change since the window armed cancels the
         // passivation.
-        if !attached || compacting || shutdown || queued {
+        if !attached || compacting || shutdown || queued || self.engine.holds_parked_input() {
             return;
         }
         if self.user_bash.is_running() {
@@ -336,7 +337,7 @@ impl TurnRunner {
                 return;
             }
         }
-        if self.input_pauses.paused() {
+        if self.input_pauses.paused() || self.engine.holds_parked_input() {
             return;
         }
         if self.user_bash.is_running() {
@@ -563,7 +564,13 @@ impl TurnRunner {
         accepted_rows: usize,
         engine: &dyn SessionEngine,
     ) -> bool {
+        // Folded steers stay journaled until a settled run leaves the agent with no
+        // queued rows: every one was read (or refused) then (`folded_steers`).
+        let agent_holds_input = engine.holds_parked_input();
         let mut core = self.core.lock_or_recover();
+        if !agent_holds_input && core.steer_fold.taken.is_empty() {
+            core.steer_fold.unconsumed.clear();
+        }
         if core.shutdown_requested && !core.turn_cancelled {
             let lane_items = match lane {
                 Lane::Steering => &mut core.steering,

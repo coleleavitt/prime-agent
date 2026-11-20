@@ -465,7 +465,6 @@ async fn a_retried_turn_broadcasts_one_agent_end_per_run() {
 /// An abort during the retry wait settles the episode on the wire: no run
 /// is live then (no aborted row or `turn_end` follows), so the
 /// `auto_retry_end` frame is what stops the client's retry countdown.
-#[allow(clippy::await_holding_lock)] // the faux registry is process-global: the guard must span the async flow
 #[tokio::test]
 async fn an_abort_during_the_retry_wait_broadcasts_the_retry_end() {
     let dir = crate::test_support::TestDir::new("pa-worker-retry-wait-abort-");

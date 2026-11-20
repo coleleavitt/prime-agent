@@ -1,0 +1,5 @@
+# Downloaded by run.sh (pinned version and SHA-256 there); never committed.
+tools/
+# TLC output
+states/
+*.out

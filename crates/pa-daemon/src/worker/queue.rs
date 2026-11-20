@@ -210,6 +210,8 @@ pub(crate) fn parse_prompt_images(payload: &Value) -> Vec<pa_agent::types::Image
 pub(crate) struct QueueLanes {
     pub(crate) steering: Vec<crate::journal::WorkerQueueItemRecord>,
     pub(crate) follow_up: Vec<crate::journal::WorkerQueueItemRecord>,
+    /// The folded user steers no settled run consumed yet (`steer_fold`).
+    pub(crate) folded: Vec<crate::journal::WorkerFoldedSteerRecord>,
 }
 
 /// The wire `customMessage` of a prompt/follow-up command: an injected custom
@@ -320,6 +322,7 @@ pub(crate) fn record_queue_checkpoint_locked(
     };
     // The verdict never publishes over a snapshot that did not
     // persist: the pair rides ONE durable append.
+    journal.stage_folded_steers(&active_session_id, lanes.folded);
     journal.record_queue_checkpoint(
         &active_session_id,
         &session_id,
@@ -333,26 +336,27 @@ pub(crate) fn record_queue_checkpoint_locked(
     )
 }
 
-pub(crate) fn queue_lanes(core: &SessionCore) -> QueueLanes {
-    fn items(lane: &VecDeque<QueuedItem>) -> Vec<crate::journal::WorkerQueueItemRecord> {
-        lane.iter()
-            .map(|item| crate::journal::WorkerQueueItemRecord {
-                message: item.message.clone(),
-                priority: Some(item.priority),
-                preview: item.preview.clone(),
-                custom_message: item.custom_message.clone(),
-                queue_key: item.queue_key.clone(),
-                queue_visible: item.queue_visible,
-                policy: item.policy.journal_value().to_string(),
-                agent_message: item.agent_message.clone(),
-                forced_batch: item.forced_batch,
-                images: item.images.clone(),
-            })
-            .collect()
+/// One queued item's journal record (its delivery payload, without the waiter).
+pub(crate) fn queue_item_record(item: &QueuedItem) -> crate::journal::WorkerQueueItemRecord {
+    crate::journal::WorkerQueueItemRecord {
+        message: item.message.clone(),
+        priority: Some(item.priority),
+        preview: item.preview.clone(),
+        custom_message: item.custom_message.clone(),
+        queue_key: item.queue_key.clone(),
+        queue_visible: item.queue_visible,
+        policy: item.policy.journal_value().to_string(),
+        agent_message: item.agent_message.clone(),
+        forced_batch: item.forced_batch,
+        images: item.images.clone(),
     }
+}
+
+pub(crate) fn queue_lanes(core: &SessionCore) -> QueueLanes {
     QueueLanes {
-        steering: items(&core.steering),
-        follow_up: items(&core.follow_up),
+        steering: core.steering.iter().map(queue_item_record).collect(),
+        follow_up: core.follow_up.iter().map(queue_item_record).collect(),
+        folded: super::folded_steers::folded_records(core),
     }
 }
 
@@ -406,6 +410,53 @@ pub(crate) fn gather_delivery_batch(core: &mut SessionCore, lane: Lane) -> Vec<Q
     batch
 }
 
+/// A journaled queue item as the lane item it was.
+pub(crate) fn queued_item_from_record(record: crate::journal::WorkerQueueItemRecord) -> QueuedItem {
+    // The delivery rows ride the item record — the labeled preview,
+    // the injected custom row, the queue key, the visibility flag, the
+    // agent-message marker, the forced-batch flag and the images — so
+    // the turn delivers identically after a restart: a restored queued
+    // heartbeat still runs and persists as the `heartbeat_prompt`
+    // component, and a restored queued agent message still counts as an
+    // ingestion turn (`first.agent_message` at `note_model_step`) and
+    // stays removable by `agent_messages_clear`/`agent_messages_pause`.
+    let policy = record.policy();
+    // The journal retains the custom row, including the original
+    // body. Reconstruct the marker used by clear/pause/status.
+    let agent_message = record.custom_message.as_ref().and_then(|row| {
+        (row.get("customType").and_then(Value::as_str) == Some(AGENT_MESSAGE_SOURCE))
+            .then(|| {
+                row.get("details")?
+                    .get("message")?
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .flatten()
+    });
+    QueuedItem {
+        preview: record.preview,
+        message: record.message,
+        priority: record.priority.unwrap_or_else(|| {
+            if record.custom_message.is_some() {
+                QueuePriority::Background
+            } else {
+                QueuePriority::Human
+            }
+        }),
+        custom_message: record.custom_message,
+        // A journal written before the record carried the marker.
+        agent_message: record.agent_message.or(agent_message),
+        queue_key: record.queue_key,
+        admission_id: None,
+        images: record.images,
+        done: None,
+        queue_visible: record.queue_visible,
+        policy,
+        forced_batch: record.forced_batch,
+        traceparent: None,
+    }
+}
+
 /// Queue snapshot restore from the worker recovery journal (crash/respawn
 /// recovery): the latest persisted lanes for this session.
 pub(crate) fn restore_queue_snapshot(
@@ -413,54 +464,7 @@ pub(crate) fn restore_queue_snapshot(
     active_session_id: &str,
 ) -> (VecDeque<QueuedItem>, VecDeque<QueuedItem>, bool) {
     fn pending(lanes: Vec<crate::journal::WorkerQueueItemRecord>) -> VecDeque<QueuedItem> {
-        // The delivery rows ride the item record — the labeled preview,
-        // the injected custom row, the queue key, the visibility flag, the
-        // agent-message marker, the forced-batch flag and the images — so
-        // the turn delivers identically after a restart: a restored queued
-        // heartbeat still runs and persists as the `heartbeat_prompt`
-        // component, and a restored queued agent message still counts as an
-        // ingestion turn (`first.agent_message` at `note_model_step`) and
-        // stays removable by `agent_messages_clear`/`agent_messages_pause`.
-        lanes
-            .into_iter()
-            .map(|record| {
-                let policy = record.policy();
-                // The journal retains the custom row, including the original
-                // body. Reconstruct the marker used by clear/pause/status.
-                let agent_message = record.custom_message.as_ref().and_then(|row| {
-                    (row.get("customType").and_then(Value::as_str) == Some(AGENT_MESSAGE_SOURCE))
-                        .then(|| {
-                            row.get("details")?
-                                .get("message")?
-                                .as_str()
-                                .map(str::to_string)
-                        })
-                        .flatten()
-                });
-                QueuedItem {
-                    preview: record.preview,
-                    message: record.message,
-                    priority: record.priority.unwrap_or_else(|| {
-                        if record.custom_message.is_some() {
-                            QueuePriority::Background
-                        } else {
-                            QueuePriority::Human
-                        }
-                    }),
-                    custom_message: record.custom_message,
-                    // A journal written before the record carried the marker.
-                    agent_message: record.agent_message.or(agent_message),
-                    queue_key: record.queue_key,
-                    admission_id: None,
-                    images: record.images,
-                    done: None,
-                    queue_visible: record.queue_visible,
-                    policy,
-                    forced_batch: record.forced_batch,
-                    traceparent: None,
-                }
-            })
-            .collect()
+        lanes.into_iter().map(queued_item_from_record).collect()
     }
 
     match journal.latest_queue_snapshot(active_session_id) {
