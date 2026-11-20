@@ -208,8 +208,10 @@ fn push_user_turn(result: &mut Vec<Value>, mut content: Vec<Value>) {
 /// # Errors
 ///
 /// An image block Bedrock cannot take (see [`create_image_block`]).
-// Long by design: mirrors the provider's stream shape.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "long by design: mirrors the provider's stream shape"
+)]
 pub fn convert_messages(
     context: &Context,
     model: &Model,
@@ -425,7 +427,7 @@ pub fn convert_tool_config(
 }
 
 /// Tool selection.
-#[allow(dead_code)] // full TS option surface; variants set by callers
+#[expect(dead_code, reason = "full TS option surface; variants set by callers")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum BedrockToolChoice {
     Auto,

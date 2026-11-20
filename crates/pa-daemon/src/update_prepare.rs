@@ -431,8 +431,11 @@ impl PrepareCoordinator {
     }
 
     /// The active transaction's update id, if any.
-    /// Reader: coordinator slice (`#[allow(dead_code)]` until then).
-    #[allow(dead_code)]
+    /// Reader: coordinator slice (`#[expect(dead_code)]` until then).
+    #[expect(
+        dead_code,
+        reason = "the coordinator slice is the reader; until it lands the accessor has no caller"
+    )]
     pub(crate) fn active_update_id(&self) -> Option<UpdateId> {
         self.inner
             .lock_or_recover()
@@ -508,7 +511,13 @@ pub(crate) fn write_prepared_artifacts(
 
 /// Read the prepared marker back (expired markers are the coordinator's
 /// refusal); `None` if absent or unparseable.
-#[allow(dead_code)] // graceful-stop slice wires the writers; boot reads here
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "graceful-stop slice wires the writers; boot reads here"
+    )
+)]
 pub(crate) fn read_prepared_marker(prepared_dir: &Path) -> Option<UpdatePreparedMarker> {
     let content = std::fs::read_to_string(prepared_dir.join("marker.json")).ok()?;
     serde_json::from_str(&content).ok()

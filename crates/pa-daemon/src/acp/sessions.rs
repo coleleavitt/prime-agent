@@ -999,6 +999,10 @@ mod load_telemetry_tests {
         let client = pa_telemetry::TelemetryClient::spawn(config).unwrap();
         super::track_session_load(&client, true);
         super::track_session_load(&client, false);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         client.flush().await.unwrap();
         let outcomes: Vec<(String, serde_json::Value)> = mock
             .events()

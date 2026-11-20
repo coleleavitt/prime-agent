@@ -8,7 +8,10 @@
 //! extern statics, generic reinterpretations of CF collections); each
 //! carries its `SAFETY:` invariant. No decision is made here: the rules
 //! live in the parent module and in [`super::ax`], tested on every host.
-#![allow(unsafe_code)]
+#![expect(
+    unsafe_code,
+    reason = "the module is the macOS FFI boundary (AppKit, ApplicationServices, CoreGraphics, Vision); every unsafe block carries its SAFETY invariant"
+)]
 
 use std::path::Path;
 use std::ptr::NonNull;
@@ -332,10 +335,10 @@ impl Desktop for SysDesktop {
         else {
             return false;
         };
-        // Deprecated in macOS 14 in favour of cooperative activation, which
-        // cannot bring a background app forward from another process; the
-        // skill has always used this call.
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "deprecated in macOS 14 in favour of cooperative activation, which cannot bring a background app forward from another process; the skill has always used this call"
+        )]
         let _ = app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
         true
     }
@@ -386,7 +389,7 @@ impl Desktop for SysDesktop {
             list.to_vec()
                 .into_iter()
                 .filter_map(|info| {
-                    #[allow(clippy::cast_possible_truncation)] // window numbers are u32
+                    #[expect(clippy::cast_possible_truncation, reason = "window numbers are u32")]
                     let id = number(&info, number_key)? as i64;
                     let bounds = info.get(bounds_key)?.downcast::<CFDictionary>().ok()?;
                     // SAFETY: a window's bounds dictionary is CFString-keyed.

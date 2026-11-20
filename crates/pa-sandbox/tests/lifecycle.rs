@@ -4,15 +4,6 @@
 //! tolerance, wait semantics, and retry discipline. The transport trait
 //! is the injection seam; the real reqwest transport has its own suite
 //! (`tests/transport_loopback.rs`).
-//
-// Test-only allows: scripted replies return without awaiting (the trait
-// seam), and resource fields compare exactly (the repo's
-// `cfg_attr(test, ...)` float posture).
-#![allow(
-    clippy::unused_async_trait_impl,
-    clippy::float_cmp,
-    clippy::needless_pass_by_value
-)]
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -66,7 +57,6 @@ impl ScriptedTransport {
 }
 
 // The scripted transport satisfies the RPITIT seam without awaiting.
-#[allow(clippy::unused_async_trait_impl)]
 impl SandboxTransport for &ScriptedTransport {
     async fn execute_streaming(
         &self,
@@ -80,7 +70,10 @@ impl SandboxTransport for &ScriptedTransport {
         })
     }
 
-    #[allow(clippy::unused_async_trait_impl)] // This scripted test transport completes immediately.
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "this scripted test transport completes immediately"
+    )]
     async fn execute(
         &self,
         request: TransportRequest,
@@ -106,7 +99,10 @@ fn clone_error(error: &pa_sandbox::SandboxError) -> pa_sandbox::SandboxError {
     pa_sandbox::SandboxError::network(error.to_string())
 }
 
-#[allow(clippy::needless_pass_by_value)] // Test fixtures own their one-shot JSON bodies.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "test fixtures own their one-shot JSON bodies"
+)]
 fn ok(body: serde_json::Value) -> Reply {
     Reply::Response(TransportResponse {
         status: 200,
@@ -114,7 +110,10 @@ fn ok(body: serde_json::Value) -> Reply {
     })
 }
 
-#[allow(clippy::needless_pass_by_value)] // Test fixtures own their one-shot JSON bodies.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "test fixtures own their one-shot JSON bodies"
+)]
 fn status_reply(status: u16, body: serde_json::Value) -> Reply {
     Reply::Response(TransportResponse {
         status,
@@ -590,7 +589,6 @@ async fn construction_validates_the_configuration() {
 }
 
 #[tokio::test]
-#[allow(clippy::float_cmp)] // Exact integer-valued JSON numbers must match the reference profile.
 async fn sandbox_records_match_the_reference_profile() {
     let transport = ScriptedTransport::new(vec![ok(sandbox_wire("RUNNING"))]);
     let client = test_client(&transport);

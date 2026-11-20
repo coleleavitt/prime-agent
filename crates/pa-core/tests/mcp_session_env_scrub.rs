@@ -1,5 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures).
-#![allow(clippy::large_futures)]
 // Spawns a POSIX stdio server process.
 #![cfg(unix)]
 

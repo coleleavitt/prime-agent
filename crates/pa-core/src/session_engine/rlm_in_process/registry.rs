@@ -96,9 +96,10 @@ pub struct InProcessChildRecord {
 /// The mutable run state (the daemon `ChildRecord`'s mutable half, plus
 /// the live introspection the in-process host can afford). No `Debug`:
 /// the retained agent subscription has no debug form.
-// The mirrored TS API shape is deliberate (the booleans are the product's
-// own surface, not a refactor target).
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the mirrored TS API shape is deliberate (the booleans are the product's own surface, not a refactor target)"
+)]
 pub(crate) struct ChildRunState {
     /// Terminal state (`done` | `error` | `cancelled`); running while
     /// absent.
@@ -156,7 +157,10 @@ pub(crate) struct ChildRunState {
 }
 
 impl InProcessChildRecord {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the record is built once per child from its independent identity and wiring fields"
+    )]
     pub(crate) fn new(
         rlm_child_id: String,
         session_name: String,

@@ -1,17 +1,12 @@
-// large_futures: stack futures on hot paths by design. too_many_lines:
-// style gate only. Casts: 64-bit targets; narrowing sits at bounded
-// OS/protocol boundaries.
-#![allow(
+#![expect(
     clippy::large_futures,
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    clippy::cast_precision_loss,
+    reason = "large_futures: stack futures on hot paths by design. too_many_lines: style gate only. Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries"
 )]
-// Test-only: exact-float `assert_eq!`s assert parsed fixture values; an
-// epsilon compare would weaken the assertions, not fix a lint.
-#![cfg_attr(test, allow(clippy::float_cmp))]
 
 //! Session engine: tools, skills, prompts, compaction, refinement, kernel/RLM
 //! manager, subagents, session manager, settings.

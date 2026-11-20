@@ -5,10 +5,6 @@
 //! and compares the whole result and the sha256 of every file the run wrote:
 //! trees, blobs, dreams logs and `result.json` are byte-identical.
 
-// Exact float equality is the claim: replay and the objective are deterministic
-// IEEE-754 arithmetic, and the expected values are exact or recorded.
-#![allow(clippy::float_cmp)]
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

@@ -122,8 +122,10 @@ fn echo_definition() -> ToolDefinition {
     }
 }
 
-// One end-to-end scenario, asserted as a whole sequence.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, asserted as a whole sequence"
+)]
 #[tokio::test]
 async fn an_installed_feature_observes_tool_calls_and_run_ends() {
     let stub = Arc::new(Stub::default());

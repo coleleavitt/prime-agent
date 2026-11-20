@@ -1,11 +1,7 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts).
-#![allow(
+#![expect(
     clippy::large_futures,
     clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts)"
 )]
 
 //! Verifier integration tests for the kernel snapshot lifecycle: a persisted session leaves a
@@ -215,7 +211,10 @@ impl Fixture {
 /// The full lifecycle: a session defines kernel state and ends, a resumed session prewarms with the
 /// config flag OFF, and its FIRST ipython call sees the old namespace.
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the test lock serializes the process-global kernel environment, so the guard must span the awaited session"
+)]
 async fn session_end_then_resume_prewarms_and_revives_the_namespace() {
     let Some(_kernel_python) = kernel_python() else {
         return;
@@ -368,7 +367,10 @@ async fn session_end_then_resume_prewarms_and_revives_the_namespace() {
 /// The prewarm arm does not over-fire: a FRESH session (no snapshot) with
 /// the config flag off stays lazy — no boot.
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the test lock serializes the process-global kernel environment, so the guard must span the awaited session"
+)]
 async fn fresh_session_without_snapshot_stays_lazy_without_the_flag() {
     let Some(_kernel_python) = kernel_python() else {
         return;

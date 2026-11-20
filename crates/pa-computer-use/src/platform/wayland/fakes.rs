@@ -22,7 +22,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 // --- niri ----------------------------------------------------------------------
 
 /// One niri window record in the IPC shape (niri 26.04 `niri msg --json`).
-#[allow(clippy::too_many_arguments)] // the fixture spells every layout field
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fixture spells every layout field"
+)]
 pub(crate) fn niri_window(
     id: i64,
     app_id: &str,
@@ -426,7 +429,10 @@ impl NiriTransport for FakeNiri {
 
 /// One fake accessible's mutable state.
 #[derive(Default)]
-#[allow(clippy::struct_excessive_bools)] // one flag per scripted AT-SPI behaviour
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per scripted AT-SPI behaviour"
+)]
 pub(crate) struct Accessible {
     pub role: &'static str,
     pub name: Option<String>,

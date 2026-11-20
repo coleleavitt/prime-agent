@@ -269,7 +269,10 @@ impl VenvStore {
 
     // Same signature as the Unix link writer; there is no link to write here.
     #[cfg(not(unix))]
-    #[allow(clippy::unused_self)]
+    #[expect(
+        clippy::unused_self,
+        reason = "same signature as the Unix link writer; there is no link to write here"
+    )]
     pub(crate) fn point_legacy_at(&self, _venv: &Path) -> bool {
         false
     }

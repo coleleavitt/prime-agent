@@ -164,7 +164,10 @@ fn unverifiable_in_snapshot(state: &WorkspaceState) -> usize {
 
 /// Compare a mark with a live snapshot.
 #[must_use]
-#[allow(clippy::too_many_lines)] // one pass over the TS witness, kept together for review against it
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the TS witness, kept together for review against it"
+)]
 pub fn compare_workspace(inputs: &CompareWorkspaceInputs<'_>) -> RecallWitnessReport {
     let CompareWorkspaceInputs {
         mark,

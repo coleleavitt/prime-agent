@@ -335,7 +335,10 @@ pub(crate) fn kernel_base_env(
 /// `create_session`, not the kernel boot. `settings_env` is the session environment the
 /// settings set (Claude Code's `env`, behind its opt-in): the kernel and every command it
 /// runs get it, and the harness's own variables above win over it.
-#[allow(clippy::too_many_arguments)] // one wiring funnel, same style as AgentSession::from_session_arc
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one wiring funnel, same style as AgentSession::from_session_arc"
+)]
 #[must_use]
 pub fn kernel_provisioner(
     session_id: String,

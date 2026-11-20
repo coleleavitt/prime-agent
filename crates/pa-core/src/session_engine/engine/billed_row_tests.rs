@@ -4,6 +4,7 @@
 use pa_agent::scripted::ScriptedProvider;
 
 use super::*;
+use crate::session_engine::PromptOptions;
 use crate::session_engine::model_usage::ModelUsage;
 
 fn scripted_model() -> pa_agent::types::Model {

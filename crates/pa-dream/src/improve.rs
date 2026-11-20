@@ -368,7 +368,7 @@ pub fn terms_on_pool(
         .collect()
 }
 
-#[allow(clippy::cast_precision_loss)] // pool sizes are tiny
+#[expect(clippy::cast_precision_loss, reason = "pool sizes are tiny")]
 fn aggregate_replays(replays: &[ReplayResult], terms: &[ObjectiveTerms]) -> PoolScore {
     if replays.is_empty() {
         return PoolScore::empty();
@@ -466,7 +466,10 @@ pub struct MeasuredPool<'a> {
 
 /// Split a pool into the measured trees and the rest (one simulation per tree).
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "pool sizes and counts sit far below 2^53, so the f64 statistics are exact on them"
+)]
 pub fn measure_pool<'a>(
     current: &ExplorationPolicy,
     pool: &'a [RecordedTree],
@@ -558,7 +561,10 @@ pub struct PolicySelection {
     pub simulations: usize,
 }
 
-#[allow(clippy::struct_excessive_bools)] // the decision table's flags, as the TS entry
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the decision table's flags, as the TS entry"
+)]
 struct ScoredEntry {
     input: CandidateInput,
     index: usize,
@@ -588,7 +594,10 @@ fn passes_quality_guard(
 /// Score `{current} ∪ candidates` on the measured pool and return the argmax
 /// over the eligible entries; see the module docs and `docs/dream-rsi.md`.
 #[must_use]
-#[allow(clippy::too_many_lines)] // one decision table, kept in one place as in the TS
+#[expect(
+    clippy::too_many_lines,
+    reason = "one decision table, kept in one place as in the TS"
+)]
 pub fn select_best_policy<S: std::hash::BuildHasher>(
     current: &ExplorationPolicy,
     candidates: &[CandidateInput],
@@ -924,7 +933,10 @@ pub struct DreamResult {
 /// lever scan. Opens `dream.dream` wrapping one coarse `dream.replay` and one
 /// zero-duration `dream.candidate` per verdict.
 #[must_use]
-#[allow(clippy::too_many_lines)] // the span table is long; the logic is three calls
+#[expect(
+    clippy::too_many_lines,
+    reason = "the span table is long; the logic is three calls"
+)]
 pub fn run_dreaming(options: DreamingOptions<'_, '_>) -> DreamResult {
     let cfg = DreamingScoreConfig {
         k1: options.k1,

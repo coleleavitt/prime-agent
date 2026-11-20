@@ -118,11 +118,21 @@ pub(crate) trait WindowDirectory: Send + Sync {
 
 /// How a backend discovers and binds apps.
 pub(crate) enum Discovery<'a> {
-    // Only the macOS backend (and the test double) discovers this way.
-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(
+            dead_code,
+            reason = "only the macOS backend (and the test double) discovers this way"
+        )
+    )]
     Workspace(&'a dyn Workspace),
-    // Only the Linux backends (and the tests) discover this way.
-    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "linux", test)),
+        expect(
+            dead_code,
+            reason = "only the Linux backends (and the tests) discover this way"
+        )
+    )]
     Windows(&'a dyn WindowDirectory),
 }
 

@@ -14,7 +14,10 @@ use serde_json::{Value, json};
 
 struct Daemon {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 

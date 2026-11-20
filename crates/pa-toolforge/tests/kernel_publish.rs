@@ -4,9 +4,11 @@
 //! then a shadowing name is refused with the runtime's `ToolforgeRejected`.
 //! Skipped (with a note) without a bootstrapped kernel venv.
 #![cfg(unix)]
-// The session-engine futures are large by design (as in pa-core's own
-// live-kernel verifiers).
-#![allow(clippy::too_many_lines, clippy::large_futures)]
+#![expect(
+    clippy::too_many_lines,
+    clippy::large_futures,
+    reason = "the session-engine futures are large by design (as in pa-core's own live-kernel verifiers)"
+)]
 
 mod common;
 

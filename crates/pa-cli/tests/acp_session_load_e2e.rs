@@ -1,6 +1,3 @@
-// too_many_lines: style gate only.
-#![allow(clippy::too_many_lines)]
-
 //! ACP persisted sessions e2e (upstream #1116, #1600/#1601, #2804):
 //! `initialize` advertises `loadSession` and `sessionCapabilities.list`,
 //! `session/list` serves the saved catalog as ACP `SessionInfo` rows, and

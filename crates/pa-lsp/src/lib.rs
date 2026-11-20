@@ -30,6 +30,7 @@ pub mod protocol;
 pub mod requests;
 pub mod rpc;
 pub mod server;
+mod toolchain;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

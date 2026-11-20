@@ -2,24 +2,10 @@
 //! continuation paths and its scheduled jobs, and no wake pass may revive
 //! the stopped session (TS `closeSessionOnce("killed")`); a CRASHED
 //! session's jobs survive and it revives.
-// Stack-resident futures by design on the daemon's hot paths.
-#![allow(clippy::large_futures)]
-// Narrowing casts sit at OS boundaries (pid/fd/time/size) where the kernel
-// bounds the values.
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-// Style gate only, not correctness.
-#![allow(clippy::too_many_lines)]
-// API-shape opinions, not defects; the surfaces are deliberate.
-#![allow(
-    clippy::unnecessary_wraps,
-    clippy::zero_sized_map_values,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names
+#![expect(clippy::too_many_lines, reason = "style gate only, not correctness")]
+#![expect(
+    clippy::struct_field_names,
+    reason = "API-shape opinions, not defects; the surfaces are deliberate"
 )]
 #![cfg(unix)]
 
@@ -36,7 +22,10 @@ const OBJECTIVE: &str = "keep the lane alive until merged";
 
 struct Supervisor {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -47,7 +36,10 @@ impl Drop for Supervisor {
     }
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path) -> Supervisor {
     std::fs::create_dir_all(agent_dir).expect("agent dir");
     let child = TestState::for_agent_dir(agent_dir)
@@ -168,7 +160,6 @@ impl Client {
 /// (the session-file stem, the uuid the create answers as `sessionId`).
 struct Session {
     agent_dir: PathBuf,
-    #[allow(dead_code)]
     active_id: String,
     session_id: String,
 }

@@ -51,16 +51,20 @@ impl From<f64> for JsNumber {
 }
 
 impl From<i64> for JsNumber {
-    // TS number parity: JavaScript numbers are f64 by definition.
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "TS number parity: JavaScript numbers are f64 by definition"
+    )]
     fn from(v: i64) -> Self {
         JsNumber(v as f64)
     }
 }
 
 impl From<u64> for JsNumber {
-    // TS number parity: JavaScript numbers are f64 by definition.
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "TS number parity: JavaScript numbers are f64 by definition"
+    )]
     fn from(v: u64) -> Self {
         JsNumber(v as f64)
     }
@@ -70,8 +74,10 @@ impl Serialize for JsNumber {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let v = self.0;
         if v.is_finite() && v.fract() == 0.0 && v.abs() < 9.007_199_254_740_992e15 {
-            // The guard proves the conversion exact: whole value, |v| < 2^53.
-            #[allow(clippy::cast_possible_truncation)]
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the guard proves the conversion exact: whole value, |v| < 2^53"
+            )]
             let whole = v as i64;
             serializer.serialize_i64(whole)
         } else {
@@ -83,9 +89,10 @@ impl Serialize for JsNumber {
 impl<'de> Deserialize<'de> for JsNumber {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct V;
-        // TS number parity: u64/i64 JSON numbers deserialize as f64, the
-        // single JavaScript number type.
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "TS number parity: u64/i64 JSON numbers deserialize as f64, the single JavaScript number type"
+        )]
         impl serde::de::Visitor<'_> for V {
             type Value = JsNumber;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

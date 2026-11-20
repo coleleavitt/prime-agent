@@ -119,7 +119,10 @@ struct ExitInfo {
 }
 
 /// Fields of a settled execution shared with the stdout reader task.
-#[allow(clippy::struct_excessive_bools)] // independent settlement flags, not a state machine
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent settlement flags, not a state machine"
+)]
 #[derive(Default)]
 struct ExecBuffers {
     stdout: HeadTailBuffer,
@@ -310,8 +313,10 @@ struct CaptureFreshness {
     live_over_cap: bool,
 }
 
-// The mirrored TS API shape is deliberate (the booleans are the product's own surface).
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the mirrored TS API shape is deliberate (the booleans are the product's own surface)"
+)]
 struct Guarded {
     lifecycle: KernelLifecycle,
     /// A repair discarded its kernel: the next fresh start must re-run the runtime bootstrap.
@@ -333,7 +338,7 @@ struct Guarded {
     restore_boot_hold: Option<u64>,
     /// Tri-state manifest stat of the last non-repair restore ATTEMPT:
     /// `None` = no attempt yet, `Some(None)` = manifest was missing at it.
-    #[allow(clippy::option_option)] // the tri-state IS the semantics
+    #[expect(clippy::option_option, reason = "the tri-state IS the semantics")]
     restored_manifest_stat: Option<Option<ManifestStat>>,
     /// Armed one-shot post-restore snapshot skip (see `RestoredNamespaceSkip`).
     restored_namespace_skip: Option<RestoredNamespaceSkip>,

@@ -6,7 +6,6 @@
 //! presented preview; a DA1-only terminal keeps the `[Image: …]` text; the
 //! reply never reaches the key stream.
 #![cfg(unix)]
-#![allow(clippy::cast_possible_truncation)]
 
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};

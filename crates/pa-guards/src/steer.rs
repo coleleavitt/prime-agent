@@ -38,7 +38,7 @@ use pa_bash::search::{
 use regex::Regex;
 
 /// Where the codeflow reminders and refusals point.
-const STRUCTURAL_TOOLS: &str = "Use codeflow.tree (callers, callees), codeflow.cfg (every path; level=\"mir\" for Rust) and rlm.lsp (definition, references, workspace_symbols: they give the file and line to read), and quote their file:line output. The user has asked for this repeatedly.";
+const STRUCTURAL_TOOLS: &str = "Use codeflow.cfg (every path; callers=N and callees=N for who calls what, var= for where a value comes from, refs=True for every use; level=\"mir\" for Rust) and rlm.lsp (definition, references, workspace_symbols: they give the file and line to read), and quote their file:line output. The user has asked for this repeatedly.";
 
 /// The marker a cell carries to look up code by text on purpose.
 pub(crate) const ALLOW_TEXT_SEARCH_MARKER: &str = "# pa: allow-text-search";
@@ -445,7 +445,7 @@ pub(crate) fn detect(cell: &Cell<'_>) -> Vec<Reminder> {
     if bundle {
         out.push(reminder(
             Steer::Bundle,
-            "Reminder: grep over a minified bundle prints whole lines that can run to megabytes. Bound it: rg -o '.{0,80}PATTERN.{0,80}' FILE, rg -c, or -M 300; for structure, beautify with jsbeautify or use codeflow.tree on the bundle.",
+            "Reminder: grep over a minified bundle prints whole lines that can run to megabytes. Bound it: rg -o '.{0,80}PATTERN.{0,80}' FILE, rg -c, or -M 300; for structure, beautify with jsbeautify or use codeflow.cfg(bundle, name, callees=2) on it.",
         ));
     }
 
@@ -503,16 +503,23 @@ pub(crate) fn refuse_plain_source_write(code: &str, edit_only: bool) -> Option<S
     ))
 }
 
-/// A python lookup of a definition by text: `.find`/`.index`/`.rfind` of a
-/// definition literal (`"fn x"`, `"pub struct X"`, `"def x"`, `"class X"`), a
-/// membership test against one (`if "fn x" in line`), or a regex search whose
-/// pattern names a definition keyword (`re.search(r"fn \w+", ..)`).
+/// A python lookup of a definition by text, where a definition literal is a
+/// string opening with a definition keyword (`"fn x"`, `"pub struct X"`,
+/// `"def x"`, `"class X"`): a string method searching for one
+/// (`.find`/`.index`/`.rfind`/`.startswith`/`.split`/`.partition`,
+/// a tuple of prefixes included, or the `str.find(src, ..)` spelling), a
+/// membership test against one (`"fn x" in line`, `not in`), or a regex
+/// whose pattern names a definition keyword (`re.search(r"fn \w+", ..)`,
+/// `re.compile(..)`). A literal held in a variable first is not caught:
+/// edit cells hold definitions in `old`/`new` strings too. `.count` is left
+/// out for the same reason: `assert src.count("fn x") == 1` checks an edit.
 fn text_definition_lookup() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
         let keyword = r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|def|class|struct|enum|impl|trait)\s";
+        let literal = format!(r#"[rbf]{{0,2}}["']\s*{keyword}"#);
         Regex::new(&format!(
-            r#"\.(?:find|index|rfind)\(\s*[rbf]{{0,2}}["']\s*{keyword}|\bif\s+[rbf]{{0,2}}["']\s*{keyword}[^"'\n]*["']\s+in\s+\w+|\bre\.(?:search|findall|finditer|match)\(\s*[rbf]{{0,2}}["'](?:[^"'\n]*[^\w"'\n])?\^?(?:\\b)?(?:fn|def|class|struct|enum|impl|trait)(?:\s|\\s)"#
+            r#"\.(?:find|index|rfind|rindex|startswith|split|partition|rpartition)\(\s*\(?\s*{literal}|\bstr\.(?:find|index|rfind|rindex|startswith)\(\s*\w+\s*,\s*\(?\s*{literal}|{literal}[^"'\n]*["']\s+(?:not\s+)?in\s+\w+|\bre\.(?:search|findall|finditer|match|fullmatch|compile)\(\s*[rbf]{{0,2}}["'](?:[^"'\n]*[^\w"'\n])?\^?(?:\\b)?(?:fn|def|class|struct|enum|impl|trait)(?:\s|\\s)"#
         ))
         .expect("the text definition lookup pattern is a valid regex")
     })
@@ -623,6 +630,13 @@ mod tests {
             "hits = [l for l in lines if re.search(r'fn apply\\b', l)]",
             "re.findall(r'^(mod |enum Commands|struct Args)', text)",
             "re.search(r'\\bdef\\s+run', src)",
+            "i = next(n for n, l in enumerate(lines) if l.lstrip().startswith('pub fn '))",
+            "hits = [l for l in lines if l.startswith(('fn ', 'impl '))]",
+            "print(any('struct Args' in l for l in lines))",
+            "assert 'fn legacy_path' not in src",
+            "pat = re.compile(r'^\\s*fn \\w+'); print(pat.findall(src))",
+            "head, _, tail = src.partition('fn main')",
+            "i = str.find(src, 'def run')",
         ] {
             assert!(refuse_text_definition_lookup(code).is_some(), "{code}");
         }
@@ -632,6 +646,9 @@ mod tests {
             "[l for l in lines if 'ERROR' in l]",
             "re.findall(r'class=\"([^\"]+)\"', html)",
             "print(text.splitlines()[10:40])",
+            "old = 'fn run(&self) {'; new = 'fn run(&mut self) {'",
+            "[l for l in lines if l.startswith('#')]",
+            "parts = line.split(': ')",
             "i = src.index('fn classify')  # pa: allow-text-search",
         ] {
             assert!(refuse_text_definition_lookup(code).is_none(), "{code}");

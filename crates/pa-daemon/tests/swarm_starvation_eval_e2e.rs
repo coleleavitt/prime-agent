@@ -19,15 +19,9 @@
 //!
 //! Unix-only e2e (`AF_UNIX` sockets); skipped when no current kernel
 //! Python is installed (`PA_E2E_KERNEL_PYTHON` overrides the default).
-// Pedantic-gate dispositions (fleet-uniform ruling; see this lane's PR for
-// the full rationale).
-#![allow(
-    clippy::large_futures,
+#![expect(
     clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "pedantic-gate dispositions (fleet-uniform ruling; see this lane's PR for the full rationale)"
 )]
 #![cfg(unix)]
 
@@ -57,7 +51,10 @@ use serde_json::{Value, json};
 
 struct Daemon {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -68,9 +65,6 @@ impl Drop for Daemon {
     }
 }
 
-// The timeout panic path cannot wait on the child; the test process exits
-// immediately afterwards, reaping it.
-#[allow(clippy::zombie_processes)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path, kernel_python: &Path) -> Daemon {
     let binary = env!("CARGO_BIN_EXE_pa-daemon");
     let log_file = std::fs::File::create(socket.with_extension("daemon.log")).expect("log file");

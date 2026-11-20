@@ -184,9 +184,10 @@ fn non_decimal_integer(digits: &str, bits_per_digit: u32) -> Option<f64> {
         }
     }
     mantissa |= u64::from(sticky);
-    // u64 -> f64 rounds to nearest-even; scaling by a power of two is exact
-    // until it overflows to infinity, which is the JS result too.
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "U64 -> f64 rounds to nearest-even; scaling by a power of two is exact until it overflows to infinity, which is the JS result too"
+    )]
     let value = mantissa as f64;
     Some(value * 2_f64.powi(dropped))
 }

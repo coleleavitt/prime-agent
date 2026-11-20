@@ -78,9 +78,10 @@ fn effort_is_sendable(model: &Model) -> bool {
 ///    budget path serializes them as `high`); an `openai-completions` row
 ///    that cannot send reasoning effort offers no level; and same-family rows
 ///    on one api agree on their selectable levels across providers.
-// One pass per invariant, in the TS validator's order (the violation order
-// is part of the regen report); splitting would only scatter that order.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass per invariant, in the TS validator's order (the violation order is part of the regen report); splitting would only scatter that order"
+)]
 #[must_use]
 pub fn validate_model_catalog<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<String> {
     let models: Vec<&Model> = models.into_iter().collect();

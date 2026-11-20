@@ -32,8 +32,10 @@ pub fn processes_referencing(root: &Path) -> Vec<u32> {
 /// every signalled process is gone or a zombie. Returns the pids signalled. Best effort: a pid
 /// that exits mid-walk is skipped, and this process is never signalled.
 #[cfg(unix)]
-// The signalled pids are informational: teardown callers act on the effect, not the list.
-#[allow(clippy::must_use_candidate)]
+#[expect(
+    clippy::must_use_candidate,
+    reason = "the signalled pids are informational: teardown callers act on the effect, not the list"
+)]
 pub fn kill_process_trees(roots: &[u32]) -> Vec<u32> {
     let own = std::process::id();
     let mut tree: Vec<u32> = Vec::new();
@@ -69,8 +71,10 @@ pub fn kill_process_trees(roots: &[u32]) -> Vec<u32> {
 
 /// Elsewhere the platform tree kill (`taskkill /F /T` on Windows) stops each root's tree.
 #[cfg(not(unix))]
-// The signalled pids are informational: teardown callers act on the effect, not the list.
-#[allow(clippy::must_use_candidate)]
+#[expect(
+    clippy::must_use_candidate,
+    reason = "the signalled pids are informational: teardown callers act on the effect, not the list"
+)]
 pub fn kill_process_trees(roots: &[u32]) -> Vec<u32> {
     let own = std::process::id();
     roots
@@ -82,8 +86,10 @@ pub fn kill_process_trees(roots: &[u32]) -> Vec<u32> {
 }
 
 /// [`kill_process_trees`] for one root.
-// The signalled pids are informational: teardown callers act on the effect, not the list.
-#[allow(clippy::must_use_candidate)]
+#[expect(
+    clippy::must_use_candidate,
+    reason = "the signalled pids are informational: teardown callers act on the effect, not the list"
+)]
 pub fn kill_process_tree(root: u32) -> Vec<u32> {
     kill_process_trees(&[root])
 }

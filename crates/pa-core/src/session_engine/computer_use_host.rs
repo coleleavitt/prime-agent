@@ -135,6 +135,10 @@ mod tests {
             ),
             duration_ms: 12,
         });
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         sink.client.flush().await.unwrap();
         let events = mock.events();
         assert_eq!(events.len(), 1);
@@ -151,6 +155,10 @@ mod tests {
         let mock = Arc::new(MockSink::new());
         let sink = bridge(&mock, false);
         sink.track(TelemetryEvent::SessionStarted { platform: "linux" });
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         sink.client.flush().await.unwrap();
         assert!(mock.events().is_empty());
     }

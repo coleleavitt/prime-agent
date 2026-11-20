@@ -266,7 +266,10 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> WaylandPlatform<T, N
         for point in &mut mapped {
             *point = self.map_point(window_id, &placement, *point)?;
         }
-        #[allow(clippy::cast_possible_truncation)] // output sizes are far inside i32
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "output sizes are far inside i32"
+        )]
         let target = PointerTarget {
             output: placement.output,
             width: placement.output_rect.width as i32,
@@ -462,7 +465,10 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> WaylandPlatform<T, N
                  screenshots",
             ));
         };
-        #[allow(clippy::cast_possible_truncation)] // screen coordinates are far inside i64
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "screen coordinates are far inside i64"
+        )]
         let [x, y, width, height] =
             [rect.x, rect.y, rect.width, rect.height].map(|value| value.round_ties_even() as i64);
         let output = run_tool(
@@ -485,7 +491,10 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> WaylandPlatform<T, N
         let (png_width, png_height) = dir.png_dimensions(&name)?;
         dir.make_private(&name);
         dir.sweep(Some(&name));
-        #[allow(clippy::cast_precision_loss)] // screen coordinates are far inside f64's mantissa
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "screen coordinates are far inside f64's mantissa"
+        )]
         let captured = Rect::new(
             x as f64 - rect.x,
             y as f64 - rect.y,

@@ -16,7 +16,10 @@ use crate::secure::ATSPI_SECURE_ROLE;
 
 /// The states the backend reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(clippy::struct_excessive_bools)] // the four AT-SPI states the backend reads
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the four AT-SPI states the backend reads"
+)]
 pub(crate) struct States {
     pub showing: bool,
     pub focused: bool,

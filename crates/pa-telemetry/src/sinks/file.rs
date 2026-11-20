@@ -99,7 +99,11 @@ impl FileSink {
     /// is legitimately await-free (the ACLs carry the restriction).
     #[cfg_attr(
         not(unix),
-        allow(clippy::unused_async, clippy::unused_async_trait_impl)
+        expect(
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "the signature stays async for the shared call site; the non-unix arm is await-free (the ACLs carry the restriction)"
+        )
     )]
     async fn set_private(&self) -> Result<()> {
         #[cfg(unix)]

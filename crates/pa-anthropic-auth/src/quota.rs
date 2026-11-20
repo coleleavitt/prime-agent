@@ -473,8 +473,10 @@ pub(crate) fn quota_line(
 /// standard reset it reported), else a minute.
 pub(crate) fn cooldown_until(headers: &[(String, String)], now: DateTime<Utc>) -> DateTime<Utc> {
     if let Some(ms) = retry_after_ms(headers, now.timestamp_millis()) {
-        #[allow(clippy::cast_possible_truncation)]
-        // a delay in milliseconds, bounded by the header
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "A delay in milliseconds, bounded by the header"
+        )]
         return now + Duration::milliseconds(ms as i64);
     }
     let reset = |suffix: &str| {

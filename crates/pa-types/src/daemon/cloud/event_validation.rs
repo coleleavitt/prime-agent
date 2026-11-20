@@ -40,9 +40,10 @@ use super::{
 
 /// TS `cloudEventProblem`: runtime validation for one event; `None` means
 /// the value is a valid event.
-// One function per TS switch: every arm's check order is the ported order,
-// so the union stays reviewable against `eventProblem` in one place.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one function per TS switch: every arm's check order is the ported order, so the union stays reviewable against `eventProblem` in one place"
+)]
 #[must_use]
 pub fn cloud_event_problem(value: &Value, label: &str) -> Option<String> {
     if !value.is_object() {

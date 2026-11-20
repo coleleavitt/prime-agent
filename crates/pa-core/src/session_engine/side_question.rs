@@ -289,7 +289,10 @@ pub async fn run_side_question(
 /// The retrying completion cycle: prompt (first attempt), then drop the failed
 /// assistant turn and continue, with the shared provider retry policy (standalone side
 /// runs bypass the session auto-retry loop, so retry here).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the side run's agent, sink, abort and policy inputs are independent; a struct would only shuttle them to this one call"
+)]
 async fn run_attempts(
     side_agent: &Arc<Agent>,
     question: &str,
@@ -414,7 +417,10 @@ enum AttemptOutcome {
 /// One attempt: prompt (or recover by dropping the failed assistant turn and
 /// continuing), stream partial answers into `sink` while the run settles,
 /// and stop early on an external abort or a cancelled sink.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the side run's agent, sink, abort and policy inputs are independent; a struct would only shuttle them to this one call"
+)]
 async fn run_attempt(
     side_agent: &Arc<Agent>,
     prompt: String,

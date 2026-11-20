@@ -1,5 +1,7 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures).
-#![allow(clippy::large_futures)]
+#![expect(
+    clippy::large_futures,
+    reason = "pedantic-gate dispositions as src/lib.rs (large_futures)"
+)]
 // Real Landlock enforcement on the running kernel; Linux-only.
 #![cfg(target_os = "linux")]
 

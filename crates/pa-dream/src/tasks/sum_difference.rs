@@ -114,7 +114,10 @@ fn propose_edit(parent: &SumDifferenceArtifact, rng: &mut SeededRng) -> SumDiffe
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "set sizes sit far below 2^53; the ratio is f64 by design"
+)]
 fn evaluate_artifact(artifact: &SumDifferenceArtifact) -> Evaluation {
     let set = &artifact.set;
     let size = set.iter().collect::<HashSet<_>>().len();
@@ -208,7 +211,10 @@ impl ScoredTask for SumDifference {
                     "sum-difference set contains a non-finite value".to_string(),
                 ));
             };
-            #[allow(clippy::cast_possible_truncation)]
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the value is finite (checked above) and truncated toward zero, as the TS `Math.trunc`"
+            )]
             values.add(number.trunc() as i64);
         }
         Ok(SumDifferenceArtifact {

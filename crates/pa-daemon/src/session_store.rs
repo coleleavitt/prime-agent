@@ -7,8 +7,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
-// `BufRead` re-exports to the session-store children through this facade.
-#[allow(unused_imports)]
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 

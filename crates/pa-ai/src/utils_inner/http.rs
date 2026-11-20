@@ -449,7 +449,10 @@ async fn send_attempt(request: &RequestOptions) -> Result<reqwest::Response, Sen
 }
 
 /// JSON POST helper used by non-streaming calls (OAuth token refresh, catalogs).
-#[allow(dead_code)] // token refresh/catalog fetches for upcoming providers
+#[expect(
+    dead_code,
+    reason = "token refresh/catalog fetches for upcoming providers"
+)]
 pub async fn post_json(
     url: &str,
     headers: Vec<(String, String)>,

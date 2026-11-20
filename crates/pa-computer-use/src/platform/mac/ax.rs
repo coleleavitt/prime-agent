@@ -75,7 +75,10 @@ impl<N> AxValue<N> {
     fn integer(&self) -> Option<i64> {
         match self {
             AxValue::Integer(value) => Some(*value),
-            #[allow(clippy::cast_possible_truncation)] // int() truncates; the range is checked
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "int() truncates; the range is checked"
+            )]
             AxValue::Float(value) if value.is_finite() && value.abs() < 9.2e18 => {
                 Some(value.trunc() as i64)
             }

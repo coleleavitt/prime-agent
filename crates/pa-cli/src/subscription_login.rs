@@ -117,9 +117,13 @@ impl OAuthLoginUi for PanelSubscriptionLoginUi {
 
 /// Run the Anthropic flow, store the credential, and report the status. A
 /// cancelled surface stays silent; a failed flow reports the error row.
-// The native build's Anthropic login; `anthropic-auth` routes `/login
-// anthropic` to the shared store instead (`run_anthropic_shared_login`).
-#[cfg_attr(feature = "anthropic-auth", allow(dead_code))]
+#[cfg_attr(
+    feature = "anthropic-auth",
+    expect(
+        dead_code,
+        reason = "the native build's Anthropic login; `anthropic-auth` routes `/login anthropic` to the shared store instead (`run_anthropic_shared_login`)"
+    )
+)]
 pub(crate) async fn run_anthropic_login(
     agent_dir: &Path,
     provider_name: &str,
@@ -205,9 +209,6 @@ async fn store_shared_anthropic_login(
 
 /// TS `completeProviderAuthentication` for Anthropic: store the
 /// credential under the provider id and report the TS status.
-// The native build's Anthropic login; `anthropic-auth` routes `/login
-// anthropic` to the shared store instead (`run_anthropic_shared_login`).
-#[cfg_attr(feature = "anthropic-auth", allow(dead_code))]
 fn store_anthropic_login(
     agent_dir: &Path,
     provider_name: &str,

@@ -1,15 +1,3 @@
-// large_futures: stack-resident futures on hot paths by design.
-// too_many_lines: style gate. Casts: 64-bit targets; narrowing sits at
-// bounded OS/protocol boundaries.
-#![allow(
-    clippy::large_futures,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    clippy::too_many_lines
-)]
-
 //! The pty harness: the recording mock terminal, the termios differential,
 //! the mock supervisor, and the child-mode plumbing (this binary
 //! re-executed under the pty as the product under test).
@@ -352,7 +340,14 @@ impl Termios {
 
     /// Whether the line discipline runs software flow control (IXON): the
     /// termios-process e2e needs it; this binary's routes do not (the dead-code allow).
-    #[allow(dead_code)]
+    #[expect(
+        clippy::allow_attributes,
+        reason = "two test binaries mount this module and only one calls this, so an `expect` would be unfulfilled in that one"
+    )]
+    #[allow(
+        dead_code,
+        reason = "termios_process_exit_e2e calls it; this binary's routes do not"
+    )]
     pub(crate) fn input_flow_control_on(&self) -> bool {
         self.iflag & libc::IXON != 0
     }
@@ -550,8 +545,6 @@ pub(crate) fn spawn_child(spec: &ChildSpec, socket: &Path, slave: &OwnedFd) -> C
     // and claim the pty slave as the controlling terminal.
     pub(crate) fn claim_controlling_tty(fd: i32) -> std::io::Result<()> {
         nix::unistd::setsid()?;
-        // TIOCSCTTY is already the request type on Linux and a `u32` on macOS.
-        #[allow(clippy::cast_lossless)]
         let rc = unsafe { libc::ioctl(fd, libc::TIOCSCTTY as libc::c_ulong, 0) };
         if rc < 0 {
             return Err(std::io::Error::last_os_error());

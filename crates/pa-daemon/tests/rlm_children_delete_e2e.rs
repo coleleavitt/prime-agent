@@ -4,8 +4,10 @@
 //! deleted running child leaves a cancel line, not a clean disappearance.
 //! The harness is the self-contained supervisor/client scaffolding this
 //! suite's e2e files each carry. Tests skip without a live kernel install.
-// Fn length is a style gate, not correctness.
-#![allow(clippy::too_many_lines)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "fn length is a style gate, not correctness"
+)]
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -23,7 +25,10 @@ use serde_json::{Value, json};
 
 struct Daemon {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -34,8 +39,6 @@ impl Drop for Daemon {
     }
 }
 
-// The timeout panic path cannot wait on the child; the test exits and reaps it.
-#[allow(clippy::zombie_processes)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path, kernel_python: &Path) -> Daemon {
     let binary = env!("CARGO_BIN_EXE_pa-daemon");
     let mut command = Command::new(binary);

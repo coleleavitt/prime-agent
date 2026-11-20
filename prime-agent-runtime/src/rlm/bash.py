@@ -64,6 +64,15 @@ _ASYNCIO_WRAPPER_CALLBACKS = {
 
 _live_handles: set["BashHandle"] = set()
 _live_lock = threading.Lock()
+# Every command this kernel started, by host job id, newest last (bounded):
+# `bash.wait()` and `bash.jobs()` reach a job from any cell, after the cell
+# that started it moved on. Guarded by _live_lock.
+_JOB_HISTORY = 200
+_jobs: dict[str, "BashHandle"] = {}
+# The longest `bash.wait()` blocks: past it the job's completion notice is
+# the way to hear of its end (the turn ends and the notice wakes the session),
+# the same 25 s the sleep guards draw.
+_WAIT_CAP_SECONDS = 25.0
 _hook_installed = False
 _hook_lock = threading.Lock()
 
@@ -1125,11 +1134,33 @@ class BashHandle:
                 }
             )
 
+    def _created_by_an_earlier_cell(self) -> bool:
+        """Whether the cell that started this command has finished (the handle
+        is awaited from a later cell)."""
+        finished = self._creating_cell_finished
+        return finished is not None and finished.is_set()
+
+    def _in_background_cell(self) -> bool:
+        """Whether the cell that started this command was itself moved to the
+        background (any thread)."""
+        try:
+            from . import repl
+
+            return repl.is_detached_body(self._creating_cell_task)
+        except (ImportError, RuntimeError):
+            return False
+
     def _move_to_background(self) -> None:
         """The timer thread: whoever awaits the handle now gets the output so far
         and the live handle; the command runs on, and its end reaches the model
         as the usual completion notice (an interim result does not count as
-        reading the final one)."""
+        reading the final one).
+
+        A command whose cell already runs in the background stays awaited: the
+        cell's own completion notice then carries the command's result, instead
+        of a second notice that only says the command moved."""
+        if self._in_background_cell():
+            return
         try:
             output = self._output_text()
         except BaseException:  # noqa: BLE001 - the notes below still tell the model what happened
@@ -1140,7 +1171,11 @@ class BashHandle:
         )
         if self._output_path is not None:
             note += f" Output is being written to: {self._output_path}."
-        note += " You will be notified when it finishes; `result.handle` is the live command (await it to wait, `.kill()` to stop it)."
+        note += (
+            " You will be notified when it finishes: if nothing else is left to do, end your turn now and the"
+            f" notice wakes you. Do not sleep, poll, or wait for it in a cell. `await bash.wait({self._pid})` reads"
+            " its result once it finished, `bash.jobs()` lists the jobs, `result.handle.kill()` stops it."
+        )
         text = f"{output}\n{note}" if output and not output.endswith("\n") else f"{output}{note}"
         with self._callback_lock:
             if self._done.is_set() or self._interim is not None:
@@ -1330,6 +1365,17 @@ class BashHandle:
         if notice is not None:
             notice()
 
+    def _withdraw_completion_notice(self) -> None:
+        """The result reached the model another way (a background cell's
+        notice): withdraw the command's own notice, or never send it."""
+        with self._callback_lock:
+            if self._result_consumed:
+                return
+            self._result_consumed = True
+            notice, self._consumed_notice = self._consumed_notice, None
+        if notice is not None:
+            notice()
+
     def _suppress_completion_notice(self) -> None:
         """No completion notice for this command: its owner reports the end
         itself (a monitor's last event names the exit)."""
@@ -1381,6 +1427,7 @@ class BashHandle:
                 "exitCode": result.exit_code,
                 "outputTail": _notice_tail(result.output),
                 "outputBytes": int(self._fields.get("bash.output_bytes", len(result.output.encode()))),
+                "durationMs": int(result.duration * 1000),
             }
             if self._output_path is not None:
                 completed["outputPath"] = self._output_path
@@ -1556,14 +1603,18 @@ class BashHandle:
             current_task = asyncio.current_task()
         except RuntimeError:
             current_task = None
+        if self._created_by_an_earlier_cell():
+            # A job a finished cell started: the same read as `bash.wait()`
+            # (bounded in a live cell, its notice withdrawn once read).
+            return (yield from wait(self).__await__())
         creating_cell_waited = _creating_cell_waits_for(self._creating_cell_task, current_task)
         owned = not self._released
-        wait = self._wait_owned() if owned else self._wait_foreground()
+        waiting = self._wait_owned() if owned else self._wait_foreground()
         self._released = True
         completed = False
         backgrounded = False
         try:
-            result = yield from wait.__await__()
+            result = yield from waiting.__await__()
             backgrounded = result.backgrounded
             completed = not backgrounded
             return result
@@ -1813,8 +1864,8 @@ def bash(
 
     A grep, rg, ag or git grep whose every pattern is a definition (`fn x`,
     `class X`) or a call site (`name(`) over project source is refused: use
-    rlm.lsp (definition, references, workspace_symbols) and codeflow.tree /
-    codeflow.cfg, and quote their file:line output. Pipe filters, counts and
+    rlm.lsp (definition, references, workspace_symbols) and codeflow.cfg
+    (callers=, callees=), and quote their file:line output. Pipe filters, counts and
     file lists, plain text, logs and data still run. Bypass with
     allow_grep=True or PI_BASH_ALLOW_GREP=1.
 
@@ -1882,6 +1933,7 @@ def bash(
         handle = BashHandle(command, script=script, _validated=True)
     finally:
         _handoff.launch = None
+    _register_job(handle)
     if timeout_seconds is not None:
         handle._arm_timeout(timeout_seconds, on_timeout)
     from . import repl
@@ -1899,6 +1951,123 @@ def bash(
         # settled (as a cancelled one-shot await), and the interrupt goes on.
         raise launch.interrupt
     return handle
+
+
+def _in_detached_cell(task: asyncio.Task[Any] | None) -> bool:
+    try:
+        from . import repl
+
+        return repl.is_detached_body(task)
+    except (ImportError, RuntimeError):
+        return False
+
+
+def _register_job(handle: BashHandle) -> None:
+    with _live_lock:
+        _jobs[handle._activity_id] = handle
+        while len(_jobs) > _JOB_HISTORY:
+            _jobs.pop(next(iter(_jobs)))
+
+
+def _find_job(job: int | str | BashHandle) -> BashHandle:
+    """The job a pid (the number every notice names), a host job id or a
+    handle refers to; the newest one when a pid was reused."""
+    if isinstance(job, BashHandle):
+        return job
+    with _live_lock:
+        handles = list(_jobs.values())
+    for handle in reversed(handles):
+        if isinstance(job, int) and not isinstance(job, bool) and handle._pid == job:
+            return handle
+        if isinstance(job, str) and handle._activity_id == job:
+            return handle
+    raise LookupError(
+        f"no bash job {job!r} in this kernel; bash.jobs() lists them (a kernel restart forgets them;"
+        " a persistent shell is reached with persistent_shells())"
+    )
+
+
+def jobs(*, running: bool | None = None) -> list[dict[str, Any]]:
+    """The commands this kernel started, oldest first: ``id``, ``pid``,
+    ``command`` (shortened), ``running``, ``exit_code`` (None while running),
+    ``duration`` (seconds so far), ``output_path``. ``running=True`` keeps
+    the running ones, ``False`` the finished ones."""
+    with _live_lock:
+        handles = list(_jobs.values())
+    rows: list[dict[str, Any]] = []
+    for handle in handles:
+        result = handle._result if handle._done.is_set() else None
+        is_running = result is None
+        if running is not None and running != is_running:
+            continue
+        rows.append(
+            {
+                "id": handle._activity_id,
+                "pid": handle._pid,
+                "command": _safe_command(handle.command),
+                "running": is_running,
+                "exit_code": None if result is None else result.exit_code,
+                "duration": round(result.duration if result else time.monotonic() - handle._started, 1),
+                "output_path": handle._output_path,
+            }
+        )
+    return rows
+
+
+async def wait(job: int | str | BashHandle, timeout: float | None = None) -> BashResult:
+    """Read the result of a command started by any earlier cell.
+
+    ``job`` is the pid a notice or a backgrounded result names, a job id from
+    :func:`jobs`, or the handle. It blocks at most 25 s (less with
+    ``timeout``): a command still running then returns a ``backgrounded``
+    result with its output so far and keeps running. Waiting longer is not a
+    cell's job: end the turn, and the command's completion notice wakes the
+    session. Reading the result here withdraws that notice.
+    """
+    handle = _find_job(job)
+    requested = _timeout_seconds(timeout)
+    try:
+        current = asyncio.current_task()
+    except RuntimeError:
+        current = None
+    # A cell already in the background holds no turn open: it waits as asked.
+    if _in_detached_cell(current):
+        limit = requested
+    else:
+        limit = _WAIT_CAP_SECONDS if requested is None else min(requested, _WAIT_CAP_SECONDS)
+    # A deliberate wait: cancelling it must not kill the command.
+    handle._released = True
+    started = time.monotonic()
+    while not handle._done.is_set():
+        if limit is not None and time.monotonic() - started >= limit:
+            output = handle._output_text()
+            note = (
+                f"Still running after waiting {_format_seconds(limit)} (pid {handle._pid}); it was not killed. "
+                "Its completion notice will reach you: if nothing else is left, end your turn now and the "
+                "notice wakes you. Do not call bash.wait again in a loop, sleep, or poll it."
+            )
+            return BashResult(
+                exit_code=None,
+                output=f"{output}\n{note}" if output and not output.endswith("\n") else f"{output}{note}",
+                duration=time.monotonic() - handle._started,
+                backgrounded=True,
+                handle=handle,
+            )
+        await asyncio.sleep(0.2)
+    if _in_detached_cell(current):
+        # The background cell's own notice carries this result.
+        handle._withdraw_completion_notice()
+    else:
+        handle._note_result_consumed(current)
+    result = handle._result
+    assert result is not None
+    return result
+
+
+# `bash.wait(...)` and `bash.jobs()`: the job API rides on the function the
+# model already has in scope.
+bash.wait = wait  # type: ignore[attr-defined]
+bash.jobs = jobs  # type: ignore[attr-defined]
 
 
 def _shell() -> str:

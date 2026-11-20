@@ -237,8 +237,10 @@ fn start_thinking_block(
     });
 }
 
-// Long by design: mirrors the provider's stream shape.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "long by design: mirrors the provider's stream shape"
+)]
 fn handle_content_block_delta(
     event: &Value,
     _model: &Model,

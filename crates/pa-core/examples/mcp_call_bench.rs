@@ -1,7 +1,3 @@
-// Same bounded-boundary disposition as src/lib.rs: large_futures stack
-// futures by design.
-#![allow(clippy::large_futures)]
-
 //! `rlm.mcp.call_tool` round-trip benchmark (verifier tooling, not a test):
 //! a real `python -m rlm.repl` kernel calls a local fake stdio MCP server
 //! declared in `mcpServers`, through the session's own `mcp.*` host

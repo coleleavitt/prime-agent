@@ -74,7 +74,10 @@ impl ProtocolLineFramer {
     }
 
     #[cfg(not(test))]
-    #[allow(clippy::unused_self)]
+    #[expect(
+        clippy::unused_self,
+        reason = "the non-test arm keeps the test arm's signature; only the test build counts scanned bytes"
+    )]
     fn note_scanned(&mut self, _bytes: usize) {}
 
     #[cfg(test)]

@@ -124,7 +124,6 @@ pub(super) fn spawn(
 /// The heavyweight admission half: resolve the model, build the child
 /// engine in-process, and register the record. Every failure path
 /// releases the name reservation through the guard.
-#[allow(clippy::too_many_arguments)]
 async fn admission(
     host: &InProcessRlmHost,
     request: &RlmSpawnRequest,

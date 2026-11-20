@@ -1,5 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures).
-#![allow(clippy::large_futures)]
 #![cfg(unix)]
 
 //! `bash()` in a real kernel against this host: a short command is exactly

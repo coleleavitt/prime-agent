@@ -225,8 +225,10 @@ fn erf(x: f64) -> f64 {
     clippy::cast_possible_wrap,
     reason = "fdlibm's bit-level word arithmetic"
 )]
-// fdlibm's names (`x`, `k`, `t`, `c`, `y`), kept so the port reads against it.
-#[allow(clippy::many_single_char_names)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "fdlibm's names (`x`, `k`, `t`, `c`, `y`), kept so the port reads against it"
+)]
 fn fdlibm_exp(x: f64) -> f64 {
     // fdlibm's constants, by their bits (`e_exp.c`).
     const HALF: [f64; 2] = [0.5, -0.5];
@@ -322,7 +324,10 @@ pub fn mann_whitney_one_sided(lower: &[f64], higher: &[f64]) -> Option<MannWhitn
     if lower.is_empty() || higher.is_empty() {
         return None;
     }
-    #[expect(clippy::cast_precision_loss, reason = "cohort sizes")]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "cohort sizes sit far below 2^53, so the f64 rates are exact on them"
+    )]
     let (n1, n2) = (lower.len() as f64, higher.len() as f64);
     let total = n1 + n2;
     let mut combined: Vec<(f64, bool)> = lower
@@ -336,12 +341,17 @@ pub fn mann_whitney_one_sided(lower: &[f64], higher: &[f64]) -> Option<MannWhitn
     let mut index = 0;
     while index < combined.len() {
         let mut end = index;
-        // Ties are exact equality: a tie group is equal deltas.
-        #[allow(clippy::float_cmp)]
+        #[expect(
+            clippy::float_cmp,
+            reason = "ties are exact equality: a tie group is equal deltas"
+        )]
         while end + 1 < combined.len() && combined[end + 1].0 == combined[index].0 {
             end += 1;
         }
-        #[expect(clippy::cast_precision_loss, reason = "cohort sizes")]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "cohort sizes sit far below 2^53, so the f64 rates are exact on them"
+        )]
         let (size, mid_rank) = (
             (end - index + 1) as f64,
             ((index + 1) + (end + 1)) as f64 / 2.0,
@@ -386,7 +396,10 @@ fn mean(values: &[f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
-    #[expect(clippy::cast_precision_loss, reason = "cohort sizes")]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "cohort sizes sit far below 2^53, so the f64 rates are exact on them"
+    )]
     let len = values.len() as f64;
     values.iter().fold(0.0, |sum, value| sum + value) / len
 }
@@ -419,9 +432,10 @@ fn rate(count: u64, turns: u64) -> f64 {
 /// `refinement.committed` by time; the pivot day itself is excluded from
 /// both windows, since counting it on either side mixes exposures.
 #[must_use]
-// One pass per TS step, in the TS order: splitting it would scatter the
-// window bookkeeping across helpers used once.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass per TS step, in the TS order: splitting it would scatter the window bookkeeping across helpers used once"
+)]
 pub fn build_learning_report(
     days: &[LearningDay],
     min_cohort_n: u64,
@@ -550,7 +564,10 @@ pub fn build_learning_report(
             .iter()
             .map(|id| counts.get(id.as_str()).copied().unwrap_or(0))
             .sum();
-        #[expect(clippy::cast_precision_loss, reason = "cohort sizes")]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "cohort sizes sit far below 2^53, so the f64 rates are exact on them"
+        )]
         let len = ids.len() as f64;
         rate(sum, turns) / len
     };

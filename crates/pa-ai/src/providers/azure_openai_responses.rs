@@ -289,8 +289,6 @@ pub fn stream_azure_openai_responses(
     reader
 }
 
-// Long by design: mirrors the provider's stream shape.
-#[allow(clippy::too_many_lines)]
 async fn run_stream(
     model: &Model,
     context: &Context,

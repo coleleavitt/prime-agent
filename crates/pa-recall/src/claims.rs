@@ -44,7 +44,10 @@ impl RecallClaim {
     pub fn from_json(value: &Value) -> Option<Self> {
         let exit_code = value.get("exitCode")?;
         // JS `Number.isInteger`: an integral float such as `0.0` counts.
-        #[allow(clippy::cast_possible_truncation)] // integral and within ±2^53, so exact
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "integral and within ±2^53, so exact"
+        )]
         let exit_code = exit_code.as_i64().or_else(|| {
             exit_code
                 .as_f64()

@@ -618,9 +618,10 @@ fn invalid_certificate(
 /// Consume one proposal's evaluation exactly once. A screen failure never
 /// reaches the deep gate; missing, abstaining and errored opponents are
 /// conservative misses; a deep abstention or error rejects.
-// The gate sequence of TS `ravoStep`, in order (screen, deep, opponents,
-// commit): splitting it would hide the order the formalization pins.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the gate sequence of TS `ravoStep`, in order (screen, deep, opponents, commit): splitting it would hide the order the formalization pins"
+)]
 #[must_use]
 pub fn ravo_step(
     state: &RavoState,

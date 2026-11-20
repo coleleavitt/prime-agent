@@ -224,7 +224,6 @@ pub(crate) fn describe_failure(result: &ExecuteResult) -> String {
 
 impl ReplKernelManager {
     /// Queue one protocol request (execute or state op) behind every other request.
-    #[allow(clippy::too_many_lines)]
     pub(crate) async fn enqueue_request(
         &self,
         request: Request,
@@ -325,7 +324,10 @@ impl ReplKernelManager {
     /// One protocol request as a `kernel.execute` span: it is current while the frame is
     /// written, so the frame's `traceparent` names it and the runtime's `kernel.cell` nests
     /// under it; the outcome is recorded as `kernel.status`.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one request's round trip: write, await, settle and trace, kept in order in one body"
+    )]
     #[tracing::instrument(
         level = "info",
         name = "kernel.execute",

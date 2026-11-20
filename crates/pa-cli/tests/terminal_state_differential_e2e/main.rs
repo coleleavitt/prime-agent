@@ -1,13 +1,6 @@
-// large_futures: stack-resident futures on hot paths by design.
-// too_many_lines: style gate. Casts: 64-bit targets; narrowing sits at
-// bounded OS/protocol boundaries.
-#![allow(
-    clippy::large_futures,
-    clippy::cast_possible_truncation,
+#![expect(
     clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    clippy::too_many_lines
+    reason = "large_futures: stack-resident futures on hot paths by design. too_many_lines: style gate. Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries"
 )]
 
 //! The terminal-state differential: a recording mock terminal over a real

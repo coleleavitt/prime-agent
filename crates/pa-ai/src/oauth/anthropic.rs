@@ -219,8 +219,10 @@ fn credentials_from(token: TokenResponse) -> AnthropicCredentials {
     }
 }
 
-// Epoch millis fit i64 for ~292 million years.
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "epoch millis fit i64 for ~292 million years"
+)]
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -296,8 +298,10 @@ async fn json_token_request(
         .and_then(serde_json::Value::as_f64)
         .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
         .ok_or_else(|| format!("{label} response missing field: expires_in"))?;
-    // The wire's expires_in is an integer second count read through JSON f64; the i64 truncation is the port's convention.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the wire's expires_in is an integer second count read through JSON f64; the i64 truncation is the port's convention"
+    )]
     let expires_in_seconds = expires_in as i64;
     Ok(TokenResponse {
         access,
@@ -553,9 +557,10 @@ mod tests {
         let credentials = login_on_a_free_port(&http, &ui).await.unwrap();
         assert_eq!(credentials.access, "the-access");
         assert_eq!(credentials.refresh, "the-refresh");
-        // TS: expires = now + expires_in * 1000 - 5 minutes.
-        // Epoch millis fit i64; the assertion's tolerance covers the cast convention.
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "TS: expires = now + expires_in * 1000 - 5 minutes. Epoch millis fit i64; the assertion's tolerance covers the cast convention"
+        )]
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

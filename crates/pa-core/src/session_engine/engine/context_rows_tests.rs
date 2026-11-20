@@ -3,6 +3,7 @@
 use pa_agent::scripted::ScriptedProvider;
 
 use super::*;
+use crate::session_engine::PromptOptions;
 use crate::session_engine::tool_bridge::bridge_tool;
 use crate::tools::tool_definition::{ExecutionMode, ToolDefinition, ToolExecutionResult};
 

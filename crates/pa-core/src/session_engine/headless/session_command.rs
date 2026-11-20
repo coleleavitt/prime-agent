@@ -82,7 +82,10 @@ fn manual_compaction_end_unsuccessful(
 /// contract: the execution's `error` field carries the raw failure (stderr, exit 1).
 /// A `/refine` hands its background planning to `boundary` — the same disposal
 /// drain that finishes every other in-flight refinement.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the session command needs the engine, its boundary and each per-prompt input; a struct would only shuttle them to this one call"
+)]
 pub(crate) async fn execute_prompt_session_command(
     engine: &Arc<SessionEngine>,
     goal: &Arc<PrintGoalSurface>,

@@ -1,13 +1,7 @@
-// large_futures: stack futures on hot paths by design. too_many_lines:
-// style gate only. Casts: 64-bit targets; narrowing sits at bounded
-// OS/protocol boundaries.
-#![allow(
+#![expect(
     clippy::large_futures,
     clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "large_futures: stack futures on hot paths by design. too_many_lines: style gate only. Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries"
 )]
 
 //! End-to-end verifier for the agents view's refusal panel: a session
@@ -36,7 +30,10 @@ impl Drop for Daemon {
     }
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_daemon(socket: &Path, agent_dir: &Path) -> Daemon {
     let mut command = Command::new(env!("CARGO_BIN_EXE_prime-agent"));
     pa_types::platform::test_isolation::TestState::for_agent_dir(agent_dir).apply(&mut command);

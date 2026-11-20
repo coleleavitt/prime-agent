@@ -132,7 +132,10 @@ impl RunAgent for AgentRunAgent {
     }
 }
 
-#[allow(clippy::too_many_lines)] // one child run: config, limits, stream, result
+#[expect(
+    clippy::too_many_lines,
+    reason = "one child run: config, limits, stream, result"
+)]
 async fn run_child(
     request: &RunAgentRequest,
     options: &RunAgentOptions,

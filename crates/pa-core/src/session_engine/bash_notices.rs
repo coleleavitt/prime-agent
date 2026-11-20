@@ -37,11 +37,26 @@ impl KernelNotice {
     /// The `[bash-done]` notice for one finished detached command.
     #[must_use]
     pub fn bash_completion(pid: u32, command: &str, exit_code: i64) -> Self {
+        Self::bash_completion_with_output(pid, command, exit_code, None, None)
+    }
+
+    /// [`Self::bash_completion`] with the end of the output and the run
+    /// time the kernel reported.
+    #[must_use]
+    pub fn bash_completion_with_output(
+        pid: u32,
+        command: &str,
+        exit_code: i64,
+        output: Option<&messages::BashCompletionOutput>,
+        duration_ms: Option<u64>,
+    ) -> Self {
         Self {
-            row: messages::create_async_bash_completion_message(
+            row: messages::create_async_bash_completion_message_with_output(
                 pid,
                 command,
                 exit_code,
+                output,
+                duration_ms,
                 crate::autonomous::now_millis(),
             ),
             preview_label: ASYNC_BASH_COMPLETION_PREVIEW_LABEL,
@@ -116,17 +131,36 @@ pub fn register_kernel_notice_host_handlers(
 }
 
 /// TS `createAsyncBashCompletionHostHandler` validation: a positive
-/// integer pid, a non-empty string command, an integer exit code.
+/// integer pid, a non-empty string command, an integer exit code. The
+/// output's end (`outputTail`, `outputBytes`, `outputPath`) and the run time
+/// (`durationMs`) are optional: an older runtime sends neither.
 fn validate_completion(data: &Value) -> anyhow::Result<KernelNotice> {
     let consumed = validate_consumed(data)?;
     let exit_code = data
         .get("exitCode")
         .and_then(Value::as_i64)
         .ok_or_else(|| anyhow::anyhow!("bash.completed exitCode must be an integer"))?;
-    Ok(KernelNotice::bash_completion(
+    let output =
+        data.get("outputTail")
+            .and_then(Value::as_str)
+            .map(|tail| messages::BashCompletionOutput {
+                tail: tail.to_string(),
+                bytes: data
+                    .get("outputBytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(tail.len() as u64),
+                file: data
+                    .get("outputPath")
+                    .and_then(Value::as_str)
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_string),
+            });
+    Ok(KernelNotice::bash_completion_with_output(
         consumed.pid,
         &consumed.command,
         exit_code,
+        output.as_ref(),
+        data.get("durationMs").and_then(Value::as_u64),
     ))
 }
 
@@ -291,6 +325,35 @@ mod tests {
         let mut handlers = HostRequestHandlers::default();
         register_in_process_kernel_notice_handlers(&wake, &slot, &mut handlers);
         (agent, slot, wakes, handlers)
+    }
+
+    /// The kernel's output tail, size, file and run time reach the row (they
+    /// used to be dropped, so the model read the output file itself).
+    #[test]
+    fn the_completion_carries_the_output_tail_and_run_time() {
+        let mut data = completed_payload(4321, "make test", 1);
+        data["outputTail"] = serde_json::json!("FAILED: parse\n");
+        data["outputBytes"] = serde_json::json!(14);
+        data["outputPath"] = serde_json::json!("/s/tasks/j1.output");
+        data["durationMs"] = serde_json::json!(192_000);
+        let notice = validate_completion(&data).expect("valid");
+        let pa_types::ai::UserContent::Text(text) = &notice.row.content else {
+            panic!("a text row");
+        };
+        assert!(text.contains("```\nFAILED: parse\n```"), "{text}");
+        assert!(text.ends_with("Output file: /s/tasks/j1.output"), "{text}");
+        assert_eq!(notice.row.details.as_ref().unwrap()["durationMs"], 192_000);
+        // An older runtime's payload still validates, without a tail.
+        let plain = validate_completion(&completed_payload(4321, "ls", 0)).unwrap();
+        assert!(
+            plain
+                .row
+                .details
+                .as_ref()
+                .unwrap()
+                .get("durationMs")
+                .is_none()
+        );
     }
 
     #[tokio::test]

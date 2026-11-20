@@ -1,8 +1,6 @@
 //! A scripted loopback HTTP server (the pa-models `tests/common` pattern): answers from a queue of
 //! raw responses and records every request head (headers included). Nothing leaves loopback.
 
-#![allow(dead_code)]
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 

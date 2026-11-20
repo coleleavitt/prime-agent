@@ -175,7 +175,7 @@ fn chmod_private(path: &Path) -> Result<(), DreamStoreError> {
 }
 
 #[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)] // the unix variant can fail
+#[expect(clippy::unnecessary_wraps, reason = "the unix variant can fail")]
 fn chmod_private(_path: &Path) -> Result<(), DreamStoreError> {
     Ok(())
 }

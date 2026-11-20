@@ -98,6 +98,10 @@ async fn the_client_batches_through_the_sink() {
     let client = TelemetryClient::spawn(config).unwrap();
     client.track("agent command used", properties("command_name", "model"));
     client.track("agent command used", properties("command_name", "resume"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test drains the worker to observe what was tracked"
+    )]
     client.flush().await.unwrap();
 
     let request = rx.recv().expect("one request for both events");
@@ -174,8 +178,10 @@ fn spawn_stub(responses: Vec<(u16, serde_json::Value)>) -> (String, mpsc::Receiv
     std::thread::spawn(move || {
         for response in responses {
             let (mut stream, _) = listener.accept().expect("accept");
-            // 64 KiB read buffer on a dedicated stub thread is fine for a test.
-            #[allow(clippy::large_stack_arrays)]
+            #[expect(
+                clippy::large_stack_arrays,
+                reason = "64 KiB read buffer on a dedicated stub thread is fine for a test"
+            )]
             let mut buffer = [0u8; 64 * 1024];
             let mut read_total = 0usize;
             let mut request = String::new();

@@ -163,7 +163,10 @@ fn safe_integer(value: Option<&Value>) -> Option<i64> {
         return (int.unsigned_abs() <= 9_007_199_254_740_991).then_some(int);
     }
     let float = number.as_f64()?;
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the guard proves the double whole and inside the safe-integer range, so the cast is exact"
+    )]
     (float.fract() == 0.0 && float.abs() <= MAX_SAFE).then_some(float as i64)
 }
 
@@ -666,7 +669,10 @@ pub fn find_provisional_regressions(
         .iter()
         .map(String::as_str)
         .collect();
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "lineage ordinals sit far below 2^53, so the position is exact"
+    )]
     let position = ordinal as f64;
     let mut regressions = Vec::new();
     for champion in lineage {

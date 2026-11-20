@@ -67,6 +67,13 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
+    /// Any row in the built agent's steering or follow-up queue: at idle these are the
+    /// rows an abort parked (rationale on the trait method).
+    fn holds_parked_input(&self) -> bool {
+        self.built_handles()
+            .is_some_and(|handles| handles.turn_agent.has_queued_messages())
+    }
+
     fn release_settled_child_kernel(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -624,6 +631,10 @@ impl SessionEngine for AgentSessionEngine {
         self.children
             .as_ref()
             .is_some_and(|children| children.has_running_children())
+    }
+
+    fn has_running_background_jobs(&self) -> bool {
+        self.has_live_background_bash_handles()
     }
 
     /// `compact` over the hosted pa-core session: the session summarizes

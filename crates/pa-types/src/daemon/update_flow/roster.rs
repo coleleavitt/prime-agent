@@ -43,7 +43,10 @@ pub struct UpdateRosterQueue {
 /// What one rostered session was doing when the snapshot was taken; the restore pass uses these to
 /// decide continuation treatment. Wire/API contract: the flags serialize as-is; enum reshaping
 /// changes the snapshot schema.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "wire/API contract: the flags serialize as-is; enum reshaping changes the snapshot schema"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UpdateRosterInFlight {
     pub streaming: bool,

@@ -478,8 +478,10 @@ fn display_path(path: &Path) -> String {
 }
 
 /// Run `prime-agent learning <args>` against `agent_dir`.
-// The TS `runLearningCommand` in order: parse, seal, read, report, print.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the TS `runLearningCommand` in order: parse, seal, read, report, print"
+)]
 pub fn run_learning_command(
     args: &[String],
     agent_dir: &Path,
@@ -811,8 +813,10 @@ pub fn build_trajectory_report(file: &TrajectoryStoreFile) -> TrajectoryReport {
 
 /// The trajectory report as the command prints it.
 #[must_use]
-// One printed section after another, as the TS formatter writes them.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one printed section after another, as the TS formatter writes them"
+)]
 pub fn format_trajectory_report(
     report: &TrajectoryReport,
     index_dir: &str,
@@ -924,9 +928,10 @@ pub fn format_trajectory_report(
     out.join("\n")
 }
 
-// The TS `runTrajectorySubcommand` in order: parse, seal, read, the
-// `trajectory.seal` span, print.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the TS `runTrajectorySubcommand` in order: parse, seal, read, the `trajectory.seal` span, print"
+)]
 fn run_trajectory(
     args: &[String],
     agent_dir: &Path,

@@ -235,7 +235,6 @@ fn push_object_candidate(candidates: &mut Vec<Map<String, Value>>, slice: &str) 
 /// scans re-extract the same object), but two distinct valid choices are an
 /// ambiguous reply and refuse.
 #[must_use]
-#[allow(clippy::implicit_hasher)] // mirrors the TS Map<string, CompiledAction> seam
 pub fn parse_decision(
     raw: &str,
     actions: &HashMap<String, CompiledAction>,

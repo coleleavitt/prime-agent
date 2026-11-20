@@ -204,7 +204,7 @@ pub(crate) fn socket_path(display: Option<String>, runtime: Option<String>) -> R
 fn now_ms() -> u32 {
     use std::sync::OnceLock;
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    #[allow(clippy::cast_possible_truncation)] // the protocol's uint wraps
+    #[expect(clippy::cast_possible_truncation, reason = "the protocol's uint wraps")]
     let millis = START
         .get_or_init(std::time::Instant::now)
         .elapsed()
@@ -254,7 +254,10 @@ struct Pointer<'a> {
 impl Pointer<'_> {
     fn moved(&self, (x, y): Pair) {
         let clamp = |value: f64, extent: i32| {
-            #[allow(clippy::cast_possible_truncation)] // logical output sizes are far inside i64
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "logical output sizes are far inside i64"
+            )]
             let rounded = value.round_ties_even() as i64;
             u32::try_from(rounded.clamp(0, i64::from(extent - 1).max(0))).unwrap_or(0)
         };

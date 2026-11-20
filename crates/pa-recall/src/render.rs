@@ -89,7 +89,10 @@ fn claim_line(verdict: &ClaimVerdict, limits: RenderLimits) -> String {
     }
 }
 
-#[allow(clippy::too_many_lines)] // one pass over the TS renderer, kept together for review against it
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the TS renderer, kept together for review against it"
+)]
 fn render_with_limits(report: &RecallWitnessReport, limits: RenderLimits) -> String {
     let mut lines = vec![
         OPEN_TAG.to_string(),

@@ -20,9 +20,10 @@ use super::local_catalog::load_local_service_catalog;
 
 /// One merged-catalog entry projected onto the host descriptor shape.
 #[derive(Debug, Clone, PartialEq)]
-// The mirrored TS API shape is deliberate (the booleans are the
-// product's own surface, not a refactor target).
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the mirrored TS API shape is deliberate (the booleans are the product's own surface, not a refactor target)"
+)]
 pub struct McpServiceDescriptor {
     /// Stable service id; kernel dispatch id and `mcp:<serviceId>` key.
     pub service_id: String,

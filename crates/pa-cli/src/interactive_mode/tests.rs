@@ -1,5 +1,4 @@
-//! The interactive-mode unit battery: the session flag mapping, the continue-recent
-//! view target, the onboarding gate, and the startup fork/select contracts.
+//! The interactive-mode unit battery: the session flag mapping, the onboarding gate, and the startup fork/select contracts.
 
 // The tests call the trait methods directly (the impl header alone
 // does not import them).
@@ -18,7 +17,7 @@ fn session_flags_map_to_selections() {
         session_selection(&session, Some(session_dir.as_path()), dir.path()),
         ResumeLaunch::Open(SessionSelection::New)
     );
-    // `--continue` never maps to a resume: it resolves through the agents view.
+    // `--continue` with nothing saved for the cwd starts a fresh session.
     session.continue_recent = true;
     assert_eq!(
         session_selection(&session, Some(session_dir.as_path()), dir.path()),
@@ -47,7 +46,7 @@ fn session_flags_map_to_selections() {
     );
 }
 
-fn run_options_for_continue(dir: &std::path::Path) -> RunOptions {
+fn interactive_run_options(dir: &std::path::Path) -> RunOptions {
     use crate::mode::{AppMode, RuntimeConfig};
     RunOptions {
         app_mode: AppMode::Interactive,
@@ -95,129 +94,41 @@ fn seed_saved_session(
 }
 
 #[test]
-fn continue_recent_targets_the_newest_saved_session_for_the_cwd() {
+fn continue_recent_opens_the_newest_saved_session_for_the_cwd() {
     let dir = tempfile::TempDir::new().expect("temp dir");
-    let agent_dir = dir.path().join("agent");
-    std::fs::create_dir_all(&agent_dir).expect("agent dir");
-    let session_dir = agent_dir.join("sessions");
+    let session_dir = dir.path().join("sessions");
     seed_saved_session(&session_dir, "old0000000000000000000000000001", dir.path());
     let candidate =
         seed_saved_session(&session_dir, "newest00000000000000000000000001", dir.path());
-    // A session from another cwd is never the candidate.
+    // A session from another cwd is never the candidate, however new.
     let other_cwd = tempfile::TempDir::new().expect("other cwd");
-    seed_saved_session(
+    let foreign = seed_saved_session(
         &session_dir,
         "foreign0000000000000000000000001",
         other_cwd.path(),
     );
-
     let future = std::time::SystemTime::now() + std::time::Duration::from_mins(1);
-    let handle = std::fs::File::options()
-        .append(true)
-        .open(&candidate)
-        .expect("open candidate");
-    handle.set_modified(future).expect("nudge mtime");
+    for (path, offset) in [(&candidate, 0), (&foreign, 1)] {
+        std::fs::File::options()
+            .append(true)
+            .open(path)
+            .expect("open session")
+            .set_modified(future + std::time::Duration::from_mins(offset))
+            .expect("nudge mtime");
+    }
 
-    let mut options = run_options_for_continue(dir.path());
-    options.session.continue_recent = true;
-    options.session.session_dir = Some(session_dir);
-    let view = continue_recent_view(&options, false).expect("candidate resolves");
+    let mut session = crate::mode::SessionOptions {
+        continue_recent: true,
+        ..Default::default()
+    };
     assert_eq!(
-        view.session_id.as_deref(),
-        Some("newest00000000000000000000000001"),
-        "the newest saved session for the cwd is the preselected row"
+        session_selection(&session, Some(session_dir.as_path()), dir.path()),
+        ResumeLaunch::Open(SessionSelection::Resume(candidate))
     );
-    assert!(
-        view.notice.contains("newest00000000000000000000000001"),
-        "the notice names the candidate: {}",
-        view.notice
-    );
-    assert!(
-        candidate.exists(),
-        "resolution only reads the candidate file"
-    );
-}
-
-#[test]
-fn continue_recent_without_a_candidate_says_so_in_the_view() {
-    let dir = tempfile::TempDir::new().expect("temp dir");
-    let agent_dir = dir.path().join("agent");
-    std::fs::create_dir_all(&agent_dir).expect("agent dir");
-    let session_dir = agent_dir.join("sessions");
-    let other_cwd = tempfile::TempDir::new().expect("other cwd");
-    seed_saved_session(
-        &session_dir,
-        "foreign0000000000000000000000001",
-        other_cwd.path(),
-    );
-
-    let mut options = run_options_for_continue(dir.path());
-    options.session.continue_recent = true;
-    options.session.session_dir = Some(session_dir);
-    let view = continue_recent_view(&options, false).expect("the view opens");
+    session.no_session = true;
     assert_eq!(
-        view.session_id, None,
-        "no candidate: nothing is preselected"
-    );
-    assert_eq!(
-        view.notice,
-        format!(
-            "No conversation found to continue in {} — pick a session, or Ctrl+N starts a new one.",
-            dir.path().display()
-        )
-    );
-}
-
-#[test]
-fn continue_recent_defers_to_resume_and_no_session() {
-    let dir = tempfile::TempDir::new().expect("temp dir");
-    let agent_dir = dir.path().join("agent");
-    std::fs::create_dir_all(&agent_dir).expect("agent dir");
-    let session_dir = agent_dir.join("sessions");
-    seed_saved_session(&session_dir, "newest00000000000000000000000001", dir.path());
-
-    let mut options = run_options_for_continue(dir.path());
-    options.session.session_dir = Some(session_dir);
-    options.session.continue_recent = true;
-    assert!(
-        continue_recent_view(&options, false).is_some(),
-        "a bare --continue opens the view preselected on the candidate"
-    );
-    options.session.resume = Some("named-session".to_string());
-    assert!(
-        continue_recent_view(&options, false).is_none(),
-        "an explicit --resume selector wins over --continue"
-    );
-    options.session.resume = None;
-    options.session.no_session = true;
-    assert!(
-        continue_recent_view(&options, false).is_none(),
-        "--no-session owns the launch: nothing to continue"
-    );
-}
-
-#[test]
-fn continue_recent_view_gates_on_onboarding_and_the_flag() {
-    let dir = tempfile::TempDir::new().expect("temp dir");
-    let agent_dir = dir.path().join("agent");
-    std::fs::create_dir_all(&agent_dir).expect("agent dir");
-    let session_dir = agent_dir.join("sessions");
-    seed_saved_session(&session_dir, "newest00000000000000000000000001", dir.path());
-
-    let mut options = run_options_for_continue(dir.path());
-    options.session.session_dir = Some(session_dir);
-    assert!(
-        continue_recent_view(&options, false).is_none(),
-        "a non-continue launch never opens the agents view through this path"
-    );
-    options.session.continue_recent = true;
-    assert!(
-        continue_recent_view(&options, true).is_none(),
-        "a pending onboarding keeps the first-run startup"
-    );
-    assert!(
-        continue_recent_view(&options, false).is_some(),
-        "a completed onboarding opens the view preselected on the candidate"
+        session_selection(&session, Some(session_dir.as_path()), dir.path()),
+        ResumeLaunch::Open(SessionSelection::New)
     );
 }
 
@@ -827,7 +738,7 @@ fn build_tui_options_opens_a_fork_as_the_startup_session() {
     std::fs::create_dir_all(&session_dir).expect("sessions dir");
     let (source, id) = seed_session(&session_dir, &cwd, "interactive question");
 
-    let mut options = run_options_for_continue(dir.path());
+    let mut options = interactive_run_options(dir.path());
     options.config.cwd = cwd;
     options.config.agent_dir = dir.path().join("agent");
     options.session.fork = Some(id);
@@ -861,34 +772,29 @@ fn build_tui_options_opens_a_fork_as_the_startup_session() {
 fn a_fork_launch_never_opens_the_agents_view() {
     // `--fork` opens its target directly — even alongside an explicit
     // `agents` request.
-    let mut options = run_options_for_continue(std::path::Path::new("/does/not/matter"));
+    let mut options = interactive_run_options(std::path::Path::new("/does/not/matter"));
     options.agents_view_requested = true;
     assert!(
-        should_open_agents_view(
-            &options, /*onboarding_pending*/ false, /*continue_view*/ false,
-        ),
+        should_open_agents_view(&options, /*onboarding_pending*/ false),
         "an explicit agents request still opens the view"
     );
     options.session.resume_bare = true;
     assert!(
-        should_open_agents_view(
-            &options, /*onboarding_pending*/ false, /*continue_view*/ false,
-        ),
+        should_open_agents_view(&options, /*onboarding_pending*/ false),
         "a bare --resume still opens the view"
     );
     options.session.resume_bare = false;
     options.session.fork = Some("source".to_string());
     assert!(
-        !should_open_agents_view(
-            &options, /*onboarding_pending*/ false, /*continue_view*/ false,
-        ),
+        !should_open_agents_view(&options, /*onboarding_pending*/ false),
         "a fork opens its target, never the agents view"
     );
+    options.session.fork = None;
+    options.agents_view_requested = false;
+    options.session.continue_recent = true;
     assert!(
-        should_open_agents_view(
-            &options, /*onboarding_pending*/ false, /*continue_view*/ true,
-        ),
-        "a --continue with a saved candidate still opens the view"
+        !should_open_agents_view(&options, /*onboarding_pending*/ false),
+        "--continue opens its session directly"
     );
 }
 
@@ -921,13 +827,13 @@ fn resume_launches_open_the_resume_picker_and_agents_the_plain_view() {
 
 #[test]
 fn from_pr_opens_the_agents_view() {
-    let mut options = run_options_for_continue(std::path::Path::new("/does/not/matter"));
+    let mut options = interactive_run_options(std::path::Path::new("/does/not/matter"));
     assert!(!should_open_agents_view(
-        &options, /*onboarding_pending*/ false, /*continue_view*/ false,
+        &options, /*onboarding_pending*/ false
     ));
     options.session.from_pr = Some("7".to_string());
     assert!(should_open_agents_view(
-        &options, /*onboarding_pending*/ false, /*continue_view*/ false,
+        &options, /*onboarding_pending*/ false
     ));
 }
 
@@ -1128,7 +1034,7 @@ fn interactive_resume_restores_saved_cwd_and_project_settings_unless_overridden(
         r#"{"markdown":{"codeBlockIndent":"    "}}"#,
     )
     .unwrap();
-    let mut options = run_options_for_continue(dir.path());
+    let mut options = interactive_run_options(dir.path());
     let saved = seed_saved_session(
         &options.config.agent_dir.join("sessions"),
         "cwdresume",

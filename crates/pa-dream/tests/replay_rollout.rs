@@ -2,10 +2,6 @@
 //! accounting and legality, the shared improvement epsilon, the store
 //! round-trip, and rollout provenance and determinism.
 
-// Exact float equality is the claim: replay and the objective are deterministic
-// IEEE-754 arithmetic, and the expected values are exact or recorded.
-#![allow(clippy::float_cmp)]
-
 mod support;
 
 use std::path::Path;

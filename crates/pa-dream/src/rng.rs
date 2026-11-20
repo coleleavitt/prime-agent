@@ -72,8 +72,10 @@ impl SeededRng {
     #[must_use]
     pub fn new(seed: &Seed) -> Self {
         let seed64 = match seed {
-            // BigInt(n) & MASK64: two's complement for a negative seed.
-            #[allow(clippy::cast_sign_loss)]
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "bigInt(n) & MASK64: two's complement for a negative seed"
+            )]
             Seed::Number(value) => *value as u64,
             Seed::Text(value) => hash_string(value),
         };
@@ -96,9 +98,14 @@ impl SeededRng {
     }
 
     /// Uniform double in `[0, 1)` (TS `next`, not an iterator).
-    #[allow(clippy::should_implement_trait)]
-    // The 53-bit integer converts to a double exactly.
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "TS `next` returns a double, not an iterator item; the name is the port's"
+    )]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the 53-bit integer converts to a double exactly"
+    )]
     pub fn next(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 / TWO_POW_53
     }
@@ -109,10 +116,11 @@ impl SeededRng {
     ///
     /// When `max_exclusive` is 0 (the TS throws a `RangeError`): every caller
     /// passes a non-empty length.
-    #[allow(
+    #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
+        clippy::cast_sign_loss,
+        reason = "the TS `Math.floor(next() * max)`: the product is a non-negative double below `max_exclusive`"
     )]
     pub fn next_int(&mut self, max_exclusive: usize) -> usize {
         assert!(max_exclusive > 0, "next_int requires a positive bound");

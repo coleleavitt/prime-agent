@@ -3,9 +3,10 @@
 //! root, per-round accounting, the fixed control, a shared round 1, priming,
 //! the dreams and rejection logs, cancellation and semantic guidance.
 
-#![allow(clippy::float_cmp)]
-// The ported TS cases stay whole, one scenario per test.
-#![allow(clippy::too_many_lines)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "the ported TS cases stay whole, one scenario per test"
+)]
 
 mod support;
 

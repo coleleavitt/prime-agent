@@ -2,22 +2,9 @@
 //! the summarizer's chunks in generation order, strictly between the owning
 //! `compaction_start` and the settling `compaction_end`; the frames stay
 //! ephemeral and the end's result carries the same text.
-#![allow(clippy::large_futures)]
-// 64-bit-only targets; the narrowing casts sit at bounded OS boundaries.
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-// Fn length is a style gate, not correctness.
-#![allow(clippy::too_many_lines)]
-// API-shape opinions, not defects; the surfaces are deliberate.
-#![allow(
-    clippy::unnecessary_wraps,
-    clippy::zero_sized_map_values,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names
+#![expect(
+    clippy::too_many_lines,
+    reason = "fn length is a style gate, not correctness"
 )]
 #![cfg(unix)]
 
@@ -225,9 +212,10 @@ fn serve(mut stream: TcpStream, requests: &Arc<Mutex<Vec<Value>>>) -> std::io::R
     )
 }
 
-// The supervisor child is reaped by `Supervisor`'s `Drop` (kill + wait); the detached-process lint
-// does not apply.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the supervisor child is reaped by `Supervisor`'s `Drop` (kill + wait); the detached-process lint does not apply"
+)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path) -> Supervisor {
     std::fs::create_dir_all(agent_dir).expect("agent dir");
     let child = pa_types::platform::test_isolation::TestState::for_agent_dir(agent_dir)

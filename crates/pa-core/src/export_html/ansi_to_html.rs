@@ -43,9 +43,10 @@ fn escape_html(text: &str) -> String {
 
 /// The SGR state carried across one conversion.
 #[derive(Debug, Default, PartialEq, Eq)]
-// The mirrored TS API shape is deliberate (the booleans are the
-// product's own surface).
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the mirrored TS API shape is deliberate (the booleans are the product's own surface)"
+)]
 struct TextStyle {
     fg: Option<String>,
     bg: Option<String>,

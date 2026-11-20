@@ -621,11 +621,10 @@ fn kill_session(client: &mut Client, socket: &Path, session_id: &str) -> Result<
 
 /// The post-create trial body: prompt, poll, verify, and score. Cleanup is
 /// owned by [`run_trial`], which kills the session on every outcome.
-// Lint exception, kept narrow (AGENTS.md lint discipline): the body
-// needs the trial's whole addressable state — client, config, sweep
-// coordinates, session id, secrets, prompt, and start — and a context
-// struct would only reshuffle the same seven values between call sites.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "lint exception, kept narrow (AGENTS.md lint discipline): the body needs the trial's whole addressable state — client, config, sweep coordinates, session id, secrets, prompt, and start — and a context struct would only reshuffle the same seven values between call sites"
+)]
 fn drive_trial(
     client: &mut Client,
     config: &SwarmEvalConfig,
@@ -1315,12 +1314,10 @@ mod tests {
     }
 
     #[test]
-    // Lint exception, kept narrow (AGENTS.md lint discipline): the
-    // inline scripted daemon is this test's fixture — the two-connection
-    // create/list/kill sequence the assertions address line by line —
-    // and a helper would only move the fixture behind a boundary the
-    // assertions cannot follow.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "lint exception, kept narrow (AGENTS.md lint discipline): the inline scripted daemon is this test's fixture — the two-connection create/list/kill sequence the assertions address line by line — and a helper would only move the fixture behind a boundary the assertions cannot follow"
+    )]
     fn an_ambiguous_create_orphan_is_reconciled_and_killed() {
         // The create response can be lost to a reset while the daemon still
         // created the session; with no id returned the orphan would outlive

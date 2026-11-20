@@ -1,11 +1,7 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts).
-#![allow(
+#![expect(
     clippy::large_futures,
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts)"
 )]
 
 //! Verifier integration tests for kernel process teardown on drop: a session or harness that boots
@@ -151,7 +147,10 @@ fn test_options() -> Option<pa_core::kernel::shared::KernelManagerOptions> {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "TEST_LOCK serializes the tests so the process-table scans see only this test's kernel; it must span the awaits"
+)]
 async fn manager_drop_kills_the_kernel_process() {
     let _guard = test_lock();
     let Some(options) = test_options() else {
@@ -164,7 +163,10 @@ async fn manager_drop_kills_the_kernel_process() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "TEST_LOCK serializes the tests so the process-table scans see only this test's kernel; it must span the awaits"
+)]
 async fn provisioner_drop_kills_the_kernel_process() {
     let _guard = test_lock();
     let Some(python) = kernel_python() else {
@@ -189,7 +191,10 @@ async fn provisioner_drop_kills_the_kernel_process() {
 /// the prewarm flag boots a kernel in the background; found via the
 /// process table, so the test exercises the public session surface.
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "TEST_LOCK serializes the tests so the process-table scans see only this test's kernel; it must span the awaits"
+)]
 async fn session_engine_drop_kills_the_prewarmed_kernel_process() {
     let _guard = test_lock();
     let Some(_kernel_python) = kernel_python() else {
@@ -265,7 +270,10 @@ async fn session_engine_drop_kills_the_prewarmed_kernel_process() {
 /// The explicit dispose seam: a host that keeps the engine object but ends the session (the daemon
 /// worker's shape) must be able to take the kernel down without dropping the engine.
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "TEST_LOCK serializes the tests so the process-table scans see only this test's kernel; it must span the awaits"
+)]
 async fn engine_dispose_kernel_kills_the_prewarmed_kernel_process() {
     let _guard = test_lock();
     let Some(_kernel_python) = kernel_python() else {

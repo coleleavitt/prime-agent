@@ -265,7 +265,10 @@ where
     /// fails validation (zero frame bound or keepalive cadence).
     /// The options mirror the TS constructor's single options object;
     /// taking it by value keeps the call one-line for callers.
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the options mirror the TS constructor's single options object; taking it by value keeps the call one line for callers"
+    )]
     pub fn with_transport(
         transport: T,
         auth: A,

@@ -294,6 +294,12 @@ def current_cell_bash_recorder() -> Callable[[dict[str, Any]], None] | None:
     return None if execution is None else execution.record_bash_command
 
 
+def is_detached_body(task: asyncio.Task[Any] | None) -> bool:
+    """Whether ``task`` is the body of a cell moved to the background (any
+    thread: a snapshot of the registry)."""
+    return task is not None and any(body is task for body in list(_detached_bodies.values()))
+
+
 def active_cell_task() -> asyncio.Task[Any] | None:
     """The cell body task executing right now, or None between cells (global
     state, not the cell contextvar — detached tasks keep stale context copies)."""
@@ -1140,10 +1146,26 @@ def _interrupt_event(cell_id: str, exc: BaseException) -> dict[str, Any]:
     return {"event": "error", "id": cell_id, "ename": "KeyboardInterrupt", "evalue": "", "traceback": lines}
 
 
+def _sleep_refusal(tree: ast.Module, code: str) -> str | None:
+    """The cell sleep guard's refusal (`cell_wait`), honoring the kernel's
+    `PI_BASH_ALLOW_SLEEP` bypass."""
+    import importlib
+
+    from . import cell_wait
+
+    bash_module = importlib.import_module(".bash", __package__)
+    return cell_wait.refusal(tree, code, bypass=bool(getattr(bash_module, "_SLEEP_BYPASS_AT_KERNEL_START", False)))
+
+
 def _compile_cell(code: str, filename: str) -> tuple[list[types.CodeType], bool]:
     """Compile a cell; a trailing expression compiles separately in eval mode."""
     linecache.cache[filename] = (len(code), None, code.splitlines(keepends=True), filename)
     tree = ast.parse(code, filename)
+    refused = _sleep_refusal(tree, code)
+    if refused is not None:
+        # Raised by the cell itself, so it reports like any cell error.
+        raising = f"from rlm.bash import SleepRefusalError as _PaSleepRefusal\nraise _PaSleepRefusal({refused!r})"
+        return [compile(raising, filename, "exec", dont_inherit=True)], False
     trailing: ast.Expression | None = None
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         trailing = ast.Expression(tree.body.pop().value)
@@ -1214,6 +1236,7 @@ async def _run_guarded(
 async def _handle_execute(req: dict[str, Any], ns: dict[str, Any]) -> None:
     global _cell_counter
     cell_id = req["id"]
+    cell_started = time.monotonic()
     _cell_counter += 1
     filename = f"<cell-{_cell_counter}>"
     execution = _CellExecution()
@@ -1240,7 +1263,7 @@ async def _handle_execute(req: dict[str, Any], ns: dict[str, Any]) -> None:
                 _detached_output[cell_id] = []
                 _detached_bodies[cell_id] = task
                 _detached_tasks[cell_id] = _loop.create_task(
-                    _finish_detached(cell_id, task, has_trailing, time.monotonic())
+                    _finish_detached(cell_id, task, has_trailing, cell_started, _first_code_line(req["code"]))
                 )
             try:
                 if _consume_handoff_interrupt() and status == "ok":
@@ -1289,12 +1312,24 @@ _DETACHED_RESULT = (
     "[Still running. This cell was moved to the background (cell {cell_id}) so that a message "
     "that arrived while it ran can reach you; it was not interrupted. Its result, and the output "
     "it prints from now on, will be delivered to you as a [cell-done {cell_id}] notice when it "
-    "finishes. Do not repeat it, and do not wait, sleep or poll for it.]"
+    "finishes. Do not repeat it, and do not wait, sleep or poll for it: if nothing else is left, "
+    "end your turn and the notice wakes you.]"
 )
 
 
-async def _finish_detached(cell_id: str, task: asyncio.Task[Any], has_trailing: bool, since: float) -> None:
-    """Await a cell moved to the background and hand its outcome to the host."""
+def _first_code_line(code: str) -> str:
+    """The cell's first meaningful line (comments and blanks skipped), capped,
+    for the transcript row of a background cell."""
+    for line in code.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            return stripped[:200]
+    return ""
+
+
+async def _finish_detached(cell_id: str, task: asyncio.Task[Any], has_trailing: bool, since: float, code: str) -> None:
+    """Await a cell moved to the background and hand its outcome to the host
+    (``since`` is the cell's start, so the duration is its whole run)."""
     status, result_text, error_text = "ok", None, None
     try:
         value = await task
@@ -1320,6 +1355,8 @@ async def _finish_detached(cell_id: str, task: asyncio.Task[Any], has_trailing: 
         "durationMs": int((time.monotonic() - since) * 1000),
         "output": "".join(held)[-_DETACHED_OUTPUT_CHARS:],
     }
+    if code:
+        payload["code"] = code
     if result_text is not None:
         payload["result"] = result_text
     if error_text is not None:

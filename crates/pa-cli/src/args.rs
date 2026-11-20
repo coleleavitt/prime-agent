@@ -129,7 +129,10 @@ impl AutonomousConfig {
 }
 
 #[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_excessive_bools)] // the TS `Args` surface mirrored verbatim
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the TS `Args` surface mirrored verbatim"
+)]
 pub struct Args {
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -180,7 +183,10 @@ pub struct Args {
     pub goal_token_budget: Option<u32>,
     /// The `--list-models` flag's tri-state (None = absent,
     /// Some(None) = the bare flag, Some(Some(x)) = with a value).
-    #[allow(clippy::option_option)] // the CLI flag's tri-state is genuinely a double Option
+    #[expect(
+        clippy::option_option,
+        reason = "the CLI flag's tri-state is genuinely a double Option"
+    )]
     pub list_models: Option<Option<String>>,
     pub offline: bool,
     /// `--plan`: start the session in plan mode (edits blocked).
@@ -193,8 +199,10 @@ pub struct Args {
     pub add_dirs: Vec<String>,
     pub verbose: bool,
     pub messages: Vec<String>,
-    #[allow(clippy::struct_field_names)]
-    // the trailing _args matches the TS `fileArgs` wire surface
+    #[expect(
+        clippy::struct_field_names,
+        reason = "the trailing _args matches the TS `fileArgs` wire surface"
+    )]
     pub file_args: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     /// `--name <name>`: open the current directory's session of that name, creating it when

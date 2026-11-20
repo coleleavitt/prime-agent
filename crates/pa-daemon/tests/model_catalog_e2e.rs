@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 
 struct Supervisor {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -24,7 +27,10 @@ impl Drop for Supervisor {
     }
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path) -> Supervisor {
     std::fs::create_dir_all(agent_dir).expect("agent dir");
     let child = pa_types::platform::test_isolation::TestState::for_agent_dir(agent_dir)

@@ -1,11 +1,6 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts).
-#![allow(
+#![expect(
     clippy::large_futures,
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts)"
 )]
 
 //! Verifier integration tests for the session-creation kernel prewarm: a main session with the
@@ -102,7 +97,10 @@ async fn wait_for_kernel_boot(engine: &pa_core::session_engine::engine::SessionE
 /// durable entries — with the empty-namespace arm, because the model never
 /// ran a cell.
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "FAUX_LOCK serializes the process-global faux provider registry, so the guard must span the awaited turns"
+)]
 async fn prewarmed_kernel_lands_compaction_notice_without_tool_use() {
     let Some(_kernel_python) = kernel_python() else {
         return;
@@ -207,7 +205,10 @@ async fn prewarmed_kernel_lands_compaction_notice_without_tool_use() {
 /// first-call start even when the runtime factory passes
 /// `prewarmIpythonKernel: true` — no boot.
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "FAUX_LOCK serializes the process-global faux provider registry, so the guard must span the awaited turns"
+)]
 async fn subagent_sessions_stay_lazy_despite_the_prewarm_flag() {
     let Some(_kernel_python) = kernel_python() else {
         return;
@@ -329,7 +330,10 @@ impl Drop for CleanTelemetryEnv {
 /// pre-install-window finding: the switch used to arrive only at the
 /// first-turn install, so an off-period prewarm boot counted.
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "FAUX_LOCK serializes the process-global faux provider registry, so the guard must span the awaited turns"
+)]
 async fn an_off_switch_at_creation_keeps_the_prewarm_window_uncounted() {
     let Some(_kernel_python) = kernel_python() else {
         return;

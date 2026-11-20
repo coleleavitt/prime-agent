@@ -364,7 +364,10 @@ impl Ledger {
     }
 
     /// Record one round and reset the round's accounting.
-    #[allow(clippy::too_many_arguments)] // one record's facts, as the TS closure takes them
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one record's facts, as the TS closure takes them"
+    )]
     fn record(
         &mut self,
         facts: &DreamInitialRollout,
@@ -421,7 +424,10 @@ struct RoundAccount {
     shared_calls: Option<DreamHandlerCalls>,
 }
 
-#[allow(clippy::too_many_lines)] // one orchestration, kept whole as in the TS
+#[expect(
+    clippy::too_many_lines,
+    reason = "one orchestration, kept whole as in the TS"
+)]
 fn loop_body(
     mut options: DreamLoopWithAgentOptions<'_>,
     run_span: &tracing::Span,

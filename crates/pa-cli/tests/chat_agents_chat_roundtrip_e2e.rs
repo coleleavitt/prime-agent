@@ -2,10 +2,11 @@
 //! a chat run that exits through the agents-back handoff holds its
 //! visible-window entry packs, the agents view's Enter opens the same
 //! session, and the re-entry adopts the handoff and renders the same rows.
-// Pedantic-gate dispositions: the round-trip flows are intentionally
-// linear (fn-length is style, not correctness), and their async test
-// futures are stack-resident by shape.
-#![allow(clippy::large_futures, clippy::too_many_lines)]
+#![expect(
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "pedantic-gate dispositions: the round-trip flows are intentionally linear (fn-length is style, not correctness), and their async test futures are stack-resident by shape"
+)]
 #![cfg(unix)]
 
 use std::fmt::Write as _;
@@ -73,7 +74,10 @@ fn graceful_shutdown(socket: &Path) {
     let _ = reader.read_line(&mut String::new());
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(dir: &Path) -> Supervisor {
     let socket = dir.join("daemon.sock");
     let agent_dir = dir.join("agent");

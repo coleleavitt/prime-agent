@@ -508,7 +508,10 @@ impl Worker {
     /// capacity assert, and the enqueue. Returns the receipt the caller
     /// answers with; the checkpoint (and, for cloud-keyed deliveries, the
     /// request-id admission) is the caller's.
-    #[allow(clippy::result_large_err)]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the refusal is the wire `DaemonResponse` the caller sends back unchanged; boxing it only to move it is churn"
+    )]
     fn admit_agent_message_into_lane(
         &self,
         payload: &Value,

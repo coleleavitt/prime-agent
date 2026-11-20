@@ -1,12 +1,8 @@
-// large_futures: stack futures on hot paths by design. too_many_lines: style gate
-// only. Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries.
-#![allow(
-    clippy::large_futures,
+#![expect(
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "large_futures: stack futures on hot paths by design. too_many_lines: style gate only. Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries"
 )]
 
 //! End-to-end containment tests for the daemon-discovery commands. Every
@@ -74,7 +70,10 @@ impl Drop for Daemon {
 /// every socket it ever makes stays there - and no shutdown test's
 /// admission window can make a concurrent boot refuse (the registry is
 /// shared state; an unpinned boot would read a sibling test's stop window).
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_daemon(socket: &Path, agent_dir: &Path, tmp_dir: &Path) -> Daemon {
     std::fs::create_dir_all(agent_dir).expect("agent dir");
     std::fs::create_dir_all(tmp_dir).expect("tmp dir");

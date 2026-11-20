@@ -8,10 +8,10 @@
 //! hand-built from the documented proto shapes, independently of the
 //! crate's encoder. No network leaves loopback; no real Sandbox
 //! credentials are involved.
-//
-// Test-only allows: frame builders cast length prefixes to the proto
-// fixed-width wire types on purpose.
-#![allow(clippy::cast_possible_truncation)]
+#![expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only allows: frame builders cast length prefixes to the proto fixed-width wire types on purpose"
+)]
 
 mod common;
 
@@ -165,7 +165,10 @@ struct StaticAuthSource {
     auth: GatewayAuth,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the static double satisfies the async trait seam without awaiting"
+)]
 impl GatewayAuthSource for StaticAuthSource {
     async fn get_auth(&self) -> Result<GatewayAuth, CommandSessionError> {
         Ok(self.auth.clone())
@@ -179,7 +182,10 @@ struct ToggleAuthSource {
     refreshed: GatewayAuth,
 }
 
-#[allow(clippy::unused_async_trait_impl)]
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the toggle double satisfies the async trait seam without awaiting"
+)]
 impl GatewayAuthSource for ToggleAuthSource {
     async fn get_auth(&self) -> Result<GatewayAuth, CommandSessionError> {
         Ok(self.primary.clone())

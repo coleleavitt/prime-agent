@@ -1,5 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures).
-#![allow(clippy::large_futures)]
 #![cfg(unix)]
 
 //! The kernel `bash()` latency benchmark: a real `python -m rlm.repl` kernel

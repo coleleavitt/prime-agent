@@ -89,9 +89,10 @@ pub struct NewSessionOptions {
     pub rlm_depth: Option<u64>,
 }
 
-// The mirrored TS API shape is deliberate (the booleans are the
-// product's own surface, not a refactor target).
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the mirrored TS API shape is deliberate (the booleans are the product's own surface, not a refactor target)"
+)]
 pub struct SessionManager {
     session_id: String,
     session_file: Option<PathBuf>,

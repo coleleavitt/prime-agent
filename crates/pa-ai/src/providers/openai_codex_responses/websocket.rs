@@ -31,7 +31,10 @@ use crate::providers::openai_codex_responses::session::{CachedConnection, sessio
 pub const OPENAI_BETA_RESPONSES_WEBSOCKETS: &str = "responses_websockets=2026-02-06";
 pub(crate) const SESSION_WEBSOCKET_CACHE_TTL_MS: u64 = 5 * 60 * 1000;
 
-#[allow(unused_imports)] // re-exported for consumers of the transport module
+#[expect(
+    unused_imports,
+    reason = "re-exported for consumers of the transport module"
+)]
 pub use crate::providers::openai_codex_responses::session::{
     clear_continuation,
     close_websocket_sessions,
@@ -736,8 +739,10 @@ mod ws_wire_tests {
     fn ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
         let mut frame = vec![0x80 | opcode];
         assert!(payload.len() < 126, "mock frames are small");
-        // The assert bounds the mock frame (< 126); the wire's small-frame length field is u8.
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the assert bounds the mock frame (< 126); the wire's small-frame length field is u8"
+        )]
         frame.push(payload.len() as u8);
         frame.extend_from_slice(payload);
         frame

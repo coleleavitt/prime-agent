@@ -401,7 +401,11 @@ pub fn parse_exploration_policy(value: &Value) -> Result<ExplorationPolicy, Poli
 }
 
 /// A bounded, integral, non-negative double as `u32`.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is clamped into the u32 range first; the cast truncates a bounded, non-negative double"
+)]
 fn as_u32(value: f64) -> u32 {
     value.clamp(0.0, f64::from(u32::MAX)) as u32
 }

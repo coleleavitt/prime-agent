@@ -2,15 +2,10 @@
 //! shutdown hook must not leak the `bash()` process groups it journaled
 //! — the worker-side kernel-teardown reap and the supervisor-side worker
 //! death reap each answer one half of that contract.
-// 64-bit-only targets; the narrowing casts sit at bounded OS boundaries.
-#![allow(
+#![expect(
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "64-bit-only targets; the narrowing casts sit at bounded OS boundaries"
 )]
-// Fn length is a style gate, not correctness.
-#![allow(clippy::too_many_lines)]
 #![cfg(unix)]
 
 use std::fmt::Write as _;
@@ -64,8 +59,10 @@ fn kernel_python() -> Option<PathBuf> {
     None
 }
 
-// Ownership transfers to Daemon, whose Drop kills and waits for the child.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "ownership transfers to Daemon, whose Drop kills and waits for the child"
+)]
 fn spawn_daemon(socket: &Path, agent_dir: &Path, kernel_python: Option<&Path>) -> Daemon {
     std::fs::create_dir_all(agent_dir).expect("agent dir");
     let mut command = Command::new(env!("CARGO_BIN_EXE_pa-daemon"));

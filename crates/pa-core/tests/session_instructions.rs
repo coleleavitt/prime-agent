@@ -1,6 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines).
-#![allow(clippy::large_futures, clippy::too_many_lines)]
-
 //! Instruction files and auto memory through a real session: the system
 //! prompt carries the session-start files and the memory section, and a
 //! `python_repl` result whose cell opened a file below the working

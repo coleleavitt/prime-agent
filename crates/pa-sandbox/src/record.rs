@@ -6,8 +6,6 @@
 //! the SDK and backend). A malformed body is a typed `invalid_response`
 //! error, never a silent default.
 
-#![cfg_attr(test, allow(clippy::float_cmp))]
-
 use serde::Deserialize;
 
 use crate::error::SandboxError;
@@ -167,7 +165,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::float_cmp)] // These exact integer-valued JSON numbers must round-trip unchanged.
     fn sandbox_records_parse_strictly() {
         let sandbox = parse_sandbox(sandbox_wire()).unwrap();
         assert_eq!(sandbox.id, "sb-1");

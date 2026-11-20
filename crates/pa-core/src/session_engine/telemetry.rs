@@ -290,9 +290,10 @@ impl UsageTotals {
     }
 }
 
-// The run's independent lifecycle flags (ended, retry pending, trigger
-// pending, usage complete); an enum would not change the flow.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the run's independent lifecycle flags (ended, retry pending, trigger pending, usage complete); an enum would not change the flow"
+)]
 struct ActiveRun {
     started_at: u64,
     /// `AgentEnd` fired but not finalized yet: the post-run compaction drain
@@ -832,6 +833,10 @@ impl SessionTelemetry {
     /// # Errors
     ///
     /// Returns the telemetry client's flush error, if any.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "session end: the closing event must reach the sinks before the engine goes away; no user-facing frame waits on it"
+    )]
     pub async fn end(&self) -> anyhow::Result<()> {
         if self.ended.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Ok(());

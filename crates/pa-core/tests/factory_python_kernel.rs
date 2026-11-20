@@ -1,5 +1,7 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines).
-#![allow(clippy::large_futures, clippy::too_many_lines)]
+#![expect(
+    clippy::large_futures,
+    reason = "pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines)"
+)]
 
 //! Verifier: a factory python state runs in the session kernel's Python
 //! environment. One `ipython` cell stores a machine whose entry state is a

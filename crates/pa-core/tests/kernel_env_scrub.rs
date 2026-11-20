@@ -1,5 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures).
-#![allow(clippy::large_futures)]
 // Drives a real kernel process; unix-only like the sibling kernel targets.
 #![cfg(unix)]
 

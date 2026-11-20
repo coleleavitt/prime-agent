@@ -1,13 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts).
-#![allow(
-    clippy::large_futures,
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-
 //! Verifier integration tests: spawn a real `python -m rlm.repl` kernel
 //! (the same JSON-lines protocol v3 runtime the TS product ships) and check
 //! state persistence, kill -9 revival (unserializable objects are dropped

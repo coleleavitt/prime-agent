@@ -362,7 +362,10 @@ pub struct McpLoginEligibility {
 }
 
 /// Evaluate whether a fresh login may run for one connection.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent input to the eligibility verdict; a struct would only shuttle them to this one call"
+)]
 pub fn mcp_login_eligibility(
     connection_id: &str,
     service: Option<&McpServiceDescriptor>,

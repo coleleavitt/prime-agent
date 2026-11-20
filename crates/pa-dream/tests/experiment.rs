@@ -1,10 +1,6 @@
 //! The TS `dream-experiment.test.ts` behaviour: planning and validation, the
 //! notes, per-arm stores, the fixed control and the headline arithmetic.
 
-// Exact float equality is the claim: replay and the objective are deterministic
-// IEEE-754 arithmetic, and the expected values are exact or recorded.
-#![allow(clippy::float_cmp)]
-
 mod support;
 
 use std::path::Path;

@@ -141,19 +141,12 @@ pub fn run_interactive_mode(options: &RunOptions) -> Result<i32> {
         // session exits back into the view until the user exits it. TS gates
         // the explicit `agents` request on completed onboarding (a fresh
         // install shows the first-run notice first); bare `--resume` opens
-        // the view regardless. `--continue` joins them when a candidate
-        // session exists: the view opens preselected on the newest saved
-        // session for the cwd (the notice names it) so the user confirms
-        // what continues instead of a blind newest-resume.
-        let continue_view = continue_recent_view(options, tui_options.onboarding.is_some());
+        // the view regardless. `--continue` opens its session directly
+        // (`session_selection`).
         // A `--resume <selector>` that matched several saved sessions opens the view searching
         // for it (Claude Code's pre-filled picker).
         let agents_view = startup_search.is_some()
-            || should_open_agents_view(
-                options,
-                tui_options.onboarding.is_some(),
-                continue_view.is_some(),
-            );
+            || should_open_agents_view(options, tui_options.onboarding.is_some());
         // The interactive dispatch, one future so EVERY exit — the view
         // loop's, the session run's, a failed open's error return —
         // passes the quick-exit join below.
@@ -169,10 +162,8 @@ pub fn run_interactive_mode(options: &RunOptions) -> Result<i32> {
                 )
                 .await
             } else if agents_view {
-                let (anchor, notice) =
-                    continue_view.map_or((None, None), |view| (view.session_id, Some(view.notice)));
                 let (opening, query) = startup_opening(&options.session);
-                run_agents_view_flow(tui_options, anchor, notice, query, opening).await
+                run_agents_view_flow(tui_options, None, None, query, opening).await
             } else {
                 let exit = run_direct_session(tui_options).await?;
                 // `--worktree`: the session ran in a managed worktree; leaving
@@ -419,8 +410,7 @@ enum ViewOpening {
 
 /// How a launch that opens the agents view opens it: `--resume`/`-r` without a selector and
 /// `--from-pr` open the resume picker (Claude Code's: the current project first);
-/// `prime-agent agents` and `--continue` open the plain view. The query is the picker's
-/// initial search.
+/// `prime-agent agents` opens the plain view. The query is the picker's initial search.
 fn startup_opening(session: &crate::mode::SessionOptions) -> (ViewOpening, Option<String>) {
     match session.from_pr.as_deref() {
         Some(value) => from_pr_opening(value),
@@ -819,16 +809,23 @@ struct StartupSearch {
 }
 
 /// Map the CLI session flags onto the TUI session selection: explicit `--resume`
-/// selector, then a fresh session (`--continue` goes through the agents view).
+/// selector, then `--continue`'s newest saved session for the cwd (Claude Code's and
+/// opencode's: opened directly), then a fresh session.
 fn session_selection(
     session: &crate::mode::SessionOptions,
     session_dir: Option<&Path>,
     cwd: &Path,
 ) -> ResumeLaunch {
+    let default_dir = config::get_agent_dir().join("sessions");
+    let dir = session_dir.unwrap_or(&default_dir);
     if let Some(selector) = &session.resume {
-        let default_dir = config::get_agent_dir().join("sessions");
-        let dir = session_dir.unwrap_or(&default_dir);
         return resolve_resume_launch(selector, cwd, dir);
+    }
+    if session.continue_recent
+        && !session.no_session
+        && let Some(path) = pa_core::session::discovery::find_most_recent_session_for_cwd(dir, cwd)
+    {
+        return ResumeLaunch::Open(SessionSelection::Resume(path));
     }
     ResumeLaunch::Open(SessionSelection::New)
 }
@@ -873,63 +870,8 @@ fn fork_startup_selection(
 
 /// A selector, continuation, or fork opens its target session directly; only the
 /// explicit `agents` request needs the onboarding guard.
-fn should_open_agents_view(
-    options: &RunOptions,
-    onboarding_pending: bool,
-    continue_view: bool,
-) -> bool {
+fn should_open_agents_view(options: &RunOptions, onboarding_pending: bool) -> bool {
     options.session.resume_bare
         || options.session.from_pr.is_some()
         || (options.agents_view_requested && !onboarding_pending && options.session.fork.is_none())
-        || continue_view
-}
-
-/// The `--continue` launch's agents-view target: the newest saved session
-/// for the cwd (none when the directory has nothing to continue), plus the
-/// status-line notice that names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ContinueRecentView {
-    session_id: Option<String>,
-    notice: String,
-}
-
-/// Resolve the `--continue` launch into an agents-view opening: never a blind
-/// newest-resume (a sanctioned divergence — TS reopens the candidate silently).
-fn continue_recent_view(
-    options: &RunOptions,
-    onboarding_pending: bool,
-) -> Option<ContinueRecentView> {
-    if !options.session.continue_recent
-        || options.session.resume.is_some()
-        || options.session.no_session
-        || onboarding_pending
-    {
-        return None;
-    }
-    let session_dir = options
-        .session
-        .session_dir
-        .clone()
-        .unwrap_or_else(|| options.config.agent_dir.join("sessions"));
-    let cwd = options.config.cwd.clone();
-    // Nothing to continue says so (Claude Code's "No conversation found to continue") instead
-    // of silently starting a fresh session: the view opens on every session, Ctrl+N starts one.
-    let header = pa_core::session::discovery::find_most_recent_session_for_cwd(&session_dir, &cwd)
-        .and_then(|path| pa_core::session::manager::read_session_header(&path));
-    Some(match header {
-        Some(header) => ContinueRecentView {
-            notice: format!(
-                "Most recent session for this directory: {} — Enter continues it, or pick another session.",
-                header.id
-            ),
-            session_id: Some(header.id),
-        },
-        None => ContinueRecentView {
-            session_id: None,
-            notice: format!(
-                "No conversation found to continue in {} — pick a session, or Ctrl+N starts a new one.",
-                cwd.display()
-            ),
-        },
-    })
 }

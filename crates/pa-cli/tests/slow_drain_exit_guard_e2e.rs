@@ -1,13 +1,8 @@
-// large_futures: stack-resident futures on hot paths by design.
-// too_many_lines: style gate, not correctness. Casts: 64-bit targets;
-// narrowing sits at bounded OS/protocol boundaries.
-#![allow(
+#![expect(
     clippy::large_futures,
-    clippy::too_many_lines,
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "large_futures: stack-resident futures on hot paths by design. too_many_lines: style gate, not correctness. Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries"
 )]
 
 //! Real-pty e2e for the slow-drain exit-guard contract: the exit flush
@@ -46,7 +41,6 @@ const ALT_SCREEN_LEAVE: &[u8] = b"\x1b[?1049l";
 const TAIL_MARK: &[u8] = b"\x1b[?2026l\x1b[0m";
 /// The watchdog's user-visible line (the test binary's libtest harness
 /// captures stderr per test, so the fire is asserted structurally here).
-#[allow(dead_code)]
 const STALL_MSG: &[u8] = b"shutdown stalled; forced exit.";
 /// The startup paint shows the viewport tail, so this row only ever
 /// appears in the exit flush (the completeness assertion).
@@ -502,8 +496,6 @@ fn find_subsequence_last(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 fn spawn_child(socket: &Path, slave: &OwnedFd) -> Child {
     fn claim_controlling_tty(fd: i32) -> std::io::Result<()> {
         nix::unistd::setsid()?;
-        // TIOCSCTTY is already the request type on Linux and a `u32` on macOS.
-        #[allow(clippy::cast_lossless)]
         let rc = unsafe { libc::ioctl(fd, libc::TIOCSCTTY as libc::c_ulong, 0) };
         if rc < 0 {
             return Err(std::io::Error::last_os_error());

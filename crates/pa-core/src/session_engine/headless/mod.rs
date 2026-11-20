@@ -45,7 +45,10 @@ pub const REFINEMENT_NOTICE_CUSTOM_TYPE: &str = "refinement_notice";
 
 /// The primary terminal result of a headless run.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the assistant message is the common result; boxing it would add an allocation per run for no gain"
+)]
 pub enum HeadlessPrimary {
     /// The final assistant message.
     Assistant(pa_types::ai::AssistantMessage),

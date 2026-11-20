@@ -67,7 +67,7 @@ impl MistralPromptMode {
 }
 
 /// Tool selection.
-#[allow(dead_code)] // full TS option surface; variants set by callers
+#[expect(dead_code, reason = "full TS option surface; variants set by callers")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum MistralToolChoice {
     Auto,

@@ -85,6 +85,15 @@ path = "tests/golden/system_prompt.rs"
 # clippy rows mirror the workspace table, and the pedantic class rides
 # here so the merge gates' -D warnings bar enforces it on this crate too.
 pedantic = "warn"
+# Lint exceptions are `#[expect(lint, reason = "...")]`: an expectation the
+# lint no longer meets fails the build (`unfulfilled_lint_expectations`),
+# so stale exceptions cannot pile up, and every exception says why
+# (AGENTS.md "Lint discipline"). An `allow` stays only where an `expect`
+# cannot hold in every build that compiles the item (a module shared by
+# several test binaries), with its reason; an outer `#[allow]` also needs
+# `#[expect(clippy::allow_attributes, reason = "...")]` beside it.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
 # rustc-master-only allowances, mirrored from the workspace table (see the
 # reasons there): `assert_is_empty`, `redundant_clone`, and `map_unwrap_or`,
 # which clippy extended to `.map(f).unwrap_or_default()` after 1.98

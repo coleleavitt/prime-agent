@@ -651,8 +651,10 @@ async fn a_global_refine_takes_the_harness_state_lock() {
 /// the judge credits commits with a window, the claimed failure recurring
 /// inside it queues a regression repair, and a repair that claims nothing
 /// is refused as unclaimed.
-// One scenario end to end: the steps depend on each other's state.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario end to end: the steps depend on each other's state"
+)]
 #[tokio::test]
 async fn failures_queue_their_own_refines_and_repairs() {
     let mut session = session();

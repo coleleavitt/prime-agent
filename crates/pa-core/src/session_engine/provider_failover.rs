@@ -104,7 +104,10 @@ pub fn failover_retry_delay(
 /// Returns the final attempt's error when every candidate exhausts its
 /// budget, or a callback's error as it surfaces. An `attempt` that
 /// errors outright propagates immediately, without spending budget.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the failover loop takes each callback (attempt, emit, wait, switch, report) separately so callers pass closures, not a context type"
+)]
 pub async fn run_turn_with_provider_failover<A, AF, E, EF, W, WF, S, SF, R, RF>(
     quick_policy: &ProviderRetryPolicy,
     failover: &ProviderFailoverPolicy,
@@ -161,7 +164,11 @@ where
 /// # Errors
 ///
 /// As [`run_turn_with_provider_failover`].
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the fallback loop takes each callback separately, and its quick-retry, failover and fallback stages share one budget in one body"
+)]
 pub async fn run_turn_with_model_fallback<A, AF, E, EF, W, WF, S, SF, R, RF>(
     quick_policy: &ProviderRetryPolicy,
     failover: &ProviderFailoverPolicy,

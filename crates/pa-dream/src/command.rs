@@ -146,7 +146,10 @@ pub enum DreamPriming {
 
 /// Parsed `dream` options.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)] // one field per CLI switch, as the TS options object
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per CLI switch, as the TS options object"
+)]
 pub struct DreamCommandOptions {
     pub subcommand: DreamSubcommand,
     pub task: DreamTaskId,
@@ -221,7 +224,7 @@ fn non_negative_number(raw: &str, option: &str) -> Result<f64, DreamCommandUsage
 /// # Errors
 ///
 /// [`DreamCommandUsageError`] for a bad or unknown flag, value or subcommand.
-#[allow(clippy::too_many_lines)] // one flag table, as in the TS
+#[expect(clippy::too_many_lines, reason = "one flag table, as in the TS")]
 pub fn parse_dream_command_args(
     args: &[String],
 ) -> Result<DreamCommandOptions, DreamCommandUsageError> {

@@ -584,6 +584,7 @@ async fn restored_lane_rows_keep_the_child_status_provenance() {
                 images: Vec::new(),
             }],
             follow_up: Vec::new(),
+            folded: Vec::new(),
         },
     );
     let (steering, follow_up, _) = {

@@ -576,6 +576,10 @@ async fn build_client_reuses_the_ts_installation_id_and_mirrors() {
     let client = build_client(&settings, &agent_dir);
     assert_eq!(client.install_id(), ts_id);
     client.track("agent started", base_properties("interactive"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test drains the worker to observe what was tracked"
+    )]
     client.flush().await.unwrap();
     // The live switch gates every sink, the mirror included: the repo's
     // cargo env (`DO_NOT_TRACK=1`) keeps it off under `cargo test`.
@@ -1523,6 +1527,10 @@ async fn kernel_telemetry_bridge_round_trips_through_the_registry() {
     .await
     .unwrap();
     assert_eq!(response, serde_json::json!({ "emitted": true }));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test drains the worker to observe what was tracked"
+    )]
     wiring.client.flush().await.unwrap();
     let events = mock.events();
     assert_eq!(events.len(), 1);
@@ -1578,6 +1586,10 @@ async fn kernel_telemetry_bridge_round_trips_through_the_registry() {
     .await
     .unwrap();
     assert_eq!(response, serde_json::json!({ "emitted": false }));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test drains the worker to observe what was tracked"
+    )]
     wiring.client.flush().await.unwrap();
     assert_eq!(mock.events().len(), 1, "nothing else emitted");
 }
@@ -1617,6 +1629,10 @@ async fn the_wait_handling_events_ride_the_kernel_bridge() {
         .unwrap();
         assert_eq!(response, serde_json::json!({ "emitted": true }), "{name}");
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test drains the worker to observe what was tracked"
+    )]
     wiring.client.flush().await.unwrap();
     let names: Vec<String> = mock
         .events()

@@ -165,10 +165,13 @@ fn with_known_window_clocks(value: &Value) -> Value {
 /// `Number.isSafeInteger(value) && value > 0`.
 fn positive_safe(value: Option<&Value>) -> Option<u64> {
     let number = value?.as_f64()?;
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "`Number.MAX_SAFE_INTEGER` (2^53 - 1) is exact as a double"
+    )]
     let max = crate::reducer::MAX_SAFE_INTEGER as f64;
     (number.fract() == 0.0 && number > 0.0 && number <= max).then(|| {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the guard proves the double whole, positive and at most 2^53 - 1, so the cast is exact")]
         let whole = number as u64;
         whole
     })
@@ -310,9 +313,10 @@ fn is_assisted_criterion(criterion_id: &str) -> bool {
 /// are dormant passes. Each adjudicated claim also joins as
 /// `referee:<fp>`. A commit that claims fingerprints opens a provisional
 /// window at `turn`; one that claims nothing follows `unclaimed_commit`.
-// TS `authorizeAssistedRavo` step by step: build the pool, step, then apply
-// the unclaimed-commit policy.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "TS `authorizeAssistedRavo` step by step: build the pool, step, then apply the unclaimed-commit policy"
+)]
 #[must_use]
 pub fn authorize_assisted_ravo(input: &AuthorityInput<'_>) -> AssistedRavoAuthorization {
     let proposal_digest = ravo_artifact_digest(input.artifact);

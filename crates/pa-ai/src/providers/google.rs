@@ -57,7 +57,7 @@ pub struct GoogleThinking {
 
 /// Tool selection passed to the API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // full TS option surface; variants set by callers
+#[expect(dead_code, reason = "full TS option surface; variants set by callers")]
 pub enum GoogleToolChoice {
     Auto,
     None,
@@ -197,8 +197,10 @@ pub(crate) fn gemini_request_body(
     Value::Object(body)
 }
 
-// Long by design: mirrors the provider's stream shape.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "long by design: mirrors the provider's stream shape"
+)]
 async fn run_stream(
     model: &Model,
     context: &Context,

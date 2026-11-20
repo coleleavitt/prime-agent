@@ -178,8 +178,10 @@ fn build_params(model: &Model, context: &Context, options: &GoogleVertexOptions)
     )
 }
 
-// Long by design: mirrors the provider's stream shape.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "long by design: mirrors the provider's stream shape"
+)]
 async fn run_stream(
     model: &Model,
     context: &Context,
@@ -383,8 +385,6 @@ impl Provider for GoogleVertexProvider {
     }
 }
 
-// The GoogleOptions type import is kept for callers composing native options.
-#[allow(dead_code)]
 fn _options_marker() -> Option<GoogleOptions> {
     None
 }

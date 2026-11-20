@@ -1,6 +1,8 @@
-// Kernel-test dispositions as pa-core's kernel verifiers: the engine's
-// assembly future is large, and the scenario reads best in one body.
-#![allow(clippy::large_futures, clippy::too_many_lines)]
+#![expect(
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "kernel-test dispositions as pa-core's kernel verifiers: the engine's assembly future is large, and the scenario reads best in one body"
+)]
 
 //! Verifier: the runtime's `rlm.workflow.run_agent` round-trips through a
 //! REAL kernel to the Rust host the feature seam installs. A session turn's

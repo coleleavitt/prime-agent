@@ -12,10 +12,14 @@
 //! port; this slice is append + replay with a fixed generation, bounded by
 //! the TS record cap, so an unacked full log stalls exactly like TS.
 
-// Off unix the family logs never open (the private-journal contract fails
-// closed without a platform ACL proof), so their load/rewrite internals are
-// unreachable there by design.
-#![cfg_attr(not(unix), allow(dead_code, clippy::unused_self))]
+#![cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        clippy::unused_self,
+        reason = "off unix the family logs never open (the private-journal contract fails closed without a platform ACL proof), so their load/rewrite internals are unreachable there by design"
+    )
+)]
 
 use std::collections::VecDeque;
 use std::fs::File;

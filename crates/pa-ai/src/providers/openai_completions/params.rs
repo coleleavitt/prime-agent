@@ -14,8 +14,10 @@ use crate::providers::openai_completions::{
 };
 use crate::types::{CacheRetention, Context, Model, ModelExt, ModelThinkingLevel};
 
-// Long by design: mirrors the provider's stream shape.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "long by design: mirrors the provider's stream shape"
+)]
 pub(crate) fn build_params(
     model: &Model,
     context: &Context,

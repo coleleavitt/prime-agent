@@ -1,7 +1,10 @@
 //! The kernel-facing contract: the `toolforge.publish` handler the feature
 //! registers through the session seam, its response shape (what
 //! `rlm.toolforge.publish` reads) and its adoption event.
-#![allow(clippy::too_many_lines)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "each scenario reads as one narrative; the fn-length threshold is a style gate, not correctness"
+)]
 
 mod common;
 

@@ -2,7 +2,7 @@
 //! request through a route function and records what it received. No test
 //! reaches the network.
 
-#![allow(dead_code, reason = "each test binary uses part of the helpers")]
+#![expect(dead_code, reason = "each test binary uses part of the helpers")]
 
 use std::sync::{Arc, Mutex};
 

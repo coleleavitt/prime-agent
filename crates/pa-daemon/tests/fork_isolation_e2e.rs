@@ -2,19 +2,9 @@
 //! `/fork` must be a FULLY detached session: the worker replaces its live
 //! session file in place, and every supervisor-side route must follow that
 //! move, never crossing original and fork.
-#![allow(clippy::large_futures)]
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-#![allow(clippy::too_many_lines)]
-#![allow(
-    clippy::unnecessary_wraps,
-    clippy::zero_sized_map_values,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names
+#![expect(
+    clippy::too_many_lines,
+    reason = "each scenario reads as one narrative; the fn-length threshold is a style gate, not correctness"
 )]
 #![cfg(unix)]
 
@@ -26,7 +16,10 @@ use std::time::{Duration, Instant};
 
 struct Daemon {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -37,8 +30,10 @@ impl Drop for Daemon {
     }
 }
 
-// The timeout panic path cannot wait on the child; the test process exits and reaps it.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the timeout panic path cannot wait on the child; the test process exits and reaps it"
+)]
 fn spawn_daemon(socket: &std::path::Path, agent_dir: &std::path::Path) -> Daemon {
     let binary = env!("CARGO_BIN_EXE_pa-daemon");
     let child = pa_types::platform::test_isolation::TestState::for_agent_dir(agent_dir)
@@ -813,7 +808,10 @@ fn a_restart_after_a_failed_identity_persist_serves_the_moved_session() {
 
 /// One raw supervisor child (no drop-time kill: the restart test manages the process
 /// itself). The timeout panic path cannot wait on the child; the test exits and reaps it.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the caller owns and reaps the returned Child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor_raw(socket: &std::path::Path, agent_dir: &std::path::Path) -> Child {
     let binary = env!("CARGO_BIN_EXE_pa-daemon");
     let child = pa_types::platform::test_isolation::TestState::for_agent_dir(agent_dir)

@@ -40,8 +40,10 @@ pub(crate) const QUOTA_DESCRIPTION: &str = "Show Claude quota state for the shar
 /// them in this range).
 pub(crate) fn js_number(value: f64) -> String {
     if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e21 {
-        #[allow(clippy::cast_possible_truncation)]
-        // an integral value below 1e21 (JavaScript's own cut-over)
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "an integral value below 1e21 (JavaScript's own cut-over)"
+        )]
         let integral = value as i128;
         return integral.to_string();
     }
@@ -323,8 +325,10 @@ fn threshold_value(entry: &KillswitchEntry) -> Value {
 
 fn number_value(number: f64) -> Value {
     if number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
-        #[allow(clippy::cast_possible_truncation)]
-        // an integral value within f64's exact integer range
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "an integral value within f64's exact integer range"
+        )]
         let integral = number as i64;
         return Value::from(integral);
     }
@@ -590,8 +594,7 @@ pub(crate) fn money(money: &QuotaMoney) -> String {
         return format!("{} {}", js_number(money.amount_minor), money.currency);
     }
     let exponent = money.exponent as usize;
-    #[allow(clippy::cast_possible_wrap)]
-    // at most 20, checked above
+    #[expect(clippy::cast_possible_wrap, reason = "at most 20, checked above")]
     let scale = 10f64.powi(money.exponent as i32);
     let amount = money.amount_minor / scale;
     let text = format!("{:.*}", exponent, amount.abs());

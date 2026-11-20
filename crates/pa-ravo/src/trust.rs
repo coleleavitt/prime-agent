@@ -340,11 +340,17 @@ pub fn clamp_trust(score: i64) -> i64 {
 }
 
 /// `Number.MAX_SAFE_INTEGER` as a double (exact).
-#[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "`Number.MAX_SAFE_INTEGER` (2^53 - 1) is exact as a double"
+)]
 const MAX_SAFE_F64: f64 = MAX_SAFE_INTEGER as f64;
 
 /// `Math.round(value)` of a finite double, saturating into `i64`.
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "`Math.round` of a finite double; the `as` cast saturates into i64, the documented behavior"
+)]
 fn round_to_i64(value: f64) -> i64 {
     js_round(value) as i64
 }
@@ -394,8 +400,11 @@ fn finite(value: Option<&Value>) -> Option<f64> {
 fn safe_natural(value: Option<&Value>) -> Option<u64> {
     let number = value?.as_f64()?;
     (number.fract() == 0.0 && (0.0..=MAX_SAFE_F64).contains(&number)).then(|| {
-        // A whole number in [0, 2^53): exact.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "A whole number in [0, 2^53): exact"
+        )]
         let whole = number as u64;
         whole
     })

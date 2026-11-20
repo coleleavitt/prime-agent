@@ -1,11 +1,6 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts).
-#![allow(
-    clippy::large_futures,
+#![expect(
     clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts)"
 )]
 // The whole target drives /bin/sh interpreter wrappers and unix-only
 // file permissions, so it stays off the windows cross-check (the same

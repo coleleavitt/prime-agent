@@ -5,10 +5,13 @@
 //! `computer_use.*` kernel host requests. See `README.md` for the scope, the
 //! wire contract and the platform matrix.
 
-// A target without a backend (Windows) still compiles and tests the
-// platform-independent session machinery, but never constructs it: every
-// request answers the no-backend replies.
-#![cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#![cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    expect(
+        dead_code,
+        reason = "A target without a backend (Windows) still compiles and tests the platform-independent session machinery, but never constructs it: every request answers the no-backend replies"
+    )
+)]
 
 #[cfg(unix)]
 mod capture;

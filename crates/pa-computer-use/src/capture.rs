@@ -294,7 +294,10 @@ impl OpenCaptureDir<'_> {
             if let Ok(stat) =
                 rustix::fs::statat(self.fd.as_fd(), name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
             {
-                #[allow(clippy::cast_precision_loss)] // file timestamps fit an f64's mantissa
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "file timestamps fit an f64's mantissa"
+                )]
                 let modified = stat.st_mtime as f64
                     + f64::from(u32::try_from(stat.st_mtime_nsec).unwrap_or(0)) / 1e9;
                 entries.push((modified, name));

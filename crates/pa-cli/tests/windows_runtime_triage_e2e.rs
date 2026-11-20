@@ -1,6 +1,8 @@
-// large_futures: stack futures on hot paths by design. too_many_lines:
-// style gate only.
-#![allow(clippy::large_futures, clippy::too_many_lines)]
+#![expect(
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "large_futures: stack futures on hot paths by design. too_many_lines: style gate only"
+)]
 
 //! The Windows runtime triage battery (the operator's 2026-10-08 ask: "we
 //! need to give you an easy way to test things"): three scripted TUI
@@ -124,8 +126,6 @@ fn daemon_endpoint(dir: &Path) -> PathBuf {
 }
 
 /// Spawn the freshly-built binary as a daemon supervisor.
-// The supervisor child is killed and reaped by `Supervisor`'s Drop; the lint cannot see past the spawn site.
-#[allow(clippy::zombie_processes)]
 fn spawn_supervisor(dir: &Path) -> Supervisor {
     let socket = daemon_endpoint(dir);
     let agent_dir = dir.join("agent");
@@ -305,8 +305,10 @@ fn dump_frames(scenario: &str, frames: &[String]) {
 /// engine's responses ride the script file; a parent path + depth make
 /// the session a real subagent (the same durable create a `rlm.spawn`
 /// issues).
-// The harness mirrors the daemon Create command's own config rows; a builder struct would shadow the protocol.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the harness mirrors the daemon Create command's own config rows; a builder struct would shadow the protocol"
+)]
 async fn create_session_via_daemon(
     socket: &Path,
     script_path: &Path,

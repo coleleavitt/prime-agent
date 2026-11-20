@@ -475,8 +475,10 @@ impl Run<'_, '_> {
         }
     }
 
-    // One round end to end: its phases share the checkpoint they advance.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one round end to end: its phases share the checkpoint they advance"
+    )]
     async fn round(&mut self) -> Result<Option<ControllerResult>, Stop> {
         let hooks = self.hooks;
         let context = &self.options.context;

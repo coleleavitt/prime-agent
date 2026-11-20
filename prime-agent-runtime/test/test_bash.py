@@ -51,6 +51,33 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             (0, "start\nend\n", False, False),
         )
 
+    async def test_a_later_wait_reaches_a_job_by_pid_or_id(self):
+        result = await bash("echo start; sleep 0.8; echo end", timeout=0.2)
+        self.assertTrue(result.backgrounded)
+        pid = result.handle.pid
+        self.assertIn(f"await bash.wait({pid})", result.output)
+        running = [job for job in bash.jobs(running=True) if job["pid"] == pid]
+        self.assertEqual(len(running), 1, bash.jobs())
+        # A bounded wait returns the output so far and leaves the command running.
+        early = await bash.wait(pid, timeout=0.1)
+        self.assertEqual((early.exit_code, early.backgrounded), (None, True))
+        self.assertTrue(result.handle.running)
+        final = await bash.wait(running[0]["id"])
+        self.assertEqual((final.exit_code, final.output), (0, "start\nend\n"))
+        finished = [job for job in bash.jobs(running=False) if job["pid"] == pid]
+        self.assertEqual(finished[0]["exit_code"], 0)
+        with self.assertRaises(LookupError):
+            await bash.wait(-12345)
+
+    async def test_a_wait_never_blocks_past_its_cap(self):
+        result = await bash("sleep 1.5; echo end", timeout=0.1)
+        pid = result.handle.pid
+        with mock.patch.object(bash_module, "_WAIT_CAP_SECONDS", 0.2):
+            capped = await bash.wait(pid, timeout=60)
+        self.assertEqual((capped.exit_code, capped.backgrounded), (None, True))
+        self.assertIn("end your turn now", capped.output)
+        self.assertEqual((await bash.wait(pid)).exit_code, 0)
+
     def test_on_timeout_is_background_or_kill(self):
         with self.assertRaises(ValueError):
             bash("true", timeout=5, on_timeout="ignore")

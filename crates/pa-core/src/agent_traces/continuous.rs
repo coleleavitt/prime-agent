@@ -855,9 +855,10 @@ enum RecoveryRead {
     Header,
 }
 
-// Keep fault injection at the I/O boundary so deterministic recovery tests can
-// exercise transient failures without changing filesystem permissions or users.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep fault injection at the I/O boundary so deterministic recovery tests can exercise transient failures without changing filesystem permissions or users"
+)]
 async fn recover_with_io(
     cwd: PathBuf,
     agent_dir: PathBuf,

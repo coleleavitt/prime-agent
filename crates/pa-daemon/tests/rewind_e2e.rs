@@ -4,7 +4,10 @@
 //! conversation like `navigate_tree`. The scripted engine runs no kernel, so
 //! the test records the agent's writes the way the kernel's edit skill
 //! reports them (`pa_core::file_history`, into the session's artifact tree).
-#![allow(clippy::too_many_lines)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "each scenario reads as one narrative; the fn-length threshold is a style gate, not correctness"
+)]
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -28,9 +31,10 @@ impl Drop for Daemon {
     }
 }
 
-// The timeout panic path cannot wait on the child; the test process exits
-// immediately afterwards, reaping it.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the timeout panic path cannot wait on the child; the test process exits immediately afterwards, reaping it"
+)]
 fn spawn_daemon(socket: &Path, agent_dir: &Path) -> Daemon {
     let child = TestState::for_agent_dir(agent_dir)
         .apply(&mut Command::new(env!("CARGO_BIN_EXE_pa-daemon")))

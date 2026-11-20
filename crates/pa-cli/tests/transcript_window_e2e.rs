@@ -1,9 +1,4 @@
-// Casts: bounded fixture arithmetic.
-#![allow(
-    clippy::too_many_lines,
-    clippy::large_futures,
-    clippy::cast_possible_truncation
-)]
+#![expect(clippy::large_futures, reason = "casts: bounded fixture arithmetic")]
 
 //! Long-session transcript scrolling through a real daemon: a session file with
 //! thousands of rows and a compaction, attached headlessly and scrolled to the top.
@@ -69,7 +64,10 @@ impl Drop for Supervisor {
     }
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(dir: &Path) -> Supervisor {
     let socket = dir.join("daemon.sock");
     let mut command = Command::new(env!("CARGO_BIN_EXE_prime-agent"));

@@ -279,9 +279,10 @@ impl AcpMcpServerConfig {
 
 /// A resolved integration: catalog/user entry plus auth state.
 #[derive(Debug, Clone)]
-// The mirrored TS API shape is deliberate (the booleans are the
-// product's own surface, not a refactor target).
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the mirrored TS API shape is deliberate (the booleans are the product's own surface, not a refactor target)"
+)]
 pub(crate) struct ResolvedIntegration {
     pub(crate) server: String,
     pub(crate) label: String,
@@ -1139,9 +1140,10 @@ pub struct McpServerStatus {
 /// One `/mcp` connections-view row (the daemon's `get_mcp_connections` response).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-// The mirrored TS API shape is deliberate (the booleans are the
-// product's own surface, not a refactor target).
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the mirrored TS API shape is deliberate (the booleans are the product's own surface, not a refactor target)"
+)]
 pub struct McpConnectionEntry {
     pub server: String,
     pub label: String,

@@ -1,6 +1,11 @@
 //! Shared fixtures for the toolforge integration tests.
-
-#![allow(dead_code)] // each test binary uses its own subset
+// Each test binary that mounts this module uses its own subset, so the
+// items one binary leaves unused are live in another: an `expect` would be
+// unfulfilled in the binaries that use everything.
+#![allow(
+    dead_code,
+    reason = "each test binary uses its own subset of the shared fixtures"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

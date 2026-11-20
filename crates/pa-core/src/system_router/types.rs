@@ -300,7 +300,6 @@ fn as_string(value: &Value, what: &str) -> anyhow::Result<String> {
 
 /// Whether a JSON number is a whole number in `[1, max]` (the TS
 /// `Number.isInteger` + range check): returns the value when it is.
-#[allow(clippy::float_cmp)] // whole-number check by design: `fract() == 0.0` is the predicate
 fn whole_number(value: &Value) -> Option<u64> {
     let number = value.as_f64()?;
     if !number.is_finite() || number.fract() != 0.0 {

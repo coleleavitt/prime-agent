@@ -343,9 +343,10 @@ impl SharedStoreSource {
 
     /// The sticky pass for `session`; `None` hands the request to the
     /// ordered pass (an incomplete pool, an unusable state file).
-    // Long by design: one decision, pi's `buildStickyRoutes` then its
-    // resolution, kept in the plugin's order.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "long by design: one decision, pi's `buildStickyRoutes` then its resolution, kept in the plugin's order"
+    )]
     fn sticky(
         &self,
         store: &AccountStore,
@@ -475,8 +476,10 @@ impl SharedStoreSource {
             && let StickyQuotaFailureDecision::Hold { retry_after_secs } =
                 decide_sticky_quota_failure(quota.as_ref(), model, now)
         {
-            #[allow(clippy::cast_precision_loss)]
-            // seconds until a reset within 15 minutes
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "seconds until a reset within 15 minutes"
+            )]
             let retry_after = sticky_retry_after_with_jitter(session, retry_after_secs as f64);
             return Some(Route::Refuse(rate_limited(
                 "Sticky OAuth account five-hour quota resets shortly; retaining session affinity.",

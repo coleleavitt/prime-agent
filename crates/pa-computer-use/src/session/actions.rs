@@ -170,7 +170,10 @@ fn captured_json(captured: &Captured) -> Value {
 
 /// Python's `int(round(value))` (ties to even).
 fn round_int(value: f64) -> i64 {
-    #[allow(clippy::cast_possible_truncation)] // screen coordinates are far inside i64
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "screen coordinates are far inside i64"
+    )]
     let rounded = value.round_ties_even() as i64;
     rounded
 }
@@ -769,8 +772,6 @@ mod tests {
             "{:?}",
             regions[3]
         );
-        // Truncation follows the sort: the 400 kept are the top-most ones.
-        #[allow(clippy::cast_precision_loss)] // small indices
         let many: Vec<RecognizedText> = (0..450)
             .map(|index| {
                 raw(

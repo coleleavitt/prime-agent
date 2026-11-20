@@ -1,15 +1,3 @@
-// large_futures: stack-resident futures on hot paths by design.
-// too_many_lines: style gate, not correctness. Casts: 64-bit targets;
-// narrowing sits at bounded OS/protocol boundaries.
-#![allow(
-    clippy::large_futures,
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-
 //! End-to-end verifier for the subagent panel's nested counts: a
 //! two-level spawn through the real supervisor (a root session's child
 //! that itself spawns a grandchild) must surface BOTH descendants on
@@ -31,7 +19,6 @@ use serde_json::{Value, json};
 
 struct Supervisor {
     child: Child,
-    #[allow(dead_code)]
     socket: PathBuf,
 }
 
@@ -42,7 +29,10 @@ impl Drop for Supervisor {
     }
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(dir: &Path) -> Supervisor {
     let socket = dir.join("daemon.sock");
     let agent_dir = dir.join("agent");

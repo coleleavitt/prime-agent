@@ -40,7 +40,10 @@ fn set_path(path: &str) {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one scenario across the 60 s window, step by step
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario across the 60 s window, step by step"
+)]
 async fn a_missed_deadline_stays_in_memory_for_60_s_for_this_process_only() {
     let temp = TempDirs::new();
     let repo = create_repo(&temp);

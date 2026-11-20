@@ -16,7 +16,7 @@ use std::ffi::OsStr;
 /// Call only before threads that read the environment are spawned (process
 /// startup) or from single-threaded test setup; a concurrent `std::env::var*`
 /// on another thread would be a data race.
-#[allow(
+#[expect(
     unsafe_code,
     reason = "env mutation is unsafe in edition 2024; discharged by the documented caller contract"
 )]
@@ -28,7 +28,7 @@ pub fn set_var<K: AsRef<OsStr>, V: AsRef<OsStr>>(key: K, value: V) {
 
 /// Remove the process environment variable `key`. Same caller contract as
 /// [`set_var`].
-#[allow(
+#[expect(
     unsafe_code,
     reason = "env mutation is unsafe in edition 2024; discharged by the documented caller contract"
 )]

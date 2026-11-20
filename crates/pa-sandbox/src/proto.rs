@@ -96,8 +96,10 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
-    // Varint encoding truncates each byte to its low 7 bits by design.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "varint encoding truncates each byte to its low 7 bits by design"
+    )]
     pub(crate) fn varint(&mut self, mut value: u64) {
         while value >= 0x80 {
             self.buf.push((value as u8) | 0x80);
@@ -193,7 +195,6 @@ impl<'a> Reader<'a> {
         let raw = self.varint(context)?;
         let field = u32::try_from(raw >> 3)
             .map_err(|_| ProtoError::invalid_wire(format!("{context}: field number overflows")))?;
-        #[allow(clippy::cast_possible_truncation)]
         let wire = (raw & 0x7) as u32;
         if field == 0 {
             return Err(ProtoError::invalid_wire(format!(
@@ -246,9 +247,10 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn sint32(&mut self, context: &str) -> Result<i32, ProtoError> {
         let value = self.varint(context)?;
-        // Zigzag decode for the 32-bit range: the u64-to-i64 wraps are the
-        // decode itself (the low bit is the sign), then the i32 range check.
-        #[allow(clippy::cast_possible_wrap)]
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "zigzag decode for the 32-bit range: the u64-to-i64 wraps are the decode itself (the low bit is the sign), then the i32 range check"
+        )]
         let widened = ((value >> 1) as i64) ^ -((value & 1) as i64);
         i32::try_from(widened)
             .map_err(|_| ProtoError::invalid_wire(format!("{context}: value overflows sint32")))
@@ -370,9 +372,10 @@ pub struct ConnectFrame {
 pub fn encode_connect_frame(payload: &[u8], flags: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(5 + payload.len());
     out.push(flags);
-    // A payload over the u32 frame-length range cannot ride a Connect
-    // frame at all; the frame bound rejects it long before here.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "A payload over the u32 frame-length range cannot ride a Connect frame at all; the frame bound rejects it long before here"
+    )]
     let length = payload.len() as u32;
     out.extend_from_slice(&length.to_be_bytes());
     out.extend_from_slice(payload);

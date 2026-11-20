@@ -40,10 +40,11 @@ impl CirclePacking {
     }
 }
 
-#[allow(
+#[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
+    clippy::cast_sign_loss,
+    reason = "the TS grid shape: ceil(sqrt(n)) of a small circle count, exact through f64"
 )]
 fn grid_shape(n: usize) -> (usize, usize) {
     let cols = ((n as f64).sqrt().ceil() as usize).max(1);
@@ -83,7 +84,10 @@ fn repair_radii(xs: &[f64], ys: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "grid dimensions sit far below 2^53, so the cell sizes are exact"
+)]
 fn root_artifact(n: usize, rng: &mut SeededRng) -> CirclePackingArtifact {
     let (cols, rows) = grid_shape(n);
     let cell_w = 1.0 / cols as f64;
@@ -266,7 +270,11 @@ impl ScoredTask for CirclePacking {
             .ok_or_else(|| {
                 ArtifactShapeError("circle-packing artifact has an invalid n".to_string())
             })?;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "`count` was validated as a whole, positive, bounded JSON number above"
+        )]
         let count = count as usize;
         let xs = number_array(record.get("xs"), count, clamp_unit)?;
         let ys = number_array(record.get("ys"), count, clamp_unit)?;

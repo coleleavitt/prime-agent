@@ -16,7 +16,10 @@ use serde_json::{Value, json};
 
 struct Supervisor {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -214,7 +217,10 @@ fn kernel_python() -> Option<PathBuf> {
     None
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path, kernel_python: Option<&Path>) -> Supervisor {
     std::fs::create_dir_all(agent_dir).expect("agent dir");
     let child = pa_types::platform::test_isolation::TestState::for_agent_dir(agent_dir)
@@ -749,8 +755,10 @@ fn read_receipt(client: &mut Client, session_id: &str, receipt: &Path, read_id: 
 /// The first successful backup response restores the session model before
 /// its tool executes, matching the actual TS binary: both probe cells report
 /// primary facts while the in-episode provider requests stay on the backup.
-// Long by design: one failover flow asserted end to end.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "long by design: one failover flow asserted end to end"
+)]
 #[test]
 fn failover_switch_and_restore_rebind_the_kernel_model_facts() {
     let Some(kernel_python) = kernel_python() else {

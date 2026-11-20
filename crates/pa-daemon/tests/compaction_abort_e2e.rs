@@ -2,22 +2,13 @@
 //! `aborted` arm): a threshold compaction aborted mid-summarizer records the
 //! durable `cancelled` outcome row, broadcasts its pair before the aborted
 //! `compaction_end`, never commits an entry, and the session keeps working.
-#![allow(clippy::large_futures)]
-// 64-bit-only targets; the narrowing casts sit at bounded OS boundaries.
-#![allow(
+#![expect(
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "64-bit-only targets; the narrowing casts sit at bounded OS boundaries"
 )]
-// Fn length is a style gate, not correctness.
-#![allow(clippy::too_many_lines)]
-// API-shape opinions, not defects; the surfaces are deliberate.
-#![allow(
-    clippy::unnecessary_wraps,
-    clippy::zero_sized_map_values,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names
+#![expect(
+    clippy::too_many_lines,
+    reason = "fn length is a style gate, not correctness"
 )]
 #![cfg(unix)]
 
@@ -38,7 +29,10 @@ const SUMMARIZER_MARKER: &str = "context summarization assistant";
 
 struct Supervisor {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -215,7 +209,10 @@ fn serve(
     )
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path) -> Supervisor {
     std::fs::create_dir_all(agent_dir).expect("agent dir");
     let child = pa_types::platform::test_isolation::TestState::for_agent_dir(agent_dir)

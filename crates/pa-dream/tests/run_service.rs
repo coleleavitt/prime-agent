@@ -2,9 +2,6 @@
 //! service, its status stream, cancellation, the experiment seeds, and the
 //! child knobs, against runners that refuse or record every call.
 
-#![allow(clippy::float_cmp)]
-#![allow(clippy::too_many_lines)] // the ported TS cases stay whole
-
 mod support;
 
 use std::path::Path;

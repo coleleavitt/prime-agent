@@ -24,8 +24,7 @@ use crate::types::{
     ToolResultMessage,
 };
 
-// Direct port of the TS turn loop.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "direct port of the TS turn loop")]
 pub(crate) async fn run_loop(
     current_context: &mut AgentContext,
     new_messages: &mut Vec<AgentMessage>,

@@ -215,7 +215,10 @@ fn run_program(file: &Path, input: &str) -> RunResult {
             Err(_) => return RunResult::Error,
         }
     };
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "A run's elapsed nanoseconds sit far below 2^53; the timing math is f64 by design"
+    )]
     let nanos = start.elapsed().as_nanos() as f64;
     if !status.success() {
         return RunResult::Error;

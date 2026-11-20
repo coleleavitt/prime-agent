@@ -1,5 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts).
-#![allow(clippy::large_futures, clippy::too_many_lines)]
 // Drives kernel processes; unix-only like the sibling kernel targets.
 #![cfg(unix)]
 

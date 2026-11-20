@@ -1133,7 +1133,10 @@ fn content_borrow_matches_full_parse_across_content_matrix() {
 }
 
 #[test]
-#[allow(clippy::used_underscore_binding)] // the envelope scalars the fold
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "the envelope scalars the fold"
+)]
 // keeps only for acceptance (`_timestamp`, `_parent_id`)
 // are READ here to pin that acceptance, which is exactly
 // the matrix's point

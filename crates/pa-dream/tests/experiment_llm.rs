@@ -2,8 +2,7 @@
 //! runner with a shared round 1, per-arm accounting, the four arms, the
 //! detached experiment root, cancellation and priming.
 
-#![allow(clippy::float_cmp)]
-#![allow(clippy::too_many_lines)] // the ported TS cases stay whole
+#![expect(clippy::too_many_lines, reason = "the ported TS cases stay whole")]
 
 mod support;
 

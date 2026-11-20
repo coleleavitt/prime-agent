@@ -793,6 +793,10 @@ mod tests {
             "interactive",
         );
         assert_eq!(response, json!({ "emitted": true }));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         client.flush().await.unwrap();
         let events = mock.events();
         assert_eq!(events.len(), 1);
@@ -826,6 +830,10 @@ mod tests {
             );
             assert_eq!(response, json!({ "emitted": false }), "name {name}");
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         client.flush().await.unwrap();
         assert!(mock.events().is_empty());
     }
@@ -850,6 +858,10 @@ mod tests {
             );
             assert_eq!(response, json!({ "emitted": false }), "name {name}");
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         client.flush().await.unwrap();
         assert!(mock.events().is_empty(), "nothing tracked");
     }
@@ -876,6 +888,10 @@ mod tests {
             );
             assert_eq!(response, json!({ "emitted": false }), "key {key}");
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         client.flush().await.unwrap();
         assert!(mock.events().is_empty(), "nothing tracked");
     }
@@ -903,6 +919,10 @@ mod tests {
         let response =
             handle_telemetry_emit_host_request(&missing_required, &client, "interactive");
         assert_eq!(response, json!({ "emitted": false }));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         client.flush().await.unwrap();
         assert!(mock.events().is_empty(), "nothing tracked");
     }
@@ -937,6 +957,10 @@ mod tests {
         });
         let response = handle_telemetry_emit_host_request(&error_shape, &client, "interactive");
         assert_eq!(response, json!({ "emitted": true }));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         client.flush().await.unwrap();
         let events = mock.events();
         assert_eq!(events.len(), 2);
@@ -978,6 +1002,10 @@ mod tests {
             let response = handle_telemetry_emit_host_request(&payload, &client, "interactive");
             assert_eq!(response, json!({ "emitted": false }));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drains the worker to observe what was tracked"
+        )]
         client.flush().await.unwrap();
         assert!(mock.events().is_empty(), "nothing tracked");
     }

@@ -2,25 +2,7 @@
 //! `create` config's `thinking` flag must clamp to the model's supported
 //! levels (`max` -> `high` for a reasoning model without xhigh/max maps),
 //! persist the effective level, and apply it to every provider request.
-// Stack-resident futures by design on the daemon's hot paths.
-#![allow(clippy::large_futures)]
-// Narrowing casts sit at OS boundaries (pid/fd/time/size) where the kernel
-// bounds the values.
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-// Style gate only, not correctness.
-#![allow(clippy::too_many_lines)]
-// API-shape opinions, not defects; the surfaces are deliberate.
-#![allow(
-    clippy::unnecessary_wraps,
-    clippy::zero_sized_map_values,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names
-)]
+#![expect(clippy::too_many_lines, reason = "style gate only, not correctness")]
 #![cfg(unix)]
 
 use std::fmt::Write as _;
@@ -36,7 +18,10 @@ use serde_json::{Value, json};
 
 struct Supervisor {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -133,7 +118,10 @@ fn serve(mut stream: TcpStream, bodies: &Arc<Mutex<Vec<Value>>>) -> std::io::Res
     )
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path) -> Supervisor {
     std::fs::create_dir_all(agent_dir).expect("agent dir");
     let child = TestState::for_agent_dir(agent_dir)
@@ -276,17 +264,16 @@ struct Harness {
     agent_dir: PathBuf,
     session_dir: PathBuf,
     mock: RecordingMock,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "held only so its Drop stops the daemon when the harness drops"
+    )]
     supervisor: Supervisor,
     client: Client,
     session_id: String,
-    // Last: fields drop in order, so the supervisor and its workers are gone before the dir is
-    // removed (a worker still writing `agent/auth.json` would leave the dir behind).
-    #[allow(dead_code)]
     dir: tempfile::TempDir,
 }
 
-#[allow(clippy::zombie_processes)]
 fn setup(name: &str, thinking: Option<&str>) -> Harness {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let agent_dir = dir.path().join("agent");

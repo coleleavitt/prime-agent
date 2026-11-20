@@ -151,7 +151,10 @@ fn to_u32(value: usize) -> u32 {
 /// # Panics
 ///
 /// Never in practice: the interpreter emits only legal batches over the tree's own cells.
-#[allow(clippy::too_many_lines)] // one round loop, kept whole as in the TS
+#[expect(
+    clippy::too_many_lines,
+    reason = "one round loop, kept whole as in the TS"
+)]
 pub fn run_online_exploration(
     options: ExploreOptions<'_>,
 ) -> Result<ExploreResult, DreamStoreError> {

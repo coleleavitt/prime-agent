@@ -52,9 +52,10 @@ impl DaemonBuilder {
         self
     }
 
-    // The timeout panic path cannot wait on the child; the test process
-    // exits immediately afterwards, reaping it.
-    #[allow(clippy::zombie_processes)]
+    #[expect(
+        clippy::zombie_processes,
+        reason = "the timeout panic path cannot wait on the child; the test process exits immediately afterwards, reaping it"
+    )]
     fn spawn(mut self, socket: &Path) -> Daemon {
         let child = self.command.spawn().expect("spawn pa-daemon supervisor");
         let deadline = Instant::now() + Duration::from_secs(10);

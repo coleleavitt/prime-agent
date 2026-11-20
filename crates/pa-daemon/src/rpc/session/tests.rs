@@ -93,7 +93,10 @@ fn mkfifo(path: &Path) {
     assert!(status.success());
 }
 
-#[allow(clippy::await_holding_lock)] // the env override is process-global: the guard must span the async flow
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the env override is process-global: the guard must span the async flow"
+)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_same_path_reopen_revives_the_replaced_kernels_final_namespace() {
     let Some(python) = live_kernel_python() else {

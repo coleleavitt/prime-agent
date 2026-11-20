@@ -1,5 +1,8 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines).
-#![allow(clippy::large_futures, clippy::too_many_lines)]
+#![expect(
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines)"
+)]
 
 //! Verifier: the kernel's `rlm.harness` API is served by the host's store
 //! over the kernel protocol (synchronous `harness.*` host requests) in a

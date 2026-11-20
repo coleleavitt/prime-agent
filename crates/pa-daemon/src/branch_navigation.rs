@@ -331,7 +331,10 @@ impl TreeNavigation {
     /// store), resolve the fork point, and copy the active path into the new session file.
     /// A failed prepare never tears the live session down. An export (`fork_export`) leaves
     /// the running turn alone: the branch up to a stored entry is already on file.
-    #[allow(clippy::result_large_err)]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the refusal is the wire `DaemonResponse` the caller sends back unchanged; boxing it only to move it is churn"
+    )]
     pub(crate) async fn prepare_fork(
         &self,
         payload: &Value,

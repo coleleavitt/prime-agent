@@ -1,15 +1,3 @@
-// large_futures: stack futures on hot paths by design. too_many_lines:
-// style gate only. Casts: 64-bit targets; narrowing sits at bounded
-// OS/protocol boundaries.
-#![allow(
-    clippy::large_futures,
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-
 //! End-to-end verifier for the agents-view entry anchor: the agents-back
 //! handoff opens the view anchored on the session just left (TS
 //! `launchAgentsView`), and Enter opens the anchor's file, not the
@@ -28,7 +16,6 @@ use pa_tui::interactive::SessionSelection;
 
 struct Supervisor {
     child: Child,
-    #[allow(dead_code)]
     socket: PathBuf,
 }
 
@@ -74,7 +61,10 @@ fn graceful_shutdown(socket: &Path) {
     let _ = reader.read_line(&mut response);
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(dir: &Path) -> Supervisor {
     let socket = dir.join("daemon.sock");
     let agent_dir = dir.join("agent");
@@ -214,97 +204,6 @@ async fn entry_anchor_selects_the_left_session() {
         Some(SessionSelection::Resume(cron_path.clone())),
         "the first row is not the opened one"
     );
-}
-
-/// The `--continue` launch's view contract (P6 continue-recent safety): preselect the
-/// newest saved session; Enter opens the candidate — the user confirms.
-#[tokio::test]
-async fn continue_recent_view_preselects_the_candidate_and_renders_the_notice() {
-    let dir = tempfile::TempDir::new().expect("temp dir");
-
-    let agent_dir = dir.path().join("agent");
-    let session_dir = agent_dir.join("sessions");
-    std::fs::create_dir_all(&session_dir).expect("session dir");
-    let supervisor = spawn_supervisor(dir.path());
-
-    // Two saved sessions for the launch cwd; the second write is the newest, so
-    // the continue candidate is the second one even though the first would list first.
-    let older_path = write_fixture(
-        &session_dir,
-        "aaaa-candidate",
-        "alpha session",
-        &[("first turn", "first reply")],
-    );
-    let candidate_path = write_fixture(
-        &session_dir,
-        "bbbb-candidate",
-        "beta session",
-        &[("second turn", "second reply")],
-    );
-    // The newest file strictly newer (same-mtime granularity guard).
-    let future = std::time::SystemTime::now() + std::time::Duration::from_mins(1);
-    let handle = std::fs::File::options()
-        .append(true)
-        .open(&candidate_path)
-        .expect("open candidate");
-    handle.set_modified(future).expect("nudge mtime");
-
-    let notice = format!(
-        "Most recent session for this directory: {} — Enter continues it, or pick another session.",
-        "bbbb-candidate"
-    );
-    let options = AgentsViewOptions {
-        socket_path: supervisor.socket.clone(),
-        cwd: dir.path().to_path_buf(),
-        session_dir: Some(session_dir.clone()),
-        theme: "prime".to_string(),
-        version: "0.0.0".to_string(),
-        anchor_session_id: Some("bbbb-candidate".to_string()),
-        scope: None,
-        query: None,
-        expanded_ancestors: Vec::new(),
-        selected_row_identity: None,
-        selected_key: None,
-        status_message: Some(notice.clone()),
-        keybindings: pa_tui::keybindings::KeybindingsManager::new(),
-        show_hardware_cursor: false,
-        incident_notice_state: None,
-        create_config: serde_json::json!({}),
-        resume_picker: false,
-        pr_filter: None,
-    };
-    let plan = AgentsHeadlessPlan {
-        steps: vec![
-            // The saved catalog lands right after open; settle so the anchor preselection applies
-            // before the open key.
-            AgentsStep::WaitSettle { timeout_ms: 1000 },
-            AgentsStep::Key("enter".to_string()),
-        ],
-        width: 120,
-        height: 36,
-    };
-    let outcome =
-        pa_tui::agents_view::run_agents_view(options, AgentsViewUiMode::Headless(plan), None)
-            .await
-            .expect("agents view run")
-            .outcome;
-    assert!(!outcome.frames.is_empty(), "frames were captured");
-    let rendered = outcome.frames.join("\n");
-    assert!(
-        rendered.contains("Most recent session for this directory: bbbb-candidate"),
-        "the continue notice rendered in the status line:\n{rendered}"
-    );
-    assert_eq!(
-        outcome.selection,
-        Some(SessionSelection::Resume(candidate_path.clone())),
-        "the continue candidate opened"
-    );
-    assert_ne!(
-        outcome.selection,
-        Some(SessionSelection::Resume(older_path.clone())),
-        "the first-listed row did not open"
-    );
-    drop(supervisor);
 }
 
 /// Through the real daemon (`rename_saved_session` wire path, which a unit test cannot

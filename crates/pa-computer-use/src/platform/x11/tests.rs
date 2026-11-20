@@ -75,7 +75,6 @@ fn flat_tree(root: i64, children: i64) -> String {
     lines.join("\n")
 }
 
-#[allow(clippy::too_many_arguments)] // the parsed tuple, as the Python fixture spells it
 fn node(
     window_id: i64,
     depth: usize,

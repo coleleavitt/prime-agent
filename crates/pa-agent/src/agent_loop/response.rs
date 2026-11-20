@@ -244,8 +244,7 @@ fn transport_failure(message: &AssistantMessage) -> Option<&serde_json::Value> {
 }
 
 /// Inner body of `streamAssistantResponse`.
-// Direct port of the TS `try` block.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "direct port of the TS `try` block")]
 async fn stream_assistant_response_inner(
     context: &mut AgentContext,
     config: &AgentLoopConfig,

@@ -426,6 +426,10 @@ async fn a_cancelled_request_settles_without_provider_io_and_is_recorded() {
     assert_eq!(harness.faux.get_pending_response_count(), 1);
 
     let (client, mock) = harness.telemetry.as_ref().unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test drains the worker to observe what was tracked"
+    )]
     client.flush().await.unwrap();
     let events = mock.events();
     assert_eq!(events.len(), 1);

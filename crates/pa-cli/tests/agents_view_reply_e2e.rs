@@ -1,12 +1,6 @@
-// Tier-C/D ruling (fleet-uniform, 2026-09-28): large_futures stack by design on hot
-// paths; too_many_lines is a style gate; casts narrow bounded OS/protocol values.
-#![allow(
-    clippy::large_futures,
+#![expect(
     clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "tier-C/D ruling (fleet-uniform, 2026-09-28): large_futures stack by design on hot paths; too_many_lines is a style gate; casts narrow bounded OS/protocol values"
 )]
 
 //! E2E verifier for the agents-view reply composer: the space-armed composer sends a
@@ -25,7 +19,6 @@ use pa_tui::agents_view::{AgentsHeadlessPlan, AgentsStep, AgentsViewOptions, Age
 
 struct Supervisor {
     child: Child,
-    #[allow(dead_code)]
     socket: PathBuf,
 }
 
@@ -68,7 +61,10 @@ fn graceful_shutdown(socket: &Path) {
     let _ = reader.read_line(&mut response);
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_supervisor(dir: &Path) -> Supervisor {
     let socket = dir.join("daemon.sock");
     let agent_dir = dir.join("agent");

@@ -1,6 +1,7 @@
-// Pedantic-gate dispositions: the flow is intentionally linear and its async test future is
-// stack-resident by shape.
-#![allow(clippy::large_futures, clippy::too_many_lines)]
+#![expect(
+    clippy::large_futures,
+    reason = "pedantic-gate dispositions: the flow is intentionally linear and its async test future is stack-resident by shape"
+)]
 #![cfg(unix)]
 
 //! E2E verifier for the dock after a session stop: a chat attached to a live session whose kernel
@@ -56,8 +57,6 @@ fn kernel_python() -> PathBuf {
     python
 }
 
-// The spawned daemon is killed and reaped by `Supervisor::drop`, which clippy cannot see.
-#[allow(clippy::zombie_processes)]
 fn spawn_supervisor(dir: &Path) -> Supervisor {
     let socket = dir.join("daemon.sock");
     let agent_dir = dir.join("agent");

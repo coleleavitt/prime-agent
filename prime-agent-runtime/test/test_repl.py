@@ -392,7 +392,7 @@ class ReplTest(unittest.TestCase):
         self.assertEqual(one(follow, "done")["status"], "ok")
 
     def test_duplicate_inflight_id_rejected_and_original_still_interruptible(self):
-        self.repl.send({"type": "execute", "id": "dup", "code": "import time\nwhile True:\n    time.sleep(0.05)"})
+        self.repl.send({"type": "execute", "id": "dup", "code": "# pa: allow-sleep\nimport time\nwhile True:\n    time.sleep(0.05)"})
         time.sleep(0.3)
         self.repl.send({"type": "execute", "id": "dup", "code": "print('imposter')"})
         error = self.repl.read_event()
@@ -442,7 +442,7 @@ class ReplTest(unittest.TestCase):
                 "if hasattr(signal, 'pthread_kill'):",
                 "    del signal.pthread_kill",
                 "import asyncio",
-                "await asyncio.sleep(30)",
+                "await asyncio.sleep(30)  # pa: allow-sleep",
             ]
         )
         self.repl.send({"type": "execute", "id": "nokill", "code": code})
@@ -511,7 +511,7 @@ class ReplTest(unittest.TestCase):
 
     def test_interrupt_sync_blocking(self):
         events = self._interrupt_after_running(
-            "sync", "import time\nwhile True:\n    time.sleep(0.05)"
+            "sync", "# pa: allow-sleep\nimport time\nwhile True:\n    time.sleep(0.05)"
         )
         error = one(events, "error")
         self.assertEqual(error["ename"], "KeyboardInterrupt")
@@ -527,7 +527,7 @@ class ReplTest(unittest.TestCase):
         )
         self.assertEqual(one(events, "done")["status"], "ok")
         events = self._interrupt_after_running(
-            "sync-after-rebind", "import time\nwhile True:\n    time.sleep(0.05)"
+            "sync-after-rebind", "# pa: allow-sleep\nimport time\nwhile True:\n    time.sleep(0.05)"
         )
         error = one(events, "error")
         self.assertEqual(error["ename"], "KeyboardInterrupt")
@@ -537,7 +537,7 @@ class ReplTest(unittest.TestCase):
 
     def test_interrupt_await_suspended(self):
         events = self._interrupt_after_running(
-            "await", "import asyncio\nawait asyncio.sleep(1e9)"
+            "await", "# pa: allow-sleep\nimport asyncio\nawait asyncio.sleep(1e9)"
         )
         error = one(events, "error")
         self.assertEqual(error["ename"], "KeyboardInterrupt")
@@ -567,7 +567,7 @@ class ReplTest(unittest.TestCase):
                 "    while True:",
                 "        time.sleep(0.05)",
                 "hog_task = asyncio.create_task(hog())",
-                "await asyncio.sleep(1e9)",
+                "await asyncio.sleep(1e9)  # pa: allow-sleep",
             ]
         )
         events = self._interrupt_after_running("fg", code)
@@ -580,7 +580,7 @@ class ReplTest(unittest.TestCase):
         self.assertEqual(one(follow, "result")["text"], "14")
 
     def test_interrupt_written_back_to_back_with_execute(self):
-        execute = json.dumps({"type": "execute", "id": "race", "code": "import asyncio\nawait asyncio.sleep(1e9)"})
+        execute = json.dumps({"type": "execute", "id": "race", "code": "# pa: allow-sleep\nimport asyncio\nawait asyncio.sleep(1e9)"})
         interrupt = json.dumps({"type": "interrupt"})
         assert self.repl.proc.stdin is not None
         self.repl.proc.stdin.write(execute + "\n" + interrupt + "\n")
@@ -596,7 +596,7 @@ class ReplTest(unittest.TestCase):
         # A targeted interrupt completes "reuse"; a later request reusing the id
         # must not be cancelled by a delayed/external SIGINT that only matches
         # the stale target of the finished request.
-        events = self._interrupt_after_running("reuse", "import time\nwhile True:\n    time.sleep(0.05)")
+        events = self._interrupt_after_running("reuse", "# pa: allow-sleep\nimport time\nwhile True:\n    time.sleep(0.05)")
         self.assertEqual(one(events, "error")["ename"], "KeyboardInterrupt")
         self.repl.send({"type": "execute", "id": "reuse", "code": "import time\ntime.sleep(1.5)\nprint('survived')"})
         time.sleep(0.4)  # let the cell enter its sleep before the stray SIGINT
@@ -1242,8 +1242,11 @@ class ReplTest(unittest.TestCase):
         )
         pid = int(one(started, "result")["text"])
         request = wait_for_host_request(self.repl, started)
+        data = dict(request["data"])
+        # The run time rides the notice (the transcript row shows it).
+        self.assertGreaterEqual(data.pop("durationMs"), 50)
         self.assertEqual(
-            request["data"],
+            data,
             {
                 "type": "bash.completed",
                 "pid": pid,
@@ -1288,6 +1291,59 @@ class ReplTest(unittest.TestCase):
         # Output printed after the move rides the notice, not the next cell.
         self.assertIn("after the move", data["output"])
         self.assertNotIn("after the move", json.dumps(quick))
+
+    def test_a_command_in_a_background_cell_stays_awaited_at_its_timeout(self):
+        # One notice per job: the cell is already in the background, so the
+        # command's timeout does not move it a second time; the cell's own
+        # notice carries the command's result.
+        marker = os.path.join(tempfile.mkdtemp(), "timeout-in-detached")
+        self.repl.send(
+            {
+                "type": "execute",
+                "id": "build",
+                "code": f"# build it\nfrom rlm import bash\nopen({marker!r}, 'w').close()\n"
+                "r = await bash('sleep 1.2; printf built', timeout=0.8)\n(r.backgrounded, r.output)",
+            }
+        )
+        deadline = time.monotonic() + 20
+        while not os.path.exists(marker) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.repl.send({"type": "detach", "id": "build"})
+        events = self.repl.until_done("build")
+        self.assertIn("moved to the background (cell build)", one(events, "result")["text"])
+        request = wait_for_host_request(self.repl, [])
+        reply_ok(self.repl, request)
+        data = request["data"]
+        self.assertEqual((data["type"], data["status"]), ("cell.completed", "ok"))
+        self.assertEqual(data["result"], "(False, 'built')")
+        self.assertEqual(data["code"], "from rlm import bash")
+        self.assertGreaterEqual(data["durationMs"], 1000, "measured from the cell's start")
+
+    def test_a_cell_that_waits_in_the_foreground_is_refused_before_it_runs(self):
+        marker = os.path.join(tempfile.mkdtemp(), "ran")
+        events = self.repl.execute(
+            "sleepy", f"import asyncio\nopen({marker!r}, 'w').close()\nawait asyncio.sleep(150)"
+        )
+        error = one(events, "error")
+        self.assertEqual(error["ename"], "SleepRefusalError")
+        self.assertIn("end your turn now", error["evalue"])
+        self.assertFalse(os.path.exists(marker), "refused before any line ran")
+        allowed = self.repl.execute(
+            "deliberate", "import asyncio\nif False:\n    await asyncio.sleep(150)  # pa: allow-sleep\n'ok'"
+        )
+        self.assertEqual(one(allowed, "result")["text"], "'ok'")
+
+    def test_awaiting_an_earlier_cells_job_is_bounded_like_bash_wait(self):
+        self.repl.execute("start", "from rlm import bash\nh = bash('sleep 2; printf done')\nh.pid")
+        events = self.repl.execute(
+            "later",
+            "import sys\nsys.modules['rlm.bash']._WAIT_CAP_SECONDS = 0.3\nr = await h\n(r.backgrounded, 'end your turn now' in r.output)",
+        )
+        result = one(events, "result")
+        self.assertIsNotNone(result, events)
+        self.assertEqual(result["text"], "(True, True)")
+        done = self.repl.execute("after", "import asyncio\nawait asyncio.sleep(2.5)\n(await h).output")
+        self.assertEqual(one(done, "result")["text"], "'done'")
 
     def test_a_stale_detach_leaves_a_blocking_cell_alone(self):
         marker = os.path.join(tempfile.mkdtemp(), "blocking-started")

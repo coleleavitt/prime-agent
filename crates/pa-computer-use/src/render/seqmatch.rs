@@ -67,7 +67,10 @@ pub(crate) fn opcodes<T: Eq + std::hash::Hash>(a: &[T], b: &[T]) -> Vec<Opcode> 
     answer
 }
 
-#[allow(clippy::many_single_char_names)] // CPython's own names, kept for reading against it
+#[expect(
+    clippy::many_single_char_names,
+    reason = "CPython's own names, kept for reading against it"
+)]
 fn matching_blocks<T: Eq + std::hash::Hash>(
     a: &[T],
     b: &[T],

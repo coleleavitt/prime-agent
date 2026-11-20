@@ -67,8 +67,10 @@ impl GoogleStreamState {
     }
 
     /// Process one streamed `GenerateContentResponse` chunk.
-    // Long by design: mirrors the provider's stream shape.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "long by design: mirrors the provider's stream shape"
+    )]
     pub fn handle_chunk(
         &mut self,
         chunk: &Value,

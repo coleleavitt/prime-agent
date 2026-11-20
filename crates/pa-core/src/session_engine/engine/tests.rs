@@ -5,6 +5,7 @@ use pa_agent::scripted::ScriptedProvider;
 
 use super::*;
 use crate::session_engine::tool_bridge::{ToolDefinitionBridge, bridge_tool};
+use crate::session_engine::{PromptOptions, PromptOutcome};
 use crate::tools::tool_definition::{ExecutionMode, ToolDefinition, ToolExecutionResult};
 
 /// Exercise the startup gate without starting a session or a configured process.
@@ -733,6 +734,10 @@ async fn tracked(
     mock: &pa_telemetry::MockSink,
     name: &str,
 ) -> Vec<serde_json::Value> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test drains the worker to observe what was tracked"
+    )]
     wiring.client.flush().await.unwrap();
     mock.events()
         .iter()

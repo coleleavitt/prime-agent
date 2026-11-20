@@ -2,10 +2,6 @@
 //! fixed control, determinism across clocks, run labels, priming, the dreams
 //! log and the probation that reverts an adoption.
 
-// Exact float equality is the claim: replay and the objective are deterministic
-// IEEE-754 arithmetic, and the expected values are exact or recorded.
-#![allow(clippy::float_cmp)]
-
 mod support;
 
 use std::path::Path;
@@ -49,7 +45,7 @@ use support::Fixed;
 
 const FIXED_CLOCK: u64 = 1_700_000_000_000;
 
-#[allow(clippy::struct_field_names)] // the loop's own option names
+#[expect(clippy::struct_field_names, reason = "the loop's own option names")]
 struct Run<'a> {
     task: &'a dyn DynTask,
     clock: &'a dyn Fn() -> u64,

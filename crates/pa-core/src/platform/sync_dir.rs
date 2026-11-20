@@ -33,7 +33,10 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 ///
 /// Never on this platform; the `Result` matches the unix arm.
 #[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the `Result` matches the unix arm's signature for the shared callers"
+)]
 pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }

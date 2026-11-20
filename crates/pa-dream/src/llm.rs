@@ -594,7 +594,10 @@ pub struct DreamedCandidates {
 ///
 /// [`DreamStoreError::Aborted`] on a cancelled child; a store error from the
 /// rejection log.
-#[allow(clippy::too_many_lines)] // one call, its span table, and the take loop
+#[expect(
+    clippy::too_many_lines,
+    reason = "one call, its span table, and the take loop"
+)]
 pub fn propose_policies_with_agent(
     runner: &dyn RunAgent,
     current: &ExplorationPolicy,
@@ -883,7 +886,7 @@ fn pool_text(input: &DreamChildInput) -> String {
     for tree in &input.pool {
         total += tree.value;
     }
-    #[allow(clippy::cast_precision_loss)] // a pool never holds 2^52 trees
+    #[expect(clippy::cast_precision_loss, reason = "a pool never holds 2^52 trees")]
     let mean = total / input.pool.len() as f64;
     rows.push(format!(
         "Current policy on the pool (its replay per tree; mean V {} is the value to beat):",

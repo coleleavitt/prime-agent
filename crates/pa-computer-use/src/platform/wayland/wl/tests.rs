@@ -111,7 +111,10 @@ fn send(stream: &UnixStream, object: u32, opcode: u16, payload: &[u8]) {
     let _ = (&*stream).write_all(&message);
 }
 
-#[allow(clippy::too_many_lines)] // one protocol loop, as the Python fake
+#[expect(
+    clippy::too_many_lines,
+    reason = "one protocol loop, as the Python fake"
+)]
 fn serve(
     stream: &UnixStream,
     recorded: &Mutex<Recorded>,
@@ -328,7 +331,10 @@ fn a_scroll_sends_discrete_wheel_frames() {
     let (opcode, args) = &requests[3];
     assert_eq!(*opcode, 7);
     assert_eq!(args[..2], [1, 0]);
-    #[allow(clippy::cast_possible_wrap)] // the wire's signed fixed and int, read back
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "the wire's signed fixed and int, read back"
+    )]
     let signed = (args[2] as i32, args[3] as i32);
     assert_eq!(signed, (-15 * 256, -1));
 }

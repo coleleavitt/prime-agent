@@ -3,10 +3,6 @@
 //! request shapes, status mapping, redirect refusal (the gateway token
 //! never hops), and secret redaction. No network leaves loopback; no
 //! real Prime credentials are involved.
-//
-// Test-only allows: the scripted transport returns without awaiting
-// (the trait seam).
-#![allow(clippy::unused_async_trait_impl)]
 
 mod common;
 
@@ -567,8 +563,10 @@ mod scripted {
         }
     }
 
-    // The scripted transport satisfies the RPITIT seam without awaiting.
-    #[allow(clippy::unused_async_trait_impl)]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the scripted transport satisfies the RPITIT seam without awaiting"
+    )]
     impl SandboxTransport for &ScriptedTransport {
         async fn execute(
             &self,

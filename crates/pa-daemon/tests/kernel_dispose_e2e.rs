@@ -103,7 +103,6 @@ impl Drop for Daemon {
     }
 }
 
-#[allow(clippy::zombie_processes)]
 fn spawn_supervisor(
     socket: &Path,
     agent_dir: &Path,

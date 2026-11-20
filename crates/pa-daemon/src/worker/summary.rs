@@ -172,6 +172,7 @@ impl Worker {
         let Some(journal) = guard.as_mut() else {
             return;
         };
+        journal.stage_folded_steers(active_session_id, lanes.folded.clone());
         let _ = journal.record_queue_snapshot(
             active_session_id,
             &lanes.steering,
@@ -452,6 +453,7 @@ pub(crate) struct SummaryInputs {
     pub(crate) bash_running: bool,
     pub(crate) quota_parked: bool,
     pub(crate) subagents_running: bool,
+    pub(crate) background_jobs_running: bool,
     /// The model's context window, for the summary's context percentage.
     pub(crate) model_context_window: Option<u64>,
     pub(crate) progress_note: Option<String>,
@@ -490,6 +492,7 @@ impl SummaryInputs {
             bash_running: user_bash.is_running(),
             quota_parked: engine.is_quota_parked(),
             subagents_running: engine.has_running_subagents(),
+            background_jobs_running: engine.has_running_background_jobs(),
             model_context_window: engine.model_context_window(),
             progress_note: engine.progress_note(),
         }
@@ -618,6 +621,7 @@ pub(crate) fn session_summary(core: &SessionCore, inputs: SummaryInputs) -> Sess
         is_bash_running: Some(inputs.bash_running),
         is_running_tools: streaming && !core.running_tool_calls.is_empty(),
         has_running_subagents: inputs.subagents_running,
+        has_running_background_jobs: inputs.background_jobs_running,
         attached_clients: core.attached_client_ids.len() as u32,
         message_count: store.map_or(0, crate::session_store::SessionFile::message_count) as u32,
         session_actions: session_snapshot(core),

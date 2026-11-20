@@ -102,7 +102,10 @@ pub(crate) enum ClipboardCall {
 }
 
 /// The faked environment's knobs and recordings.
-#[allow(clippy::struct_excessive_bools)] // one switch per faked probe, as in the Python fake
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per faked probe, as in the Python fake"
+)]
 pub(crate) struct FakeState {
     pub kind: PlatformKind,
     pub tree: Vec<Element>,

@@ -2,6 +2,7 @@
 use pa_agent::scripted::ScriptedProvider;
 
 use super::*;
+use crate::session_engine::PromptOptions;
 
 struct PromptCase {
     custom_system: bool,

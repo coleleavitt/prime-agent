@@ -48,7 +48,10 @@ fn request(listener: &TcpListener) -> TcpStream {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One real primary-failure / held-backup / restore episode.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one real primary-failure / held-backup / restore episode"
+)]
 fn failover_rebinds_model_facts_before_the_backup_can_restore_primary() {
     let dir = tempfile::TempDir::new().unwrap();
     let agent_dir = dir.path().join("agent");

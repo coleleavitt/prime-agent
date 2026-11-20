@@ -2,22 +2,9 @@
 //! event and the next prompt's admission never wait on the compact-trigger
 //! auto-refine review's model call (TS `_scheduleAutoRefineAfterCompaction`
 //! runs it as a background round, never between the compaction and the settle).
-#![allow(clippy::large_futures)]
-// 64-bit-only targets; the narrowing casts sit at bounded OS boundaries.
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-// Fn length is a style gate, not correctness.
-#![allow(clippy::too_many_lines)]
-// API-shape opinions, not defects; the surfaces are deliberate.
-#![allow(
-    clippy::unnecessary_wraps,
-    clippy::zero_sized_map_values,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names
+#![expect(
+    clippy::too_many_lines,
+    reason = "fn length is a style gate, not correctness"
 )]
 #![cfg(unix)]
 
@@ -110,8 +97,10 @@ const CHECKPOINT_SUMMARY: &str = "the checkpoint summary";
 
 struct Supervisor {
     child: Child,
-    // Spawn bookkeeping only: the test drives the daemon through the client port, never this field.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping only: the test drives the daemon through the client port, never this field"
+    )]
     socket: PathBuf,
 }
 
@@ -348,8 +337,10 @@ fn write_sse(stream: &mut TcpStream, reply: &str, usage: &Value) -> std::io::Res
     )
 }
 
-// One Arc per captured concern keeps the mock's handlers independent.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one Arc per captured concern keeps the mock's handlers independent"
+)]
 fn serve(
     mut stream: TcpStream,
     requests: &Arc<Mutex<Vec<Value>>>,
@@ -420,8 +411,10 @@ fn daemon_stderr_path(trace_path: &Path) -> std::path::PathBuf {
     trace_path.with_file_name("daemon-stderr.log")
 }
 
-// The child is reaped in Supervisor::drop (kill + wait); the lint cannot see the Drop guard.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the child is reaped in Supervisor::drop (kill + wait); the lint cannot see the Drop guard"
+)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path, trace_path: &Path) -> Supervisor {
     std::fs::create_dir_all(agent_dir).expect("agent dir");
     let stderr_path = daemon_stderr_path(trace_path);

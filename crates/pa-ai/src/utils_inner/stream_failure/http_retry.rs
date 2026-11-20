@@ -20,16 +20,22 @@ pub fn parse_retry_after_ms<S: std::hash::BuildHasher>(
     if let Some(value) = header_value(headers, "retry-after-ms")
         && let Ok(ms) = value.parse::<f64>()
     {
-        // The wire's retry-after-ms is a lenient header value (finite, non-negative); u64 ms is the wait's unit.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the wire's retry-after-ms is a lenient header value (finite, non-negative); u64 ms is the wait's unit"
+        )]
         if ms.is_finite() && ms >= 0.0 {
             return Some(ms as u64);
         }
     }
     let raw = header_value(headers, "retry-after")?;
     if let Ok(seconds) = raw.parse::<f64>() {
-        // The wire's retry-after is a lenient second count (finite, non-negative); u64 ms is the wait's unit.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the wire's retry-after is a lenient second count (finite, non-negative); u64 ms is the wait's unit"
+        )]
         if seconds.is_finite() && seconds >= 0.0 {
             return Some((seconds * 1000.0) as u64);
         }
@@ -37,10 +43,15 @@ pub fn parse_retry_after_ms<S: std::hash::BuildHasher>(
     // HTTP-date form: compute the delta against now.
     match parse_http_date(&raw) {
         Some(date_ms) => {
-            // Epoch millis fit i64; the max(0) floor keeps the delta non-negative for the u64 wait.
-            #[allow(clippy::cast_possible_wrap)]
+            #[expect(
+                clippy::cast_possible_wrap,
+                reason = "epoch millis fit i64; the max(0) floor keeps the delta non-negative for the u64 wait"
+            )]
             let now = now_ms() as i64;
-            #[allow(clippy::cast_sign_loss)]
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "the max(0) floor makes the delta non-negative before the u64 cast"
+            )]
             let wait = (date_ms - now).max(0) as u64;
             Some(wait)
         }

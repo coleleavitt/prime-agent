@@ -110,10 +110,10 @@ pub fn canonical_json(value: &Value) -> Result<String, String> {
 /// over these bytes, so parity is load-bearing. JSON integers beyond ±2^53
 /// parse as floats in JS (rounding to the nearest f64), so they normalize
 /// through f64 here too.
-// The rounding of integers beyond ±2^53 through f64 is the whole point: JS
-// `JSON.parse` produces the same rounded double, and the canonical bytes
-// must match the TS side's.
-#[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the rounding of integers beyond ±2^53 through f64 is the whole point: JS `JSON.parse` produces the same rounded double, and the canonical bytes must match the TS side's"
+)]
 fn canonical_number(number: &serde_json::Number) -> String {
     const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_992; // 2^53
     let mut buffer = ryu_js::Buffer::new();

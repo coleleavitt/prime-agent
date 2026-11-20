@@ -7,8 +7,10 @@
 //! and the streaming scripts serve the gateway and command-session
 //! suites' wire verifiers.)
 
-// Different test binaries consume different subsets of the helpers.
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "different test binaries consume different subsets of the helpers"
+)]
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

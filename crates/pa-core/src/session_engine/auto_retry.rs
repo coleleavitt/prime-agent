@@ -103,7 +103,10 @@ pub(super) async fn end_turn_on_auth_rejection(
 ///
 /// Returns the `attempt` future's error when a turn attempt fails, or the
 /// `emit` callback's error while observing retry events.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the retry loop takes each callback (attempt, emit, wait) and its policy inputs separately so callers pass closures, not a context type"
+)]
 pub async fn run_turn_with_auto_retry<A, AF, E, EF, W, WF>(
     policy: &ProviderRetryPolicy,
     context_window: u64,

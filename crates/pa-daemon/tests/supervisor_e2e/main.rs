@@ -1,25 +1,11 @@
 //! End-to-end supervisor tests against the real `pa-daemon` binary: spawn the
 //! supervisor on a temp socket, drive it with a JSONL socket client, verify
 //! session lifecycle and streamed events with the scripted engine.
-// Stack-resident futures by design on the daemon's hot paths.
-#![allow(clippy::large_futures)]
-// Narrowing casts sit at OS boundaries (pid/fd/time/size) where the kernel
-// bounds the values.
-#![allow(
+#![expect(
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "narrowing casts sit at OS boundaries (pid/fd/time/size) where the kernel bounds the values"
 )]
-// Style gate only, not correctness.
-#![allow(clippy::too_many_lines)]
-// API-shape opinions, not defects; the surfaces are deliberate.
-#![allow(
-    clippy::unnecessary_wraps,
-    clippy::zero_sized_map_values,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names
-)]
+#![expect(clippy::too_many_lines, reason = "style gate only, not correctness")]
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -43,7 +29,10 @@ mod tool_results;
 
 struct Daemon {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -56,12 +45,14 @@ impl Drop for Daemon {
 
 // The timeout panic path cannot wait on the child; the test process exits
 // immediately afterwards, reaping it.
-#[allow(clippy::zombie_processes)]
 fn spawn_daemon(socket: &std::path::Path, agent_dir: &std::path::Path) -> Daemon {
     spawn_daemon_in(socket, agent_dir, &std::env::current_dir().unwrap())
 }
 
-#[allow(clippy::zombie_processes)] // the timeout path exits the test process
+#[expect(
+    clippy::zombie_processes,
+    reason = "the timeout path exits the test process"
+)]
 fn spawn_daemon_in(
     socket: &std::path::Path,
     agent_dir: &std::path::Path,

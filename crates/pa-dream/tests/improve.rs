@@ -2,9 +2,10 @@
 //! rule, the measured pool, verdicts, the lever scan, the local dreamer and
 //! the recorded regressions with their pinned numbers.
 
-// Exact float equality is the claim: replay and the objective are deterministic
-// IEEE-754 arithmetic, and the expected values are exact or recorded.
-#![allow(clippy::float_cmp)]
+#![expect(
+    clippy::float_cmp,
+    reason = "exact float equality is the claim: replay and the objective are deterministic IEEE-754 arithmetic, and the expected values are exact or recorded"
+)]
 
 mod support;
 

@@ -1,10 +1,6 @@
 //! The TS `dream-command.test.ts` parser and usage behaviour (the run
 //! transcripts themselves are byte-compared in `golden.rs`).
 
-// Exact float equality is the claim: replay and the objective are deterministic
-// IEEE-754 arithmetic, and the expected values are exact or recorded.
-#![allow(clippy::float_cmp)]
-
 use pa_dream::command::{
     DREAM_OPTIONS,
     DREAM_USAGE,

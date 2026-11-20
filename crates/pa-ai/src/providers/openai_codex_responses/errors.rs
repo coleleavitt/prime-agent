@@ -12,7 +12,10 @@ use crate::utils_inner::stream_failure::ProviderError;
 
 /// Codex API error.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // full TS error surface; fields are read by future retry plumbing
+#[expect(
+    dead_code,
+    reason = "full TS error surface; fields are read by future retry plumbing"
+)]
 pub struct CodexApiError {
     pub message: String,
     pub code: Option<String>,
@@ -22,7 +25,10 @@ pub struct CodexApiError {
 }
 
 impl CodexApiError {
-    #[allow(dead_code)] // parity helper; the transport loops build the struct literally
+    #[expect(
+        dead_code,
+        reason = "parity helper; the transport loops build the struct literally"
+    )]
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -62,7 +68,10 @@ impl std::fmt::Display for CodexApiError {
 pub struct CodexProtocolError {
     pub message: String,
     /// The invalid frame the TS error keeps for debugging; user-facing text never embeds it.
-    #[allow(dead_code)] // full TS error surface; parity helper for debugging
+    #[expect(
+        dead_code,
+        reason = "full TS error surface; parity helper for debugging"
+    )]
     pub payload: Option<Value>,
 }
 
@@ -269,8 +278,11 @@ fn codex_usage_limit_message(
         .plan_type
         .map(|plan| format!(" ({plan} plan)"))
         .unwrap_or_default();
-    // Epoch millis fit i64; the max(0) floor makes the ms count non-negative for the u64 wire field.
-    #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        reason = "epoch millis fit i64; the max(0) floor makes the ms count non-negative for the u64 wire field"
+    )]
     let retry_after_ms = error
         .resets_at
         .map(|resets_at| {
@@ -279,11 +291,11 @@ fn codex_usage_limit_message(
                 .saturating_sub(now_ms() as i64)
         })
         .map(|ms| ms.max(0) as u64);
-    // The minutes wait is f64 rounding math; u64 ms is the message's integral form.
-    #[allow(
+    #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
+        clippy::cast_sign_loss,
+        reason = "the minutes wait is f64 rounding math; u64 ms is the message's integral form"
     )]
     let when = retry_after_ms
         .map(|ms| {
@@ -371,8 +383,10 @@ pub fn map_codex_event(event: Value) -> Result<MappedCodexEvent, CodexStreamErro
         let flat_code = event.get("code").and_then(Value::as_str).unwrap_or("");
         let flat_message = event.get("message").and_then(Value::as_str).unwrap_or("");
         let nested = event.get("error").filter(|error| error.is_object());
-        // The wire's status_code is an HTTP status; u16 is the protocol's width.
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the wire's status_code is an HTTP status; u16 is the protocol's width"
+        )]
         let status = event
             .get("status_code")
             .and_then(Value::as_u64)
@@ -499,8 +513,10 @@ pub fn apply_codex_service_tier_pricing(
     model_id: &str,
 ) {
     let multiplier = get_codex_service_tier_cost_multiplier(model_id, service_tier);
-    // The multiplier table is discrete; equality with the 1.0 sentinel is the no-op contract.
-    #[allow(clippy::float_cmp)]
+    #[expect(
+        clippy::float_cmp,
+        reason = "the multiplier table is discrete; equality with the 1.0 sentinel is the no-op contract"
+    )]
     if multiplier == 1.0 {
         return;
     }
@@ -666,8 +682,6 @@ mod tests {
     }
 
     #[test]
-    // Golden equality against the fixed multiplier table is the contract here.
-    #[allow(clippy::float_cmp)]
     fn service_tier_multipliers() {
         assert_eq!(
             get_codex_service_tier_cost_multiplier("gpt-5.5-codex", Some("priority")),

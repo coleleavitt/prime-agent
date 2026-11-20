@@ -175,13 +175,18 @@ fn number_value(n: f64) -> Value {
     const TWO_63: f64 = 9_223_372_036_854_775_808.0;
     const TWO_64: f64 = 18_446_744_073_709_551_616.0;
     if n.fract() == 0.0 && (-TWO_63..TWO_63).contains(&n) {
-        // Whole and inside [-2^63, 2^63): the conversion is exact.
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "whole and inside [-2^63, 2^63): the conversion is exact"
+        )]
         let whole = n as i64;
         Value::from(whole)
     } else if n.fract() == 0.0 && (TWO_63..TWO_64).contains(&n) {
-        // Whole and inside [2^63, 2^64): the conversion is exact.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "whole and inside [2^63, 2^64): the conversion is exact"
+        )]
         let whole = n as u64;
         Value::from(whole)
     } else {
@@ -226,8 +231,10 @@ fn format_path(path: &str) -> String {
 }
 
 /// Check `value` against `schema`, appending `(path, message)` errors.
-// One arm per JSON Schema keyword, mirroring the TS reference's shape.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per JSON Schema keyword, mirroring the TS reference's shape"
+)]
 fn check(schema: &Value, value: &Value, path: &str, errors: &mut Vec<(String, String)>) {
     let types = schema_type(schema);
     if !types.is_empty() && !types.iter().any(|ty| type_matches(ty, value)) {

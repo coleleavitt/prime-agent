@@ -530,7 +530,10 @@ async fn split_skip_worktree_by_presence(
 /// # Errors
 ///
 /// The [`CaptureFailure`] that stopped the capture.
-#[allow(clippy::too_many_lines)] // one pass over the TS capture, kept together for review against it
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the TS capture, kept together for review against it"
+)]
 pub async fn capture_workspace(
     repo_root: &str,
     agent_dir: Option<&Path>,

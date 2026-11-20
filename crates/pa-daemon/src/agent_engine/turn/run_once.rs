@@ -109,9 +109,10 @@ impl AgentSessionEngine {
     /// parked turn. Returns the final assistant message, `None` when none
     /// was produced, or `Aborted` when the emit cancelled or the cancel flag
     /// raced the admission.
-    // The model-change queue preserves the separate engine and worker stores
-    // at this run boundary; keep it alongside the existing delivery arguments.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the model-change queue preserves the separate engine and worker stores at this run boundary; keep it alongside the existing delivery arguments"
+    )]
     pub(super) async fn run_turn_once(
         &self,
         agent: &std::sync::Arc<pa_agent::agent::Agent>,

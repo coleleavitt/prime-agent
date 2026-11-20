@@ -555,7 +555,7 @@ impl SessionFeature for DreamFeature {
 mod tests {
     use super::*;
 
-    #[allow(clippy::needless_pass_by_value)] // takes the json! literal
+    #[expect(clippy::needless_pass_by_value, reason = "takes the json! literal")]
     fn status(value: Value) -> DreamRunStatus {
         let mut base = json!({
             "runId": "dream_1", "phase": "rollout", "task": "circle-packing", "iteration": 1,

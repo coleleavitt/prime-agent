@@ -179,6 +179,12 @@ pub fn session_activity_detail(summary: &Value, options: &SessionActivityOptions
     if active("hasRunningSubagents") {
         return "subagents running".to_string();
     }
+    // A subagent whose turn ended to wait for its own background job: the
+    // job's end wakes it (a top-level session's long-lived job, a dev server,
+    // is not a wait).
+    if str_field("runtimeKind") == Some("subagent") && active("hasRunningBackgroundJobs") {
+        return "waiting on a background job".to_string();
+    }
     if str_field("lifecycle") == Some("archived") {
         return "archived".to_string();
     }
@@ -388,6 +394,15 @@ mod tests {
         assert_eq!(
             detail(json!({ "activity": "working", "hasRunningSubagents": true })),
             "subagents running"
+        );
+        assert_eq!(
+            detail(json!({ "runtimeKind": "subagent", "hasRunningBackgroundJobs": true })),
+            "waiting on a background job"
+        );
+        assert_ne!(
+            detail(json!({ "hasRunningBackgroundJobs": true })),
+            "waiting on a background job",
+            "a top-level session's background job is not a wait"
         );
         assert_eq!(
             detail(json!({ "activity": "working", "workerState": "starting" })),

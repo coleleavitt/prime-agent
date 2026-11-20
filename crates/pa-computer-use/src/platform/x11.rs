@@ -77,7 +77,10 @@ fn argv(parts: &[&str]) -> Vec<String> {
 
 /// One coordinate for an xdotool argv: Python's `str(int(round(value)))`.
 fn coord(value: f64) -> String {
-    #[allow(clippy::cast_possible_truncation)] // screen coordinates are far inside i64
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "screen coordinates are far inside i64"
+    )]
     let rounded = value.round_ties_even() as i64;
     rounded.to_string()
 }
@@ -302,7 +305,10 @@ fn subtree(windows: &[Window], index: usize) -> (Vec<Element>, Vec<Target>) {
 }
 
 fn element(window: &Window) -> Element {
-    #[allow(clippy::cast_precision_loss)] // screen coordinates are far inside f64's mantissa
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "screen coordinates are far inside f64's mantissa"
+    )]
     let float = |value: i64| value as f64;
     Element {
         role: Some("window".to_string()),
@@ -438,7 +444,10 @@ impl<T: Tools + 'static> Platform for X11Platform<T> {
             .with_details(json!({"window_id": window_id})));
         };
         let bound = &windows[index];
-        #[allow(clippy::cast_precision_loss)] // screen coordinates are far inside f64's mantissa
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "screen coordinates are far inside f64's mantissa"
+        )]
         let window_rect = match (bound.abs_x, bound.abs_y, bound.width, bound.height) {
             (Some(x), Some(y), Some(width), Some(height)) => {
                 Some(Rect::new(x as f64, y as f64, width as f64, height as f64))

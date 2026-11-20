@@ -25,7 +25,11 @@ pub(super) fn is_js_integer(number: f64) -> bool {
 /// The `u64` a JS engine holds for `number`, when it is an integral
 /// `JSON.parse` result that fits. Literals beyond 2^53 round through
 /// `f64` first, so the result is exactly what the TS side stores.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // in-range integral doubles cast exactly
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "in-range integral doubles cast exactly"
+)]
 pub(super) fn js_u64(number: &Number) -> Option<u64> {
     let value = number.as_f64()?;
     if !is_js_integer(value) || !(0.0..=MAX_JS_U64).contains(&value) {

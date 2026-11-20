@@ -2,22 +2,9 @@
 //! paste flow installs a token service end-to-end, and the disconnect removes
 //! it. The disk-cache path feeds the catalog (the fetch lane's snapshot
 //! envelope; the compiled fallback is covered by the pa-core verifiers).
-#![allow(clippy::large_futures)]
-// 64-bit-only targets; the narrowing casts sit at bounded OS boundaries.
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-// Fn length is a style gate, not correctness.
-#![allow(clippy::too_many_lines)]
-// API-shape opinions, not defects; the surfaces are deliberate.
-#![allow(
-    clippy::unnecessary_wraps,
-    clippy::zero_sized_map_values,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names
+#![expect(
+    clippy::too_many_lines,
+    reason = "fn length is a style gate, not correctness"
 )]
 #![cfg(unix)]
 
@@ -31,7 +18,10 @@ use serde_json::{Value, json};
 
 struct Daemon {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -52,7 +42,6 @@ fn kernel_python() -> Option<PathBuf> {
 /// parallel-spawn races.
 static DAEMON_E2E: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[allow(clippy::zombie_processes)]
 fn spawn_supervisor(socket: &Path, agent_dir: &Path, kernel_python: &Path) -> Daemon {
     let binary = env!("CARGO_BIN_EXE_pa-daemon");
     let child = pa_types::platform::test_isolation::TestState::for_agent_dir(agent_dir)

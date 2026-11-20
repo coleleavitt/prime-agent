@@ -5,7 +5,10 @@
 //!
 //! Wire-shape enums mirror the TS tagged unions 1:1, so `large_enum_variant` and
 //! `result_large_err` are allowed crate-wide rather than boxing payloads.
-#![allow(clippy::large_enum_variant, clippy::result_large_err)]
+#![expect(
+    clippy::result_large_err,
+    reason = "wire-shape enums mirror the TS tagged unions 1:1, so error payloads ride inline instead of boxed"
+)]
 
 pub mod catalog_invariants;
 pub mod conversation_cache;

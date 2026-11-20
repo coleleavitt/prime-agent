@@ -24,7 +24,13 @@ pub fn trim_freed_heap() {
 /// Trim only when a phase actually allocated: `bytes` is the transient's
 /// size (a serialized frame, a loaded file); small responses skip the
 /// arena walk entirely.
-pub fn trim_freed_heap_if_large(#[allow(unused_variables)] bytes: usize) {
+pub fn trim_freed_heap_if_large(
+    #[cfg_attr(
+        not(all(target_os = "linux", target_env = "gnu")),
+        expect(unused_variables, reason = "only the glibc arm reads the size")
+    )]
+    bytes: usize,
+) {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     if bytes >= (1 << 20) {
         trim_freed_heap();

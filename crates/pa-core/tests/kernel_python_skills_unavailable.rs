@@ -1,11 +1,6 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts).
-#![allow(
+#![expect(
     clippy::large_futures,
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts)"
 )]
 
 //! Verifier integration tests for the Python-skills-unavailable notice: a
@@ -94,8 +89,10 @@ async fn broken_skill_import_reports_and_healthy_skills_stay_silent() {
 /// The notice rides the next admitted turn as model context: the
 /// durable row keeps the multi-skill content and `details.skills`.
 #[tokio::test]
-// The faux lock is held across the turn's awaits (see `FAUX_LOCK`).
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the faux lock is held across the turn's awaits (see `FAUX_LOCK`)"
+)]
 async fn notice_rides_the_next_turn_as_model_context() {
     let _guard = FAUX_LOCK
         .lock()

@@ -1,10 +1,10 @@
 //! The TS `dream-llm.test.ts` behaviour for the LLM proposer, the LLM dreamer,
 //! their prompts and the guidance digest, with a scripted child runner.
 
-// Exact float equality is the claim: replay and the objective are deterministic.
-#![allow(clippy::float_cmp)]
-// The ported TS cases stay whole, one scenario per test.
-#![allow(clippy::too_many_lines)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "the ported TS cases stay whole, one scenario per test"
+)]
 
 mod support;
 
@@ -117,7 +117,10 @@ struct Proposed {
     origin: Option<CandidateOrigin>,
 }
 
-#[allow(clippy::needless_pass_by_value)] // consumes the outcome the proposer returned
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "consumes the outcome the proposer returned"
+)]
 fn outcome(task: &dyn DynTask, outcome: ProposeOutcome) -> Proposed {
     Proposed {
         artifact: task.serialize(&outcome.artifact),
@@ -1061,7 +1064,10 @@ fn the_dreamer_digest_is_the_current_policys_replay_under_the_selections_scoring
         &cfg,
         pa_dream::improve::SpendCharge::Raw,
     );
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "pool sizes sit far below 2^53, so the mean's divisor is exact"
+    )]
     let trees = input.pool.len() as f64;
     let mean_v = input.pool.iter().map(|tree| tree.value).sum::<f64>() / trees;
     assert!(

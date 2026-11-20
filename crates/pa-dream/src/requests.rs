@@ -37,7 +37,7 @@ fn integer(value: &Value) -> Option<i64> {
             .as_f64()
             .filter(|x| x.fract() == 0.0 && x.abs() < 9e15)
             .map(|x| {
-                #[allow(clippy::cast_possible_truncation)] // integral and within 2^53
+                #[expect(clippy::cast_possible_truncation, reason = "integral and within 2^53")]
                 let integral = x as i64;
                 integral
             })
@@ -335,7 +335,10 @@ fn count_u32(flag: &str, value: Option<&str>) -> Result<u32, String> {
 /// # Errors
 ///
 /// The usage line, with the TS detail where the TS gives one.
-#[allow(clippy::too_many_lines)] // one flag table, kept whole as in the TS
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flag table, kept whole as in the TS"
+)]
 pub fn parse_dream_command(args: &str) -> Result<DreamCommand, String> {
     let tokens: Vec<&str> = args
         .split(|c: char| c.is_whitespace())
@@ -549,7 +552,7 @@ mod tests {
 
     use super::*;
 
-    #[allow(clippy::needless_pass_by_value)] // takes the json! literal
+    #[expect(clippy::needless_pass_by_value, reason = "takes the json! literal")]
     fn object(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
     }

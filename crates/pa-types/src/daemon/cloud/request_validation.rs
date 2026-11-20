@@ -50,9 +50,10 @@ pub fn cloud_id_problem(value: Option<&Value>, label: &str) -> Option<String> {
 
 /// TS `cloudRequestProblem`: runtime validation for a submit request
 /// payload. `None` means the request is a valid command request.
-// One function per TS switch: every arm's check order is the ported order,
-// so the union stays reviewable against `cloudRequestProblem` in one place.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one function per TS switch: every arm's check order is the ported order, so the union stays reviewable against `cloudRequestProblem` in one place"
+)]
 #[must_use]
 pub fn cloud_request_problem(value: &Value) -> Option<String> {
     if !value.is_object() {

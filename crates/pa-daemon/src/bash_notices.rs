@@ -141,6 +141,10 @@ fn validate_cell_completed(
             error: text("error"),
             output: text("output").unwrap_or_default(),
             duration_ms: data.get("durationMs").and_then(Value::as_u64).unwrap_or(0),
+            code: data
+                .get("code")
+                .and_then(Value::as_str)
+                .map(|code| code.chars().take(200).collect()),
         },
     )
 }

@@ -141,7 +141,10 @@ pub struct DreamRunStatus {
     pub tokens: Option<u64>,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `serialize_with` signature
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `serialize_with` signature"
+)]
 fn task_name<S: serde::Serializer>(task: &DreamTaskId, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(task.as_str())
 }
@@ -511,7 +514,10 @@ impl DreamRunService {
     }
 
     /// Request cancellation; `true` when a run was running.
-    #[allow(clippy::must_use_candidate)] // a command; the flag is informational
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "a command; the flag is informational"
+    )]
     pub fn cancel(&self) -> bool {
         let slot = self.lock();
         match (&slot.cancel, slot.running) {
@@ -749,7 +755,10 @@ impl DreamRunService {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // one seed loop, kept whole as in the TS
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one seed loop, kept whole as in the TS"
+    )]
     fn run_experiment(
         &self,
         settings: &ExperimentSettings,

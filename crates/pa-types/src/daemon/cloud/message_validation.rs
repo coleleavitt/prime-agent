@@ -53,7 +53,10 @@ pub fn cloud_message_problem(value: &Value) -> Option<String> {
 
 /// TS `helloProblem`.
 fn hello_problem(value: &Value) -> Option<String> {
-    #[allow(clippy::cast_precision_loss)] // the protocol version is a small exact integer
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the protocol version is a small exact integer"
+    )]
     let expected_version = super::CLOUD_PROTOCOL_VERSION as f64;
     let base = first_problem([
         expect_fields(
@@ -74,9 +77,10 @@ fn hello_problem(value: &Value) -> Option<String> {
             "hello.protocolVersion",
             1,
         ),
-        // TS compares the parsed numbers with `===`; exact IEEE equality
-        // is the parity requirement, not an epsilon comparison.
-        #[allow(clippy::float_cmp)]
+        #[expect(
+            clippy::float_cmp,
+            reason = "TS compares the parsed numbers with `===`; exact IEEE equality is the parity requirement, not an epsilon comparison"
+        )]
         match record_field(value, "protocolVersion").and_then(Value::as_f64) {
             Some(version) if version == expected_version => None,
             _ => Some(format!(

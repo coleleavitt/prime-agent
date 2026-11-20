@@ -283,7 +283,10 @@ pub fn merged_round_curve(results: &[&ExploreResult]) -> (u32, Vec<ScoreImprovem
 /// # Errors
 ///
 /// [`DreamStoreError`] when a tree or log cannot be written or read.
-#[allow(clippy::too_many_lines)] // one orchestration, kept whole as in the TS
+#[expect(
+    clippy::too_many_lines,
+    reason = "one orchestration, kept whole as in the TS"
+)]
 pub fn run_dream_loop(
     mut options: DreamLoopOptions<'_>,
 ) -> Result<DreamLoopResult, DreamStoreError> {

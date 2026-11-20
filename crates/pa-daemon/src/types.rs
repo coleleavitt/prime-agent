@@ -85,6 +85,11 @@ pub struct SessionSummary {
     /// ended.
     #[serde(default)]
     pub has_running_subagents: bool,
+    /// A `bash()` job the session started in the background is still
+    /// running. An RLM child that ended its turn with one stays running for
+    /// its parent: the job's completion notice wakes it to carry on.
+    #[serde(default)]
+    pub has_running_background_jobs: bool,
     pub attached_clients: u32,
     pub message_count: u32,
     pub session_actions: SessionActionSnapshot,

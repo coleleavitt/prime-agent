@@ -10,13 +10,19 @@
 //! the worker-side idle clock and park-arm gates are covered by the unit
 //! battery (`idle_passivation_window_*`), and the timed path against the
 //! real binary by the VM census (the settings-driven 1-minute threshold).
-// Pedantic-gate disposition for THIS test root: the settled-child
-// passivation flow is one intentionally linear harness script (the
-// fn-length gate is style, not correctness).
-#![allow(clippy::too_many_lines)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "pedantic-gate disposition for THIS test root: the settled-child passivation flow is one intentionally linear harness script (the fn-length gate is style, not correctness)"
+)]
 #![cfg(unix)]
-// Two of the three tests are Linux-only; their imports and helpers idle elsewhere.
-#![cfg_attr(not(target_os = "linux"), allow(unused_imports, dead_code))]
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        unused_imports,
+        dead_code,
+        reason = "two of the three tests are Linux-only; their imports and helpers idle elsewhere"
+    )
+)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;

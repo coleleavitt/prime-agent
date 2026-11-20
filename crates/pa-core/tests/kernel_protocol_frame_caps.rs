@@ -1,13 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts).
-#![allow(
-    clippy::large_futures,
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-
 //! Verifier integration test: an oversized protocol line poisons the child
 //! and lands in protocol repair instead of buffering until OOM. A fake
 //! runtime streams 33 Mi of unterminated output for one request and answers

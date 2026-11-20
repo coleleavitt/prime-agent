@@ -16,7 +16,10 @@ use serde_json::{Value, json};
 
 struct Daemon {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -105,7 +108,10 @@ fn serve(mut stream: TcpStream, answer: &str) -> std::io::Result<()> {
     )
 }
 
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the returned guard's Drop kills and reaps the child; a readiness-timeout panic exits the test process, which reaps it"
+)]
 fn spawn_daemon(socket: &Path, agent_dir: &Path) -> Daemon {
     let child = TestState::for_agent_dir(agent_dir)
         .apply(&mut Command::new(env!("CARGO_BIN_EXE_pa-daemon")))

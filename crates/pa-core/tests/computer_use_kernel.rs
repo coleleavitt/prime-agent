@@ -1,5 +1,8 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines).
-#![allow(clippy::large_futures, clippy::too_many_lines)]
+#![expect(
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines)"
+)]
 
 //! Verifier: the bundled computer-use skill's Python package is a thin
 //! client of the host in a REAL kernel. One `ipython` cell imports the

@@ -316,13 +316,23 @@ impl SessionScanState {
     /// file (dev/ino) with a grown-or-equal length (the grown-or-equal
     /// length check itself lives at the call sites; this predicate is the
     /// same-file part only).
-    // The unix arm reads `self.generation`; the not-unix arm carries no
-    // dev/ino identity at all, so it always answers false (every grown
-    // file rescans whole - see the arm's own comment).
-    #[cfg_attr(not(unix), allow(clippy::unused_self))]
+    #[cfg_attr(
+        not(unix),
+        expect(
+            clippy::unused_self,
+            reason = "the unix arm reads `self.generation`; the not-unix arm carries no dev/ino identity at all, so it always answers false (every grown file rescans whole - see the arm's own comment)"
+        )
+    )]
     fn same_file_identity(
         &self,
-        #[cfg_attr(not(unix), allow(unused_variables))] generation: &SessionInfoGeneration,
+        #[cfg_attr(
+            not(unix),
+            expect(
+                unused_variables,
+                reason = "only the unix arm compares the file generation's dev/ino identity"
+            )
+        )]
+        generation: &SessionInfoGeneration,
     ) -> bool {
         #[cfg(unix)]
         {

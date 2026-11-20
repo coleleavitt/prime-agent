@@ -1,5 +1,7 @@
-// Pedantic-gate dispositions as pa-core's tests (large_futures/too_many_lines).
-#![allow(clippy::large_futures, clippy::too_many_lines)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "pedantic-gate dispositions as pa-core's tests (large_futures/too_many_lines)"
+)]
 // The hooks are POSIX shell scripts.
 #![cfg(unix)]
 

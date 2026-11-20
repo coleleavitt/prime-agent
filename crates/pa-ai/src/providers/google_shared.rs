@@ -4,7 +4,10 @@
 
 use serde_json::{Map, Value, json};
 
-#[allow(unused_imports)]
+#[expect(
+    unused_imports,
+    reason = "re-exported for callers that compose Google stream state through this module; no in-crate path uses it"
+)]
 pub use crate::providers::google_stream::GoogleStreamState;
 use crate::providers::transform_messages::transform_messages_with_normalizer;
 use crate::types::{AssistantContent, Context, Model, ModelExt, StopReason, ThinkingBudgets, Tool};
@@ -15,7 +18,10 @@ pub const API_GOOGLE_VERTEX: &str = "google-vertex";
 
 /// Thinking level values accepted by Gemini 3 models (`GoogleThinkingLevel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // full TS option surface; the UNSPECIFIED variant is accepted wire input
+#[expect(
+    dead_code,
+    reason = "full TS option surface; the UNSPECIFIED variant is accepted wire input"
+)]
 pub enum GoogleThinkingLevel {
     ThinkingLevelUnspecified,
     Minimal,
@@ -69,8 +75,10 @@ pub fn get_google_thinking_budget(
         GoogleBudgetThinkingLevel::High => custom_budgets.and_then(|b| b.high),
     };
     if let Some(custom) = custom {
-        // A custom thinking budget is a token count; the wire field is i64 and `as` is the lenient TS-number mapping.
-        #[allow(clippy::cast_possible_wrap)]
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "A custom thinking budget is a token count; the wire field is i64 and `as` is the lenient TS-number mapping"
+        )]
         let budget = custom as i64;
         return budget;
     }
@@ -151,8 +159,10 @@ fn supports_multimodal_function_response(model_id: &str) -> bool {
 
 /// Convert internal context to Google `contents[]`, preserving replayable signatures only when
 /// protocol-valid.
-// Long by design: mirrors the provider's stream shape.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "long by design: mirrors the provider's stream shape"
+)]
 pub fn convert_messages(model: &Model, context: &Context) -> Vec<Value> {
     use crate::types::{Message, UserMessageContent, UserOrToolContent};
     let mut contents: Vec<Value> = Vec::new();

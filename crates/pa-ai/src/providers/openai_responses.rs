@@ -259,8 +259,6 @@ fn build_params(model: &Model, context: &Context, options: &OpenAIResponsesOptio
     Value::Object(params)
 }
 
-// Long by design: mirrors the provider's stream shape.
-#[allow(clippy::too_many_lines)]
 async fn run_stream(
     model: &Model,
     context: &Context,
@@ -433,8 +431,10 @@ pub(crate) mod tests {
 
     /// A responses-served model with a wire `compat` object (the whole model need not be
     /// responses-shaped for the compat resolution).
-    // Test-only helper; adapting its signature and call sites would churn test fixtures.
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "test-only helper; adapting its signature and call sites would churn test fixtures"
+    )]
     fn compat_model(raw: serde_json::Value) -> Model {
         serde_json::from_value(serde_json::json!({
             "id": "m", "name": "m", "api": "openai-responses", "provider": "xai",

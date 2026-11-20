@@ -12,27 +12,31 @@
 //! The constants keep fdlibm's decimal spelling digit for digit (they round to
 //! the same doubles), and the bodies keep its single-letter names, so the port
 //! reads line for line against `ieee754.cc`.
-#![allow(
+#![expect(
     clippy::excessive_precision,
     clippy::many_single_char_names,
-    clippy::similar_names,
-    clippy::unreadable_literal
+    clippy::unreadable_literal,
+    reason = "fdlibm's constants keep their decimal spelling digit for digit and its bodies keep their single-letter names, so the port reads against `ieee754.cc`"
 )]
 
 fn high_word(x: f64) -> i32 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-    let word = (x.to_bits() >> 32) as i32;
-    word
+    (x.to_bits() >> 32) as i32
 }
 
 fn low_word(x: f64) -> u32 {
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "fdlibm's GET_LOW_WORD: the low 32 bits of the double, by design"
+    )]
     let word = x.to_bits() as u32;
     word
 }
 
 fn with_high_word(x: f64, high: i32) -> f64 {
-    #[allow(clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "fdlibm's SET_HIGH_WORD: the i32 word's bits, reinterpreted unsigned"
+    )]
     let high = u64::from(high as u32);
     f64::from_bits((high << 32) | u64::from(low_word(x)))
 }
@@ -122,8 +126,10 @@ fn rem_pio2_medium(x: f64) -> (i32, f64, f64) {
         0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB,
         0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB,
     ];
-    // fdlibm's 53 bits of 2/pi, spelled as `ieee754.cc` spells them.
-    #[allow(clippy::approx_constant)]
+    #[expect(
+        clippy::approx_constant,
+        reason = "fdlibm's 53 bits of 2/pi, spelled as `ieee754.cc` spells them"
+    )]
     const INVPIO2: f64 = 6.36619772367581382433e-01;
     const PIO2_1: f64 = 1.57079632673412561417e+00;
     const PIO2_1T: f64 = 6.07710050650619224932e-11;
@@ -161,7 +167,10 @@ fn rem_pio2_medium(x: f64) -> (i32, f64, f64) {
         };
     }
     let t = x.abs();
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "fdlibm's argument reduction: the quadrant count is a small whole number for the reduced range"
+    )]
     let n = (t * INVPIO2 + 0.5) as i32;
     let fn_ = f64::from(n);
     let mut r = t - fn_ * PIO2_1;
@@ -202,7 +211,10 @@ fn kernel_cos(x: f64, y: f64) -> f64 {
     const C5: f64 = 2.08757232129817482790e-09;
     const C6: f64 = -1.13596475577881948265e-11;
     let ix = high_word(x) & 0x7FFF_FFFF;
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "fdlibm's tiny-argument check: `(int) x == 0` exactly as `ieee754.cc` writes it"
+    )]
     if ix < 0x3E40_0000 && x as i32 == 0 {
         return 1.0;
     }
@@ -214,7 +226,10 @@ fn kernel_cos(x: f64, y: f64) -> f64 {
     let qx = if ix > 0x3FE9_0000 {
         0.28125
     } else {
-        #[allow(clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "fdlibm's word arithmetic on a positive high word, reinterpreted unsigned"
+        )]
         let high = u64::from((ix - 0x0020_0000) as u32);
         f64::from_bits(high << 32)
     };
@@ -232,7 +247,10 @@ fn kernel_sin(x: f64, y: f64) -> f64 {
     const S5: f64 = -2.50507602534068634195e-08;
     const S6: f64 = 1.58969099521155010221e-10;
     let ix = high_word(x) & 0x7FFF_FFFF;
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "fdlibm's tiny-argument check: `(int) x == 0` exactly as `ieee754.cc` writes it"
+    )]
     if ix < 0x3E40_0000 && x as i32 == 0 {
         return x;
     }

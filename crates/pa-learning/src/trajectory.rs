@@ -442,9 +442,10 @@ fn stamp_confounds(corpus: &str, index_mixes_corpora: bool, span_has_gap: bool) 
 
 /// Windows, labels and rate of one corpus. Corpora are never summed: each
 /// is windowed and labelled on its own.
-// The TS `computeCorpus` step by step; its stages share the per-window
-// tables, so splitting them would only pass the tables around.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the TS `computeCorpus` step by step; its stages share the per-window tables, so splitting them would only pass the tables around"
+)]
 fn compute_corpus(
     corpus: &str,
     days: &[&LearningDay],

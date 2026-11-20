@@ -118,6 +118,16 @@ pub trait SessionEngine: Send + Sync {
         Box::pin(std::future::ready(false))
     }
 
+    /// Whether the engine holds input only in memory: rows the agent's own queue
+    /// keeps (an abort parks the user's folded steers there until the next prompt or
+    /// `continue`; the fold's checkpoint already took them off the journaled lane).
+    /// A stop that is not daemon-wide never hands them back, so the idle passivation
+    /// keeps such a worker resident (`docs/tla-lifecycle.md` F5). Engines without an
+    /// agent queue hold none.
+    fn holds_parked_input(&self) -> bool {
+        false
+    }
+
     /// Mint the owed post-compaction goal continuation; `None` when the
     /// engine mints nothing. The worker owns the queue and admits the turn.
     fn mint_post_compaction_goal_continuation(&self) -> Option<GoalContinuation> {
@@ -394,6 +404,14 @@ pub trait SessionEngine: Send + Sync {
     /// (each child counts its own descendants the same way). Scripted
     /// harness engines spawn no children.
     fn has_running_subagents(&self) -> bool {
+        false
+    }
+
+    /// True while a `bash()` job this session started in the background is
+    /// still running: its completion notice will wake the session (Claude
+    /// Code's async subagent "parks for its end and is woken by it").
+    /// Scripted harness engines run no kernel.
+    fn has_running_background_jobs(&self) -> bool {
         false
     }
 

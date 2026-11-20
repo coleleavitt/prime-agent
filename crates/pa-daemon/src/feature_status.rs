@@ -150,6 +150,7 @@ mod tests {
                     bash_running: false,
                     quota_parked: false,
                     subagents_running: false,
+                    background_jobs_running: false,
                     model_context_window: None,
                     progress_note: None,
                 },

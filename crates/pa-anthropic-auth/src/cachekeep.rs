@@ -135,8 +135,11 @@ impl Settings {
         let hour = |name: &str| {
             let number = js_number_of(keep.and_then(|keep| keep.get(name)));
             (number.fract() == 0.0 && (0.0..=23.0).contains(&number)).then(|| {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                // an integral hour in 0..=23
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "an integral hour in 0..=23"
+                )]
                 let hour = number as u32;
                 hour
             })
@@ -677,8 +680,7 @@ fn record_updated_at(record: &Value) -> Option<i64> {
         return None;
     }
     let updated_at = record.get("updatedAt").and_then(Value::as_f64)?;
-    #[allow(clippy::cast_possible_truncation)]
-    // epoch milliseconds
+    #[expect(clippy::cast_possible_truncation, reason = "epoch milliseconds")]
     updated_at.is_finite().then_some(updated_at as i64)
 }
 
@@ -687,8 +689,7 @@ fn record_session(session: &Value) -> Option<TrackedSession> {
     let id = session.get("id").and_then(Value::as_str)?;
     let time = |name: &str| {
         let value = session.get(name).and_then(Value::as_f64)?;
-        #[allow(clippy::cast_possible_truncation)]
-        // epoch milliseconds
+        #[expect(clippy::cast_possible_truncation, reason = "epoch milliseconds")]
         value.is_finite().then_some(value as i64)
     };
     (!id.is_empty())

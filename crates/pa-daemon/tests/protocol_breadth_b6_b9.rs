@@ -14,7 +14,10 @@ use serde_json::{Value, json};
 
 struct Daemon {
     child: Child,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "spawn bookkeeping kept with the child; this binary drives the daemon through its client and never reads the path"
+    )]
     socket: PathBuf,
 }
 
@@ -25,8 +28,10 @@ impl Drop for Daemon {
     }
 }
 
-// The timeout panic path cannot wait on the child; the test process exits and reaps it.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the timeout panic path cannot wait on the child; the test process exits and reaps it"
+)]
 fn spawn_daemon(socket: &std::path::Path, agent_dir: &std::path::Path) -> Daemon {
     let binary = env!("CARGO_BIN_EXE_pa-daemon");
     let child = pa_types::platform::test_isolation::TestState::for_agent_dir(agent_dir)
@@ -65,7 +70,10 @@ struct Client {
     writer: UnixStream,
 }
 
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each protocol-breadth binary carries the same client helpers and calls its own subset"
+)]
 impl Client {
     fn connect(socket: &std::path::Path) -> (Self, serde_json::Value) {
         // A previous supervisor in this fixture is force-killed at block exit.

@@ -49,13 +49,17 @@ struct Header {
 
 /// Serialize a whole-number `f64` as an integer, the way `JSON.stringify`
 /// prints it (`1789177896715`, not `1789177896715.0`).
-// serde's `serialize_with` hands the field by reference.
-#[allow(clippy::trivially_copy_pass_by_ref)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `serialize_with` hands the field by reference"
+)]
 fn js_number<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     if value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER {
-        // In range and whole: the cast is exact.
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "in range and whole: the cast is exact"
+        )]
         serializer.serialize_i64(*value as i64)
     } else {
         serializer.serialize_f64(*value)

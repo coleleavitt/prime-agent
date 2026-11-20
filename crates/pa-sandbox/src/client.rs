@@ -317,7 +317,10 @@ impl<T: SandboxTransport> PrimeSandboxClient<T> {
     /// response parsing.
     /// The TS module passes one options object; the argument count is the
     /// port's own seam, not over-decomposition material.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the TS module passes one options object; the argument count is the port's own seam"
+    )]
     pub(crate) async fn request_json<R, Parse>(
         &self,
         method: Method,

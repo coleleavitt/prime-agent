@@ -142,7 +142,10 @@ fn seed_log(addressed: &[String], improved: &[String]) -> String {
         let ts = iso_at(turn);
         let session = turn % 8;
         let trace_id = format!("{}{}", hex(session, 8), hex(turn, 24));
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the turn counter is small; the synthetic durations are exact in f64"
+        )]
         let duration = 800.0 + (turn % 400) as f64 + (turn % 7) as f64 / 8.0;
         lines.push(
             json!({
@@ -231,8 +234,10 @@ fn report_of(text: &str, dir: &Path, name: &str, min_cohort_n: u64, now: u64) ->
     build_learning_report(&days, min_cohort_n, now)
 }
 
-// One golden file, replayed scenario by scenario.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one golden file, replayed scenario by scenario"
+)]
 #[test]
 fn the_corpus_rolls_up_seals_and_reports_like_the_ts_product() {
     let expected = golden("corpus.json");
@@ -665,8 +670,10 @@ fn trajectory_windows_labels_and_prompt_helpers_match_the_ts_product() {
     );
 }
 
-// The TS generator's run sequence, step by step: each run sees the last's files.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the TS generator's run sequence, step by step: each run sees the last's files"
+)]
 #[test]
 fn the_trajectory_command_prints_and_stores_like_the_ts_product() {
     let expected = golden("trajectory-command.json");

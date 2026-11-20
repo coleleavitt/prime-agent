@@ -1,13 +1,6 @@
-// The Tier-C/D ruling (fleet-uniform, 2026-09-28) - this target's own
-// crate root: the same bounded-boundary disposition as src/lib.rs
-// (large_futures/too_many_lines/the cast family; details there).
-#![allow(
+#![expect(
     clippy::large_futures,
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "the Tier-C/D ruling (fleet-uniform, 2026-09-28) - this target's own crate root: the same bounded-boundary disposition as src/lib.rs (large_futures/too_many_lines/the cast family; details there)"
 )]
 
 //! Verifier for the input-latency lane's kernel/MCP posture (the operator
@@ -114,10 +107,10 @@ async fn wait_for_kernel_boot(
 /// the eager boot is still in flight waits for THAT boot and succeeds: the
 /// join memo serves one boot, never a second build, and the cell runs.
 #[tokio::test]
-// The std Mutex guard for LIVE_KERNEL_LOCK rides the awaits on purpose
-// (the lock's own doc above): the kernel-python env is process-global, so
-// the tests serialize their whole kernel lifetimes, not just their setup.
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the std Mutex guard for LIVE_KERNEL_LOCK rides the awaits on purpose (the lock's own doc above): the kernel-python env is process-global, so the tests serialize their whole kernel lifetimes, not just their setup"
+)]
 async fn a_kernel_needing_op_mid_boot_joins_the_in_flight_build_and_succeeds() {
     let Some(kernel_python) = kernel_python() else {
         return;
@@ -252,10 +245,10 @@ const CELL_COMPLETION_BOUND_MS: u64 = 4_000;
 /// open and succeeds instead of erroring (the registry's per-server lock
 /// joins both callers onto one open).
 #[tokio::test]
-// LIVE_KERNEL_LOCK held across the awaits on purpose (the lock's own doc
-// above): the kernel-python env is process-global, so the tests serialize
-// their whole kernel lifetimes.
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "LIVE_KERNEL_LOCK held across the awaits on purpose (the lock's own doc above): the kernel-python env is process-global, so the tests serialize their whole kernel lifetimes"
+)]
 async fn generic_mcp_servers_settle_in_the_background_and_first_use_joins_the_open() {
     let Some(kernel_python) = kernel_python() else {
         return;
@@ -360,10 +353,10 @@ async fn generic_mcp_servers_settle_in_the_background_and_first_use_joins_the_op
 /// Red on a runtime without the lane (the cell queues behind the
 /// listing); green with it.
 #[tokio::test]
-// LIVE_KERNEL_LOCK held across the awaits on purpose (the lock's own doc
-// above): the kernel-python env is process-global, so the tests serialize
-// their whole kernel lifetimes.
-#[allow(clippy::await_holding_lock)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "LIVE_KERNEL_LOCK held across the awaits on purpose (the lock's own doc above): the kernel-python env is process-global, so the tests serialize their whole kernel lifetimes"
+)]
 async fn the_first_python_cell_never_waits_behind_the_eager_mcp_status() {
     let Some(kernel_python) = kernel_python() else {
         return;

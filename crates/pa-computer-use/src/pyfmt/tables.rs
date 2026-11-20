@@ -5,7 +5,10 @@
 //! Regenerate with `python3 crates/pa-computer-use/scripts/gen_pyfmt_tables.py >
 //! crates/pa-computer-use/src/pyfmt/tables.rs` (run with the kernel's Python).
 
-#![allow(clippy::unreadable_literal)] // generated data, hex as CPython prints it
+#![expect(
+    clippy::unreadable_literal,
+    reason = "generated data, hex as CPython prints it"
+)]
 
 /// Inclusive code point ranges `str.isprintable()` rejects, sorted.
 pub(super) const NON_PRINTABLE: [(u32, u32); 701] = [

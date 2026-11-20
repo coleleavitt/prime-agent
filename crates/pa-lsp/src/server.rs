@@ -407,7 +407,7 @@ impl LspServer {
     }
 
     async fn start(&self) -> Result<Arc<RpcClient>, String> {
-        let spec = SpawnSpec {
+        let mut spec = SpawnSpec {
             command: self.config.command.clone(),
             args: self.config.args.clone(),
             env: self
@@ -418,6 +418,16 @@ impl LspServer {
                 .collect(),
             cwd: self.root.clone(),
         };
+        // A rustup proxy whose pinned toolchain lacks the binary starts it
+        // from a toolchain that has it (the probe runs rustup, off the runtime).
+        let (command, cwd, env) = (spec.command.clone(), spec.cwd.clone(), spec.env.clone());
+        if let Ok(Some(toolchain)) = tokio::task::spawn_blocking(move || {
+            crate::toolchain::proxy_override(&command, &cwd, &env)
+        })
+        .await
+        {
+            spec.env.push(toolchain);
+        }
         let (on_notification, on_request) = self.handlers();
         self.progress.restart();
         tracing::debug!(target: "pa_lsp::server", server = %self.name, "starting the language server");

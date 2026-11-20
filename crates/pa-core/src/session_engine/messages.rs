@@ -387,7 +387,7 @@ pub fn create_async_bash_completion_message(
     exit_code: i64,
     timestamp: u64,
 ) -> pa_types::session::CustomMessage {
-    create_async_bash_completion_message_with_output(pid, command, exit_code, None, timestamp)
+    create_async_bash_completion_message_with_output(pid, command, exit_code, None, None, timestamp)
 }
 
 /// [`create_async_bash_completion_message`] plus the end of the command's output
@@ -399,6 +399,7 @@ pub fn create_async_bash_completion_message_with_output(
     command: &str,
     exit_code: i64,
     output: Option<&BashCompletionOutput>,
+    duration_ms: Option<u64>,
     timestamp: u64,
 ) -> pa_types::session::CustomMessage {
     // TS `JSON.stringify(details.command)`: the quoted, escaped command.
@@ -412,11 +413,18 @@ pub fn create_async_bash_completion_message_with_output(
         custom_type: ASYNC_BASH_COMPLETION_CUSTOM_TYPE.to_string(),
         content: UserContent::Text(content),
         display: true,
-        details: Some(serde_json::json!({
-            "pid": pid,
-            "command": command,
-            "exitCode": exit_code,
-        })),
+        details: Some({
+            let mut details = serde_json::json!({
+                "pid": pid,
+                "command": command,
+                "exitCode": exit_code,
+            });
+            // The transcript row shows how long the command ran.
+            if let Some(duration_ms) = duration_ms {
+                details["durationMs"] = serde_json::json!(duration_ms);
+            }
+            details
+        }),
         timestamp,
         rest: serde_json::Map::default(),
     }
@@ -434,7 +442,10 @@ pub struct BackgroundCellCompletion {
     pub error: Option<String>,
     /// What the cell printed after it was moved (its last characters).
     pub output: String,
+    /// How long the cell ran, from its start (not from the move).
     pub duration_ms: u64,
+    /// The cell's first code line, for the transcript row.
+    pub code: Option<String>,
 }
 
 /// The row a finished background cell is delivered as: `[cell-done <id> ok]`
@@ -474,6 +485,9 @@ pub fn create_background_cell_message(
             "cellId": completion.cell_id,
             "status": completion.status,
             "durationMs": completion.duration_ms,
+            "code": completion.code,
+            // Cancelled is stopped, not failed (the transcript's tone).
+            "stopped": completion.error.as_deref() == Some("cancelled"),
         })),
         timestamp,
         rest: serde_json::Map::default(),
@@ -1207,6 +1221,7 @@ state
                 error: None,
                 output: "built\n".to_string(),
                 duration_ms: 12_340,
+                code: Some("await build()".to_string()),
             },
             0,
         );
@@ -1299,6 +1314,7 @@ state
                 "make test",
                 1,
                 Some(&output),
+                None,
                 0,
             );
             match message.content {

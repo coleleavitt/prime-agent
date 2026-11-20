@@ -2,22 +2,9 @@
 //! creates must join the first instead of both initializing the session.
 //! The race window is the restore's `spawn_blocking` file scan: the driver
 //! pads the session file so the scan holds the first create open.
-#![allow(clippy::large_futures)]
-// 64-bit-only targets; the narrowing casts sit at bounded OS boundaries.
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
+#![expect(
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-// Fn length is a style gate, not correctness.
-#![allow(clippy::too_many_lines)]
-// API-shape opinions, not defects; the surfaces are deliberate.
-#![allow(
-    clippy::unnecessary_wraps,
-    clippy::zero_sized_map_values,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names
+    reason = "64-bit-only targets; the narrowing casts sit at bounded OS boundaries"
 )]
 #![cfg(unix)]
 

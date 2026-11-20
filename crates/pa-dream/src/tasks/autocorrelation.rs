@@ -44,7 +44,10 @@ impl Autocorrelation {
 
 /// Bin width `h = 1 / (2n)`.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "grid sizes sit far below 2^53, so the conversion is exact"
+)]
 pub fn bin_width(n: usize) -> f64 {
     (2.0 * SUPPORT_HALF_WIDTH) / n as f64
 }
@@ -138,7 +141,10 @@ fn move_mass(weights: &mut [f64], step_scale: f64, count: usize, rng: &mut Seede
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "weight-vector lengths sit far below 2^53, so the index math is exact"
+)]
 fn smooth_or_sharpen(weights: &mut [f64], step_scale: f64, rng: &mut SeededRng) {
     let n = weights.len();
     let center = rng.next_int(n);
@@ -271,7 +277,10 @@ impl ScoredTask for Autocorrelation {
         };
         let n = self.n;
         if let Some(raw_n) = record.get("n") {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "grid sizes sit far below 2^53, so comparing through f64 is exact"
+            )]
             if raw_n.as_f64() != Some(n as f64) {
                 return Err(ArtifactShapeError(format!(
                     "autocorrelation artifact must have n = {n}"

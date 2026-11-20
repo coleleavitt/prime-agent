@@ -7,9 +7,6 @@
 //! (`examples/plugins/command-guard/check.sh` builds it and runs this).
 //! Its own test binary: installation is process-global.
 
-// Pedantic-gate dispositions as pa-core's tests (large_futures).
-#![allow(clippy::large_futures)]
-
 use std::sync::Arc;
 
 use pa_core::features::{HostRequestObservation, SessionFeature, SessionFeatureContext};

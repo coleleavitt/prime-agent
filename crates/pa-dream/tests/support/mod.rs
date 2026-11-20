@@ -1,6 +1,6 @@
 //! Shared builders for the ported TS tests.
 
-#![allow(dead_code)] // each test binary uses a subset
+#![expect(dead_code, reason = "each test binary uses a subset")]
 
 pub mod spans;
 pub mod stub;

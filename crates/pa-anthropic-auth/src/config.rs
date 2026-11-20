@@ -165,8 +165,10 @@ fn parse_quota(quota: &serde_json::Map<String, serde_json::Value>) -> QuotaPolic
         enabled: quota.get("enabled").and_then(serde_json::Value::as_bool) != Some(false),
         check_interval_ms: number(quota.get("checkIntervalMinutes")).map_or(
             defaults.check_interval_ms,
-            #[allow(clippy::cast_possible_truncation)]
-            // minutes from a JSON number, floored at one by the policy
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "minutes from a JSON number, floored at one by the policy"
+            )]
             |minutes| (minutes.max(1.0) * 60_000.0) as i64,
         ),
         minimum_remaining_five_hour: minimum_for(
@@ -186,8 +188,11 @@ fn parse_quota(quota: &serde_json::Map<String, serde_json::Value>) -> QuotaPolic
         refresh_every_n_requests: number(quota.get("refreshEveryNRequests"))
             .filter(|every| *every > 0.0)
             .map_or(0, |every| {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                // a positive request count from a JSON number, floored
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "A positive request count from a JSON number, floored"
+                )]
                 let every = every.floor() as u64;
                 every
             }),

@@ -1,12 +1,8 @@
-// large_futures: stack futures on hot paths by design. too_many_lines: style gate
-// only. Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries.
-#![allow(
+#![expect(
     clippy::large_futures,
     clippy::too_many_lines,
-    clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "large_futures: stack futures on hot paths by design. too_many_lines: style gate only. Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries"
 )]
 
 //! End-to-end verifier for the clipboard/auth/update command group: a scripted
@@ -145,7 +141,6 @@ fn graceful_shutdown(socket: &Path) {
     let _ = reader.read_line(&mut response);
 }
 
-#[allow(clippy::zombie_processes)]
 fn spawn_supervisor(dir: &Path) -> Supervisor {
     let socket = dir.join("daemon.sock");
     let agent_dir = dir.join("agent");
@@ -556,7 +551,10 @@ impl UpdateCommands for ScriptedUpdate {
 }
 
 /// The interactive options over one attached scripted session, hooks injected.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the interactive options take every injected hook as its own argument, as the options builder does"
+)]
 fn command_options(
     socket: &Path,
     dir: &Path,

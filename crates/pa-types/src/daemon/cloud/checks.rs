@@ -80,7 +80,10 @@ pub(super) fn optional_string(
 /// TS `expectInteger`: `Number.isInteger` over the parsed `f64`, so the
 /// valid JS spellings (`1.0`, `1e0`, integers beyond i64 or 2^53) pass
 /// exactly as they do through `JSON.parse`.
-#[allow(clippy::cast_precision_loss)] // the 0/1 bounds are exact in f64
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the 0/1 bounds are exact in f64"
+)]
 pub(super) fn expect_integer(value: Option<&Value>, label: &str, minimum: i64) -> Option<String> {
     match value.and_then(Value::as_f64) {
         Some(number) if super::js_number::is_js_integer(number) && number >= minimum as f64 => None,
