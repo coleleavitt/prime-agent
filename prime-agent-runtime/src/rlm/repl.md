@@ -61,7 +61,7 @@ unknown-type protocol error.
 | `detach` | `{"type":"detach","id"?:str}` — no reply; moves the running cell to the background (see Detach) |
 | `host_reply` | `{"type":"host_reply","id":str,"data":{"status":"ok","result":{...}}}` or an error envelope — no reply |
 | `snapshot` | `{"type":"snapshot","id":str,"path":str,"manifest_path":str,"max_bytes"?:int,"max_variable_bytes"?:int,"prune_oversized"?:bool,"budget_ms"?:int}` |
-| `restore` | `{"type":"restore","id":str,"path":str}` |
+| `restore` | `{"type":"restore","id":str,"path":str,"max_bytes"?:int,"max_variable_bytes"?:int}` |
 | `list_names` | `{"type":"list_names","id":str}` |
 | `mcp_status` | `{"type":"mcp_status","id":str,"servers":[str,...],"timeout_ms"?:number}` — host-side view query: per-server tool listing (opens each server on demand, bounded by `timeout_ms` per server; default 10s); the `done` frame carries `connections: [{server, tools: [{name, description}] | null, error: str | null}]` |
 | `bash_activity` | `{"type":"bash_activity","id":str,"action":"list"|"tail"|"kill","activityId"?:str,"lines"?:int}` — out-of-band even during a running cell; tail lines 1–200, response capped at 16 KiB; opaque IDs resolve only against this kernel’s handles |
@@ -277,9 +277,18 @@ moved to the background (cell <id>) ...]`) and `done` with `status:"ok"`, and
 the next request runs while the cell keeps running on the loop. What the
 moved cell prints from then on is held (its last 4,000 characters) instead of
 streaming; when it ends, a `cell.completed` host request reports `{cellId,
-status: "ok"|"error", result?, error?, output, durationMs}` (see Background
+status: "ok"|"error", result?, error?, output, durationMs, code?}` (see Background
 notice requests). Code of the moved cell stays attributed to it: a `bash()` it
-starts and awaits is its own, so no separate completion notice follows.
+starts and awaits is its own, so no separate completion notice follows, and a
+`timeout` on that command no longer moves it to the background a second time
+(the cell waits; its notice carries the command's result).
+
+A cell that waits in the foreground is refused before it runs (`cell_wait`:
+a sleep of 25 s or more, any sleep in `while True`, a 10 s sleep in another
+loop, a `range` loop whose sleeps reach 60 s; code inside a function, lambda
+or class does not count). It fails with `SleepRefusalError` and runs no line;
+`# pa: allow-sleep` in the cell or `PI_BASH_ALLOW_SLEEP=1` at kernel start
+lets it through.
 
 The frame is applied on the loop thread, and only within 2 s of its arrival:
 a cell that blocks the loop in synchronous code cannot be moved, and by the
@@ -470,14 +479,15 @@ Ordinary async host requests (`host_request`) that hand the session a notice
 for the model. The host queues each as a custom row on the steering lane: a
 running turn takes it at its next boundary, an idle session starts a turn.
 
-- `bash.completed {pid, command, exitCode, outputTail?, outputBytes?}`: a
+- `bash.completed {pid, command, exitCode, outputTail?, outputBytes?, outputPath?, durationMs?}`: a
   detached `bash()` command finished and nothing read its result. The tail
   is the output's last 20 lines (at most 2,000 characters), read without
   consuming the result; `outputBytes` counts every byte the command wrote.
   The row is `[bash-done pid:N exit:M]`. `bash.consumed {pid, command}`
   withdraws a row not yet delivered.
-- `cell.completed {cellId, status, result?, error?, output, durationMs}`: a
-  cell moved to the background (`detach`) ended. The row is `[cell-done <id>
+- `cell.completed {cellId, status, result?, error?, output, durationMs, code?}`: a
+  cell moved to the background (`detach`) ended. `durationMs` runs from the
+  cell's start; `code` is its first code line (the transcript row's label). The row is `[cell-done <id>
   ok|error] the background cell finished after Ns` with the result or error
   and the output fenced.
 - `monitor.event {monitorId, description, lines, dropped, end?}`: one batch
@@ -487,6 +497,23 @@ running turn takes it at its next boundary, an idle session starts a turn.
   code?, error?, events, lines}` (`closed`: a `url=` monitor's WebSocket ended,
   `code` its close code). Batches of a monitor whose row is still queued merge into
   it. The row is `[monitor <id> "<description>"] N new lines`.
+
+### Rules requests
+
+`rlm.rules` (`rules.py`) is a thin client of the host's `rules` feature
+(`crates/pa-rules`); every call is one ordinary `host_request`, answered with a
+JSON object or `{"error", "code"}`, which the client raises as
+`RulesError(message, code=...)`. A build without the feature answers the
+standard unregistered-request error.
+
+| `type` | payload | answer |
+|---|---|---|
+| `rules.search` | `{query}` | `{rules: [summary]}` (at most 20) |
+| `rules.show` | `{id}` | one rule: summary, `review`, `bad`, `good`, `yaml`, `stats`, `lifecycle` (its recorded state changes) |
+| `rules.add` | `{yaml, scope: "user" \| "project"}` | `{id, path, state: "draft", action, dryRun: {findings, sample}, baseline}`; refused with `invalid_rule`, `self_test_failed`, `already_exists` |
+| `rules.stats` | `{}` | `{rules: [{id, action, state, origin, hits, refusals, overrides, lastHitMs}], unloaded, errors}` |
+| `rules.promote` | `{id, reason?}` | `{id, from, to: "enforced", by, reason, counts, action}`; refused with `not_found`, `builtin` (a built-in rule is the user's), `unchanged` |
+| `rules.retire` | `{id, reason}` | `{id, from, to: "retired", by, reason, counts, action}`; same refusals, `invalid_request` without a reason |
 
 ### Computer-use requests
 

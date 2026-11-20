@@ -10,9 +10,6 @@ use pa_core::features::SessionFeature;
 
 /// The features this build enables, in installation order.
 #[must_use]
-// One cfg-gated push per feature crate (attributes on `vec!` elements are
-// not stable); with every feature compiled out nothing is pushed.
-#[allow(unused_mut, clippy::vec_init_then_push)]
 pub fn enabled_features() -> Vec<Arc<dyn SessionFeature>> {
     let mut features: Vec<Arc<dyn SessionFeature>> = vec![
         #[cfg(feature = "recall")]
@@ -77,6 +74,17 @@ pub fn enabled_features() -> Vec<Arc<dyn SessionFeature>> {
     // Quality guards (crates/pa-guards): the slop guard on each cell's file
     // writes (appended to the result the model sees) and the self-continuation
     // decision at agent stop (keeps the agent going when it stalled).
+    // The rule store (crates/pa-rules): bash, cell and host-request rules
+    // before they run, code rules over the lines a write changed, and the
+    // `rules.*` host requests behind `rlm.rules`.
+    // It also decides whether a built-in check that fired acts (the
+    // `CheckPolicy` pa-guards consults).
+    #[cfg(feature = "rules")]
+    {
+        let rules = Arc::new(pa_rules::RulesFeature::new());
+        pa_core::features::checks::set_check_policy(Arc::clone(&rules) as _);
+        features.push(rules);
+    }
     #[cfg(feature = "guards")]
     features.push(Arc::new(pa_guards::GuardsFeature::new()));
     features
@@ -154,6 +162,7 @@ impl InstalledFeatures {
 #[must_use]
 pub fn install_enabled_features() -> InstalledFeatures {
     install_trust_gates();
+    install_feature_registries();
     pa_core::features::install(enabled_features());
     // `WorktreeCreate`/`WorktreeRemove` command hooks replace git for
     // managed worktrees when configured.
@@ -225,7 +234,7 @@ fn install_crash_record(trace: Option<pa_trace::RecorderHandle>) {
 /// run behind workspace trust: the project's `.mcp.json` server commands
 /// (always; each server also needs its own approval), (feature `plugins`)
 /// `.prime/agent/plugins/`, (feature `lsp`) the project's `.lsp.json`
-/// server commands. Idempotent; no I/O.
+/// server commands, (feature `rules`) the project's `.prime/rules/`. Idempotent; no I/O.
 pub fn install_trust_gates() {
     pa_core::workspace_trust::register_gated_project_file(
         pa_core::mcp::MCP_JSON_FILE,
@@ -236,11 +245,32 @@ pub fn install_trust_gates() {
         pa_lsp::config::PROJECT_CONFIG_FILE,
         "language servers",
     );
+    #[cfg(feature = "rules")]
+    pa_core::workspace_trust::register_gated_project_file(
+        pa_rules::PROJECT_RULES_DIR,
+        "project rules",
+    );
     #[cfg(feature = "plugins")]
     pa_core::workspace_trust::register_gated_project_dir(
         pa_plugins::PLUGINS_DIR,
         "WebAssembly plugins",
     );
+}
+
+/// Register what the enabled features publish in pa-core's process-wide
+/// registries: (feature `guards`) pa-guards' checks as named built-in
+/// checks (the rule store lists and relaxes them), (feature `rules`) the
+/// `rule` refinement kind (a mechanical correction proposes a rule).
+/// Idempotent; no I/O.
+pub fn install_feature_registries() {
+    #[cfg(feature = "guards")]
+    for check in pa_guards::builtin_checks() {
+        pa_core::features::checks::register_builtin_check(check);
+    }
+    #[cfg(feature = "rules")]
+    pa_core::refinement::extension::register_refinement_extension(Arc::new(
+        pa_rules::RuleProposals::new(),
+    ));
 }
 
 /// Install the enabled features' provider credential sources and request
@@ -401,6 +431,8 @@ mod tests {
             "observer",
             #[cfg(feature = "advisor")]
             "advisor",
+            #[cfg(feature = "rules")]
+            "rules",
             #[cfg(feature = "guards")]
             "guards",
         ];

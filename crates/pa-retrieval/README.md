@@ -15,7 +15,11 @@ curated view over every memory store, for every session.
   `harness_state.json`, and the one-shot `targetsFingerprints` backfill runs (sentinel-gated).
 - The tick, run at every agent stop on its own thread (one at a time): the feedback tap (new records of
   `refinement_history.jsonl` and `local_refinement_history.jsonl`), the user- and self-correction taps (the newest
-  session transcript and `digest_memories.jsonl`), the memory upserts and removals of new records with their
+  session transcript and `digest_memories.jsonl`), the refinement feed (`refine_feed`: the newest top-level
+session's new user corrections, with the tool call each corrected and the fix, queued for the next refinement through
+`pa_core::refinement::corrections`; at most 5 per pass; `PRIME_AGENT_REFINE_CORRECTIONS=0` turns it off; self
+corrections are not queued, since the self-correction tap reads `toolCall`-role rows that transcripts do not have),
+the memory upserts and removals of new records with their
   admission-time novelty, periodic compaction, and the save.
 - The brain (`src/brain/`):
   - the corpus: global and every session's local harness memories, every project's auto-memory files, personal
@@ -63,8 +67,8 @@ curated view over every memory store, for every session.
 
 `RetrievalFeature` (`new`, the `SessionFeature` implementation); the retriever: `Reranker`, `FlyRagReranker`
 (including `learned_prior`), `BasicReranker`, `Bm25Index`, `Signal`, `extract_signals`, `Candidate`, `OfferId`,
-`Outcome`, `Query`, `Ranked`, `RerankResult`, `Result`, `RetrievalError`, and the `bm25`, `flyrag`, `signal` modules.
-The handle, taps, seed, backfill, tick and brain are private.
+`Outcome`, `Query`, `Ranked`, `RerankResult`, `Result`, `RetrievalError`, and the `bm25`, `flyrag`, `signal` modules;
+`feed_refinement(agent_dir)` (the tick's refinement feed, one pass). The handle, taps, seed, backfill, tick and brain are private.
 
 ## Dependencies
 
@@ -84,7 +88,8 @@ the silent-failure classifier the self-correction tap reads, the harness-state f
 
 Under `<agentDir>/harness/`: `retrieval_state.json` (the reranker), `retrieval_novelty.jsonl` (one row per memory
 create/update the tick saw), the cursors `retrieval_memory_sync.cursor`, `retrieval_memory_sync_local.cursor`,
-`feedback_tap.cursor`, `feedback_tap_local.cursor`, `user_correction_tap.cursor`, `self_correction_tap.cursor`, the
+`feedback_tap.cursor`, `feedback_tap_local.cursor`, `user_correction_tap.cursor`, `self_correction_tap.cursor`,
+`refine_feed_cursors.json` (one byte offset per transcript), the
 backfill sentinel `targets_fingerprints_backfill.done`, `brain_demoted.json` (memory ids already demoted as
 superseded) and the run marker `brain_synthesis.lock`; the backfill also adds `targetsFingerprints` to memory entries
 of `harness_state.json`, and the brain owns its `memoryControls` and `memorySynthesis` keys. It reads, never writes,

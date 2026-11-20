@@ -250,27 +250,27 @@ pub(crate) fn tool_call_hooks(
                 .map(|feature| {
                     isolate_hook(
                         "after_tool_call",
-                        feature.after_tool_call(&context, &observation),
+                        feature.review_tool_result(&context, &observation),
                     )
                 })
                 .collect();
             let notes = notes.clone();
             let mut blocks = call.result.content;
             Box::pin(async move {
-                let mut appended: Vec<String> = futures::future::join_all(pending)
-                    .await
-                    .into_iter()
-                    .flatten()
-                    .collect();
+                let reviewed = futures::future::join_all(pending).await;
+                let is_error = reviewed.iter().any(|note| note.is_error);
+                let mut appended: Vec<String> =
+                    reviewed.into_iter().filter_map(|note| note.text).collect();
                 // Notes from the host requests this call's cells sent come
                 // after the features' own notes on the call.
                 appended.extend(notes.take());
-                if appended.is_empty() {
+                if appended.is_empty() && !is_error {
                     return Ok(None);
                 }
                 blocks.extend(appended.into_iter().map(ToolResultContent::text));
                 Ok(Some(AfterToolCallResult {
                     content: Some(blocks),
+                    is_error: is_error.then_some(true),
                     ..AfterToolCallResult::default()
                 }))
             })

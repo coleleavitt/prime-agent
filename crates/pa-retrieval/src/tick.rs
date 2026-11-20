@@ -137,6 +137,18 @@ pub(crate) fn run(agent_dir: &Path, handle: &RerankerHandle) {
         }
     }
 
+    // User corrections as explicit input to the next refinement (the
+    // refiner can turn a mechanical one into a rule).
+    match crate::refine_feed::feed_refinement(agent_dir) {
+        Ok(0) => {}
+        Ok(queued) => {
+            tracing::info!(target: "pa_daemon::retrieval", queued, "queued user corrections for the next refinement");
+        }
+        Err(err) => {
+            tracing::warn!(target: "pa_daemon::retrieval", %err, "queuing corrections for refinement failed");
+        }
+    }
+
     if let Err(err) = handle.save() {
         tracing::warn!(
             target: "pa_daemon::retrieval",

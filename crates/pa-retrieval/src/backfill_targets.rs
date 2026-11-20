@@ -279,7 +279,6 @@ fn now_iso_best_effort() -> String {
 /// The civil calendar conversion from Howard Hinnant's "date"
 /// algorithms — unix-epoch days to (year, month, day). Correct for
 /// all dates after 1970.
-#[allow(clippy::many_single_char_names)]
 #[expect(
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,

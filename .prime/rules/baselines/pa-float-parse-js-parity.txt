@@ -1,0 +1,21 @@
+# Baseline for rule `pa-float-parse-js-parity`: findings already in the tree when it was written.
+# `prime-agent rules check` fails only on findings not listed here; `prime-agent rules baseline pa-float-parse-js-parity` rewrites it.
+# <path>\t<fingerprint>\t<line>\t<excerpt>
+crates/pa-ai/src/utils_inner/json_parse.rs	86ea03cbba06dfb1	210	serde_json::from_str::<f64>(candidate)
+crates/pa-ai/src/utils_inner/json_parse.rs	86ea03cbba06dfb1	214	serde_json::from_str::<f64>(candidate)
+crates/pa-ai/src/utils_inner/json_parse.rs	86ea03cbba06dfb1	226	serde_json::from_str::<f64>(candidate)
+crates/pa-ai/src/utils_inner/stream_failure/http_retry.rs	71bb4904a7105972	21	value.parse::<f64>()
+crates/pa-ai/src/utils_inner/stream_failure/http_retry.rs	db4f7ec2a2e3df85	30	raw.parse::<f64>()
+crates/pa-anthropic-auth/src/cache_touch/send.rs	b89bbde5d6946e30	137	value.trim().parse::<f64>()
+crates/pa-anthropic-auth/src/cachekeep.rs	cdb689686c86f144	85	text.parse::<f64>()
+crates/pa-anthropic-auth/src/pi/account_commands.rs	7eec5a9c2af96b91	216	text.parse::<f64>()
+crates/pa-anthropic-auth/src/quota.rs	750f0476c81a3fd4	511	value.trim().parse::<f64>()
+crates/pa-cli/src/args_cc.rs	6b708a7910720688	324	text.trim().parse::<f64>()
+crates/pa-core/src/agent_traces/http.rs	7c634e0de9b652fa	175	value.parse::<f64>()
+crates/pa-core/src/session_engine/usage_limit.rs	2f0fd491dbcf8712	56	value.parse::<f64>()
+crates/pa-core/src/swarm_eval.rs	7807cb4bad277cdf	305	raw .parse::<f64>()
+crates/pa-core/src/swarm_eval.rs	7807cb4bad277cdf	325	raw .parse::<f64>()
+crates/pa-ravo/src/gate.rs	c1edfb6bce564335	569	trimmed.parse::<f64>()
+crates/pa-ravo/src/run/mod.rs	4c9aa8c17d480de1	746	text.trim().parse::<f64>()
+crates/pa-tui/src/mermaid/render/js_number.rs	1df756f58d7e92da	38	s.parse::<f64>()
+crates/pa-tui/src/session_ui/settings.rs	fdd0f43533353cad	402	value .parse::<f64>()

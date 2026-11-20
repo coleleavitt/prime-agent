@@ -268,7 +268,7 @@ impl TrustInputs {
         // one-file tree).
         for (path, label) in super::gated_project_files() {
             let root = cwd.join(path);
-            if root.is_file() {
+            if root.is_file() || dir_has_entries(&root) {
                 trees.push((
                     GatedItem::ProjectFile {
                         path: path.to_string(),

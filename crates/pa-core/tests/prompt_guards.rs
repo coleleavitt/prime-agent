@@ -1,13 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures/too_many_lines/casts).
-#![allow(
-    clippy::large_futures,
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-
 //! Prompt guard tests: cache safety (static layers never contain dynamic content; the cached prefix
 //! is byte-identical across sessions) and tool surface (the core layer's documented tools match the
 //! real registered surface; a tool change without a prompt update fails here).
@@ -345,6 +335,8 @@ fn prompt_token_for_host_request(request: &str) -> Option<String> {
             "plan.exit" => "rlm.exit_plan_mode",
             // `rlm.lsp.*` (the pa-lsp feature crate's request table).
             lsp if lsp.starts_with("lsp.") => "rlm.lsp",
+            // `rlm.rules.*` (the pa-rules feature crate's request table).
+            rules if rules.starts_with("rules.") => "rlm.rules",
             "agent_observe.session_messages" => "rlm.session.messages",
             other => other,
         }
@@ -465,7 +457,7 @@ fn registered_host_requests() -> BTreeSet<String> {
 /// Feature crates whose host requests are model-facing `rlm` functions,
 /// each with the source file that holds its request table (string
 /// constants). Their requests are documented like the native ones.
-const FEATURE_REQUEST_TABLES: &[&str] = &["pa-lsp/src/requests.rs"];
+const FEATURE_REQUEST_TABLES: &[&str] = &["pa-lsp/src/requests.rs", "pa-rules/src/requests.rs"];
 
 fn feature_host_requests() -> BTreeSet<String> {
     let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))

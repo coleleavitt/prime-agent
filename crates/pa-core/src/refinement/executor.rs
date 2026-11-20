@@ -35,6 +35,9 @@ pub struct RefineOptions {
     /// The session's read-only package overlay (upstream #2298): the apply
     /// refuses update/delete edits against its entries.
     pub package_state: Option<std::sync::Arc<HarnessState>>,
+    /// Captured corrections the refiner receives as explicit input
+    /// ([`super::corrections`]); empty for most runs.
+    pub corrections: Vec<super::corrections::QueuedCorrection>,
 }
 
 /// A planned refinement awaiting application.
@@ -421,6 +424,12 @@ pub async fn plan_refinement(
             sections.push(format!(
                 "<user_refine_instructions>\n{instructions}\n</user_refine_instructions>"
             ));
+        }
+        if let Some(corrections) = super::corrections::prompt_section(&options.corrections) {
+            sections.push(corrections);
+        }
+        if let Some(guidance) = super::extension::planner_guidance() {
+            sections.push(guidance);
         }
         sections.push(
             "Return only JSON edits. If no useful edit is justified, return an empty edits array with a rationale."

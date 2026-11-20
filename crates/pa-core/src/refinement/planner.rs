@@ -190,7 +190,9 @@ pub fn normalize_refinement_proposal(value: &serde_json::Value) -> RefinementPro
         .iter()
         .filter_map(|edit| {
             edit.as_object()?;
-            serde_json::from_value::<RefinementEdit>(edit.clone()).ok()
+            let mut edit = edit.clone();
+            super::extension::lift_extension_kind(&mut edit);
+            serde_json::from_value::<RefinementEdit>(edit).ok()
         })
         .collect();
     RefinementProposal {
@@ -234,6 +236,22 @@ fn slug(raw: &str, fallback: &str) -> String {
 
 /// Validation errors mirror the TS messages exactly.
 fn validate_edit(edit: &RefinementEdit, computed_id: Option<&str>) -> Option<String> {
+    // An extension edit is validated by its extension
+    // (`super::extension::validate_extension_edits`); structurally it is a
+    // create with content.
+    if let Some(kind) = super::extension::extension_kind(edit) {
+        if edit.action != Some(RefinementAction::Create) {
+            return Some(format!("a {kind} edit is a create"));
+        }
+        if edit
+            .content
+            .as_deref()
+            .is_none_or(|content| content.trim().is_empty())
+        {
+            return Some(format!("a {kind} edit requires content"));
+        }
+        return None;
+    }
     let Some(action) = edit.action else {
         return Some("unsupported action".to_string());
     };
@@ -480,6 +498,11 @@ pub fn apply_refinement_proposal(
     let mut proposal_modified_keys: std::collections::HashSet<String> =
         std::collections::HashSet::default();
     for edit in &proposal.edits {
+        // Extension edits never enter the harness store (see
+        // `super::extension`).
+        if super::extension::extension_kind(edit).is_some() {
+            continue;
+        }
         let computed_id = computed_edit_id(edit);
         let id = computed_id.clone().unwrap_or_default();
         let validation_error = validate_edit(edit, computed_id.as_deref());

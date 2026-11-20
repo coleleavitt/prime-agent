@@ -493,11 +493,11 @@ fn a_job_spawn_does_not_copy_the_host() {
 fn spawn_bench_summary(mut samples: Vec<Duration>) -> String {
     samples.sort();
     let at = |q: f64| {
-        // Truncation is intended: an index into the sorted samples.
-        #[allow(
+        #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            clippy::cast_precision_loss
+            clippy::cast_precision_loss,
+            reason = "truncation is intended: an index into the sorted samples"
         )]
         let index = ((samples.len() as f64 * q) as usize).min(samples.len() - 1);
         samples[index].as_secs_f64() * 1000.0

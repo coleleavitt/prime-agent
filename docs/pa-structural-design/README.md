@@ -18,7 +18,7 @@ rlm.outline(path: str | list[str], *, depth: int = 2) -> OutlineResult
 rlm.zoom(path: str, symbol: str | list[str], *, scope: str | None = None, callgraph: bool = False) -> ZoomResult
     # { "symbol", "range": [l0,l1], "signature", "doc", "body",
     #   "callers": [{"file","line","snippet"}], "callees": [...] }  # callers/callees only when callgraph=True;
-                                                                    # delegates to codegraph MCP internally
+                                                                    # delegates to codeflow internally
     # On ambiguity: raises AmbiguousSymbolError with .candidates
 
 rlm.edit_symbol(path: str, symbol: str, *, op: str, content: str | None = None, scope: str | None = None)
@@ -37,7 +37,7 @@ rlm.ast_grep(pattern: str, *, lang: str, rewrite: str | None = None,
 
 **Non-goals.** No background index, no semantic search lane (fruit-fly RAG already handles memory search; AFT's
 semantic/trigram lane is out of scope — ripgrep via `bash()` stays the code-grep path). No call-graph implementation
-(codegraph MCP already serves it; `zoom(callgraph=True)` delegates). No `apply_patch`, no `aft_inspect`, no
+(codeflow already serves it; `zoom(callgraph=True)` delegates). No `apply_patch`, no `aft_inspect`, no
 `aft_conflicts`, no `aft_move`/`aft_delete` (bash + mv/rm already fine; `file_history` tracks edit undo). No
 tool-provider role, no Subc, no AFT binary resolution.
 
@@ -176,9 +176,9 @@ wrap in our `StructuralAstGrepRequest` shape. Not a workspace-root dep; gated be
 
 ## 7. Overlap with existing — must not duplicate
 
-- **codegraph MCP** (`~/.prime/agent/settings.json` → `mcpServers.codegraph`) is the authoritative call-graph /
-  xref provider. `rlm.zoom(callgraph=True)` MUST delegate to it, not re-implement graph traversal. The pa-structural
-  handler forwards callers/callees via MCP in-process (same way other MCP tools are reached); no second call graph.
+- **codeflow** (the `codeflow` skill: `codeflow.cfg(path, name, callers=N, callees=N)`, `refs=True`) is the
+  authoritative call-graph / xref provider (2026-11-20: it replaced the external call-graph MCP this section first
+  named). `rlm.zoom(callgraph=True)` MUST delegate to it, not re-implement graph traversal; no second call graph.
 - **file_history** (`pa_core::file_history`, `crates/pa-core/src/file_history/`) owns edit undo and the
   content-addressed snapshot layer. `edit_symbol` and `organize_imports` MUST call `file_history::before_write` /
   `after_write` the same way the `edit` skill does. `/rewind` then restores structural edits for free.
@@ -247,5 +247,5 @@ and Gamma then stack on top. Each team commits to its own worktree; the parent c
    make its lib surface `pub`, then depend on `agent-file-tools` as a Rust lib crate. This design assumes **no**.
    Rationale: AFT's lib is deeply `pub(crate)`, it ships its own daemon (subc), its own call-graph store, its own
    backup system; making it `pub` upstream is 3-6 months of upstream negotiation, duplicates infrastructure we
-   already have (codegraph, file_history, pa-lsp), and couples us to CortexKit's release cadence. Writing a native
+   already have (codeflow, file_history, pa-lsp), and couples us to CortexKit's release cadence. Writing a native
    port is faster and cleaner. **Flag for parent to answer the user.**

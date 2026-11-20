@@ -19,6 +19,7 @@
 //! compaction and at the session's end; [`notice`] delivers a feature's
 //! notice to the model, waking an idle session.
 
+pub mod checks;
 mod confirm;
 mod events;
 mod isolate;
@@ -190,6 +191,16 @@ pub struct ToolResultObservation {
     /// Results of the same tool already in the session's context, this call
     /// excluded (a resumed session counts its restored history).
     pub earlier_results_of_tool: usize,
+}
+
+/// A feature's answer for a finished tool call
+/// ([`SessionFeature::review_tool_result`]): text appended to the result
+/// the model sees, and whether the result now reads as an error (the
+/// call's effect stays; the model is told it must fix it).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolResultNote {
+    pub text: Option<String>,
+    pub is_error: bool,
 }
 
 /// A kernel host request about to run (`bash.run`, `computer_use.click`,
@@ -435,6 +446,25 @@ pub trait SessionFeature: Send + Sync {
     ) -> FeatureFuture<Option<String>> {
         let _ = (context, result);
         Box::pin(async { None })
+    }
+
+    /// [`Self::after_tool_call`], optionally turning the result into an
+    /// error the model must address (a check over what the call wrote
+    /// failed). The session asks this one; the default answers with
+    /// [`Self::after_tool_call`] and marks nothing, so a feature implements
+    /// whichever it needs. Any feature's `is_error` marks the result.
+    fn review_tool_result(
+        &self,
+        context: &Arc<SessionFeatureContext>,
+        result: &ToolResultObservation,
+    ) -> FeatureFuture<ToolResultNote> {
+        let note = self.after_tool_call(context, result);
+        Box::pin(async move {
+            ToolResultNote {
+                text: note.await,
+                is_error: false,
+            }
+        })
     }
 
     /// Decide whether a tool call may run, after plan mode allowed it. Every

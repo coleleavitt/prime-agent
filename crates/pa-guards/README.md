@@ -31,7 +31,12 @@ Ported from the standalone `agent-guards` crate (extracted from jfc), whose
   `codeflow.tree` / `codeflow.cfg` / `rlm.lsp`; `# pa: allow-text-search` lets one through.
 - **Scaffold gate** (`scaffold_detector` + `work_quality`): scan the added lines
   of a change for stub patterns, weighted by severity, and block completion over a
-  threshold. Pure logic, **not wired** (see non-goals).
+  threshold. The completion gate is **not wired** (see non-goals).
+- **Scaffold reminder** (`scaffold_detector` after a write): the stub patterns of
+  medium severity or above (`todo!()`, `unimplemented!()`, placeholders, "not
+  implemented") on the lines a cell's write added (lines the committed blob did
+  not have) are listed in a reminder appended to the cell's result. The detector's
+  own pattern files never trip it.
 
 ## Non-goals
 
@@ -47,6 +52,8 @@ Ported from the standalone `agent-guards` crate (extracted from jfc), whose
 - `slop_guard::{run_all_checks_with_old, run_all_checks_scoped, SlopScope, format_report}`
 - `continuation::{decide, assistant_text_stalls, assistant_announces_action, ContinueMode, ContinueReason, TurnEnd}`
 - `scaffold_detector`, `work_quality::evaluate_work_quality`
+- `builtin_checks()` / `checks::{TEXT_SEARCH, SLOP, SCAFFOLD}`: the text-search refusal, the slop guard and the
+  scaffold detector as named built-in checks (`pa_core::features::checks`), their own functions unchanged
 
 ## Seams
 
@@ -55,6 +62,9 @@ Ported from the standalone `agent-guards` crate (extracted from jfc), whose
   and appends the findings to the result the model sees.
 - `SessionFeature::after_tool_call` also appends the steering reminders; the
   `review_tool_call` refusal of plain source writes is opt-in.
+- `pa_core::features::checks::decide` — the text-search refusal, the slop advice and the scaffold reminder ask the
+  installed check policy (the scaffold reminder hands it each reported line and the line above, where an
+  `allow-rule pa-guards-scaffold` override sits) (pa-rules' built-in rules) before they act; with none installed they act as before.
 - `SessionFeature::before_agent_stop` — runs the continuation decision over
   `last_assistant_message`; `Some(reason)` keeps the agent going.
 
@@ -62,7 +72,7 @@ Installed only when `pa-cli` is built with `--features guards` (on by default).
 
 ## Files
 
-`src/{lib,feature,slop_guard,scaffold_detector,work_quality,continuation,rust_lex,steer}.rs`.
+`src/{lib,checks,feature,slop_guard,scaffold_detector,work_quality,continuation,rust_lex,steer}.rs`.
 
 ## Telemetry
 

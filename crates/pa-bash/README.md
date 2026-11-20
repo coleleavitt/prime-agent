@@ -83,6 +83,8 @@ through the `prime-agent --prime-agent-bash-host` sidecar (`serve_stdio`).
 ## Public API
 
 - `check(&Script, &Allowances, &GuardContext) -> Result<(), Refusal>`;
+  `check_guard(GuardKind, &Script, &GuardContext)`: one guard's verdict, whatever the allowances (pa-rules' built-in
+  rules count and relax the guards with it);
   `Script`, `Allowances`, `GuardContext`, `GuardKind`, `Refusal`
 - `JobTable` (`new`, `set_sandbox`, `sandbox`, `set_output_dir`,
   `output_dir`, `kill_all`, `activity`, `inventory`), `JobSandbox`, `SpawnRequest`,

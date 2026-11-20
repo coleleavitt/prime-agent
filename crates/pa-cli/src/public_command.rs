@@ -225,6 +225,8 @@ pub fn handle_public_command(args: &[String]) -> PublicCommandResult {
         "dream" => handled_with_exit(crate::dream_command::run(&rest)),
         #[cfg(feature = "learning")]
         "learning" => handled_with_exit(crate::learning_command::run(&rest)),
+        #[cfg(feature = "rules")]
+        "rules" => handled_with_exit(crate::rules_command::run(&rest)),
         #[cfg(feature = "trace")]
         "trace" => handled_with_exit(crate::features::run_trace_reader(
             crate::features::TraceReader::Trace,

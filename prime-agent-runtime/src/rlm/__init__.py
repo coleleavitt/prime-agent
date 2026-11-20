@@ -40,6 +40,7 @@ from .worktree import enter_worktree, exit_worktree
 from .toolforge import ToolforgeRejected, ToolforgeSkill
 from .schedule import cron, schedule_wakeup
 from .memory import MemoryError, memory
+from .rules import RulesError, rules
 from .web import WebFetchResult, WebSearchHit, WebSearchResult, web_fetch, web_search
 
 _NOT_CALLABLE_MESSAGE = "'rlm' is not callable; spawn a child with: handle = await rlm.spawn('sub-task', name='worker')"
@@ -1453,6 +1454,7 @@ class _RLMNamespace:
 
     cron = cron
     memory = memory
+    rules = rules
 
     async def schedule_wakeup(
         self,
@@ -1513,6 +1515,7 @@ __all__ = [
     "RLMSpawnHandle",
     "RLMSubagent",
     "RLMSubagentActivity",
+    "RulesError",
     "create_session",
     "cron",
     "RefinementEvent",
@@ -1551,6 +1554,7 @@ __all__ = [
     "progress_note",
     "rename",
     "rlm",
+    "rules",
     "schedule_wakeup",
     "send_message",
     "send_user_message",

@@ -74,10 +74,10 @@ use crate::session_engine::model_usage::ModelUsage;
 /// or persisting the refined harness state fails, or when appending the
 /// global history, audit, outcome, or notice records fails (after the
 /// applied state and the live context already took the result).
-// One refine funnel: the transcript, the store dirs, the model seam, the
-// options, the source, and the resolved gates ride the same call
-// (same style as the daemon's too_many_arguments seams).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one refine funnel: the transcript, the store dirs, the model seam, the options, the source, and the resolved gates ride the same call (same style as the daemon's too_many_arguments seams)"
+)]
 pub async fn execute_refinement(
     session: &tokio::sync::Mutex<SessionManager>,
     agent: &pa_agent::agent::Agent,
@@ -117,7 +117,10 @@ pub async fn execute_refinement(
 ///
 /// Returns the same errors as [`execute_refinement`], and the gate's
 /// evaluation error.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one refine funnel: the session, stores, model seam, options, source and gate ride the same call"
+)]
 pub async fn execute_refinement_gated(
     session: &tokio::sync::Mutex<SessionManager>,
     agent: &pa_agent::agent::Agent,
@@ -388,12 +391,19 @@ pub(crate) struct ReadyRefinement {
     revert_apply_on: bool,
     /// Held until this refine's harness write landed or it failed.
     _refine_guard: Option<RefineGuard>,
+    /// Where extension edits (`crate::refinement::extension`) are stored.
+    extension_context: crate::refinement::extension::ExtensionContext,
+    /// The extension edits their deterministic validation refused.
+    refused_extension_edits: Vec<serde_json::Value>,
 }
 
 /// Plan one refinement: the master gate, the planning (or the pinned
 /// plan), and the gate's evaluation. Session reads take the lock briefly;
 /// the slow model calls hold nothing.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one refine funnel: the session, stores, model seam, options, source and gate ride the same call"
+)]
 pub(crate) async fn prepare_refinement(
     session: &tokio::sync::Mutex<SessionManager>,
     agent_dir: Option<&Path>,
@@ -412,6 +422,7 @@ pub(crate) async fn prepare_refinement(
             session.get_cwd().to_path_buf(),
         )
     };
+    let session_cwd = cwd.clone();
     // The master switch (upstream #3578): a disabled session plans nothing.
     // The one settings construction rides the ready refinement to the commit
     // recheck; `enabled` reopens the store live on each read.
@@ -446,6 +457,7 @@ pub(crate) async fn prepare_refinement(
         instructions: options.instructions.clone(),
         rollback_id: options.rollback_id.clone(),
         package_state: options.package_state.clone(),
+        corrections: Vec::new(),
     };
     let requested_scope = if global_scope {
         HarnessScope::Global
@@ -481,15 +493,46 @@ pub(crate) async fn prepare_refinement(
             global_harness_dir,
             options,
         )?;
+        // Captured corrections queued for this workspace ride the planning
+        // request as explicit input; a plan made from them consumes them.
+        let corrections = if core_options.rollback_id.is_none() {
+            let harness_dir = global_harness_dir.to_path_buf();
+            let cwd = session_cwd.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::refinement::corrections::pending_corrections(
+                    &harness_dir,
+                    &cwd,
+                    crate::refinement::corrections::MAX_PER_RUN,
+                )
+            })
+            .await?
+        } else {
+            Vec::new()
+        };
+        let correction_ids: Vec<String> = corrections.iter().map(|item| item.id.clone()).collect();
+        let planning_options = CoreRefineOptions {
+            corrections,
+            ..core_options.clone()
+        };
         let plan = plan_refinement(
             messages,
             &inputs.planning_state,
             &inputs.history,
             model,
-            &core_options,
+            &planning_options,
             refine_call,
         )
         .await?;
+        if !correction_ids.is_empty() {
+            let harness_dir = global_harness_dir.to_path_buf();
+            let consumed = tokio::task::spawn_blocking(move || {
+                crate::refinement::corrections::consume_corrections(&harness_dir, &correction_ids)
+            })
+            .await?;
+            if let Err(error) = consumed {
+                tracing::warn!(target: "pa_core::refine", %error, "could not remove the corrections a refinement planned with");
+            }
+        }
         (
             strip_display_prefixes(plan),
             inputs.planning_state,
@@ -497,6 +540,28 @@ pub(crate) async fn prepare_refinement(
         )
     };
     let target_scope = plan.rollback_scope.unwrap_or(requested_scope);
+    // Extension edits (a rule) pass their deterministic validation before
+    // any gate judges the proposal; a refused one is dropped and recorded.
+    let extension_context = crate::refinement::extension::ExtensionContext {
+        cwd: session_cwd,
+        agent_dir: agent_dir.map(Path::to_path_buf),
+        proposal_id: plan.id.clone(),
+    };
+    let mut plan = plan;
+    let refused_extension_edits = if plan.rollback_of.is_none() {
+        let mut proposal = plan.proposal.clone();
+        let context = extension_context.clone();
+        let (proposal, refused) = tokio::task::spawn_blocking(move || {
+            let refused =
+                crate::refinement::extension::validate_extension_edits(&mut proposal, &context);
+            (proposal, refused)
+        })
+        .await?;
+        plan.proposal = proposal;
+        refused
+    } else {
+        Vec::new()
+    };
     // Rollbacks are safety actions and an empty proposal is no candidate:
     // neither meets the gate.
     let verdict = match gating {
@@ -543,6 +608,8 @@ pub(crate) async fn prepare_refinement(
         verdict,
         revert_apply_on,
         _refine_guard: refine_guard,
+        extension_context,
+        refused_extension_edits,
     })
 }
 
@@ -635,6 +702,8 @@ pub(crate) async fn commit_refinement(
         verdict,
         revert_apply_on,
         _refine_guard,
+        extension_context,
+        refused_extension_edits,
     } = ready;
     // The factory opt-in resolves HERE — after the planning request and
     // before the commit's locks, so the settings read never lengthens the
@@ -682,6 +751,10 @@ pub(crate) async fn commit_refinement(
         if let Some(verdict) = &verdict {
             if let GateAdmission::Reject(rejected) = verdict.admit(&plan.proposal, &state) {
                 let mut rejected = *rejected;
+                crate::refinement::extension::record_extension_edits(
+                    &mut rejected.extensions,
+                    refused_extension_edits,
+                );
                 if verdict.record_rejection(&mut state) {
                     store_lock.ensure_owned()?;
                     rejected.harness_state_path = save_harness_state(&target_dir, &state)?
@@ -692,6 +765,11 @@ pub(crate) async fn commit_refinement(
             }
             verdict.prepare_application(&mut state);
         }
+        // Extension edits are stored by their extensions, never in the
+        // harness store.
+        let mut plan = plan;
+        let extension_edits =
+            crate::refinement::extension::take_extension_edits(&mut plan.proposal);
         let mut result = apply_refinement_plan(
             &mut state,
             plan,
@@ -702,6 +780,15 @@ pub(crate) async fn commit_refinement(
         if let Some(verdict) = &verdict {
             verdict.record_application(&mut state, &mut result);
         }
+        let mut extension_records = refused_extension_edits;
+        extension_records.extend(crate::refinement::extension::apply_extension_edits(
+            &extension_edits,
+            &extension_context,
+        ));
+        crate::refinement::extension::record_extension_edits(
+            &mut result.extensions,
+            extension_records,
+        );
         store_lock.ensure_owned()?;
         result.harness_state_path = save_harness_state(&target_dir, &state)?
             .to_string_lossy()

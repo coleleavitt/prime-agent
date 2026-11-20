@@ -680,8 +680,10 @@ fn scope_prefix(scope: HarnessScope, id: &str) -> String {
     )
 }
 
+pub mod corrections;
 pub mod entries;
 pub mod executor;
+pub mod extension;
 pub mod fingerprint_matcher;
 pub mod gate;
 pub mod lock;

@@ -86,7 +86,7 @@ fn message(invocation: &Invocation, found: &StructuralSearch) -> String {
         SearchShape::CallSite => format!("looks up the call sites `{}`", found.pattern),
     };
     format!(
-        "Refusing to run this command: `{}` {what} in project source with grep. Use the structural tools and quote their file:line output: definitions with rlm.lsp.definition(path, line, column) or rlm.lsp.workspace_symbols(\"name\"), callers with codeflow.tree(path, name, direction=\"incoming\") or rlm.lsp.references(path, line, column), what a function calls with codeflow.tree(path, name), and every path through it with codeflow.cfg(path, name). grep only finds candidates, and the user has asked for the structural tools repeatedly. If a plain text search is really what you need, bypass deliberately: bash(command, allow_grep=True), or start the kernel with PI_BASH_ALLOW_GREP=1.",
+        "Refusing to run this command: `{}` {what} in project source with grep. Use the structural tools and quote their file:line output: definitions with rlm.lsp.definition(path, line, column) or rlm.lsp.workspace_symbols(\"name\"), callers with codeflow.cfg(path, name, callers=2) or rlm.lsp.references(path, line, column), what a function calls with codeflow.cfg(path, name, callees=2), and every path through it with codeflow.cfg(path, name). grep only finds candidates, and the user has asked for the structural tools repeatedly. If a plain text search is really what you need, bypass deliberately: bash(command, allow_grep=True), or start the kernel with PI_BASH_ALLOW_GREP=1.",
         invocation.shown()
     )
 }

@@ -1600,7 +1600,7 @@ fn structural_greps_are_refused_and_text_searches_are_not() {
     let message = fixture
         .refusal(GuardKind::Grep, "rg -n 'fn send_now' crates/")
         .expect("refused");
-    assert!(message.contains("codeflow.tree") && message.contains("allow_grep=True"));
+    assert!(message.contains("callers=2") && message.contains("allow_grep=True"));
 }
 
 /// `sed -i` on project source is refused; range reads, stream edits,

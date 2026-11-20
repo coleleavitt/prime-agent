@@ -1,13 +1,11 @@
-// large_futures: stack futures on hot paths by design.
-// too_many_lines: style gate only (the harness fns are intentionally linear).
-// Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries.
-#![allow(
+#![expect(
     clippy::large_futures,
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    clippy::cast_precision_loss,
+    reason = "large_futures: stack futures on hot paths by design. too_many_lines: style gate only (the harness fns are intentionally linear). Casts: 64-bit targets; narrowing sits at bounded OS/protocol boundaries"
 )]
 
 //! pa-cli: the `prime-agent` binary. The argument surface, command routing,
@@ -55,6 +53,8 @@ pub(crate) mod provider_login;
 pub(crate) mod prune_command;
 pub(crate) mod public_command;
 pub(crate) mod resume_selector;
+#[cfg(feature = "rules")]
+pub(crate) mod rules_command;
 #[cfg(test)]
 mod scripted_prime_http;
 pub(crate) mod self_update;

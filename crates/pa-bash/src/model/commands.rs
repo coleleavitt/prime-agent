@@ -1001,7 +1001,10 @@ impl Walker {
     /// Run the script `path` names: read it when it is in the workspace (or
     /// written earlier by this command, or it is the shell's stdin), else
     /// opaque.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is one fact about the script operand the classifier needs; a struct would only shuttle them to this one call"
+    )]
     fn script_file(
         &mut self,
         path: &Arg,

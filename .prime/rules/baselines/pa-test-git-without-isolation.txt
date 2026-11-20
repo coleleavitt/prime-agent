@@ -1,0 +1,13 @@
+# Baseline for rule `pa-test-git-without-isolation`: findings already in the tree when it was written.
+# `prime-agent rules check` fails only on findings not listed here; `prime-agent rules baseline pa-test-git-without-isolation` rewrites it.
+# <path>\t<fingerprint>\t<line>\t<excerpt>
+crates/pa-core/src/autonomous/gates.rs	c92552569348adf4	800	std::process::Command::new("git")
+crates/pa-core/src/autonomous/gates.rs	c92552569348adf4	954	std::process::Command::new("git")
+crates/pa-core/src/session/manager/git.rs	51e7075b6c022544	24	std::process::Command::new("git")
+crates/pa-core/src/skills/dynamic.rs	e40a171e7186ed31	163	std::process::Command::new("git")
+crates/pa-guards/src/feature.rs	cff63aa4e1872138	50	std::process::Command::new("git")
+crates/pa-guards/src/slop_guard/project_checks.rs	35dc8503a291dd2f	219	std::process::Command::new("git")
+crates/pa-guards/src/work_quality.rs	ee0cc08370ad8b22	60	std::process::Command::new("git")
+crates/pa-guards/src/work_quality.rs	ee0cc08370ad8b22	88	std::process::Command::new("git")
+crates/pa-lsp/src/requests.rs	fd867e5769d0a6dd	200	tokio::process::Command::new("git")
+crates/pa-retrieval/src/brain/project.rs	b47cb44971d064a5	70	Command::new("git")

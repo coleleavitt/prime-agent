@@ -30,7 +30,7 @@ mod test_support;
 mod verdict;
 
 pub use context::{GuardContext, is_truthy_env_value};
-pub use pipeline::{Allowances, check};
+pub use pipeline::{Allowances, check, check_guard};
 pub use run::RunCancel;
 pub use runner::{ActivityError, JobTable, SpawnError, SpawnRequest};
 pub use sandbox::JobSandbox;

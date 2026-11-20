@@ -303,9 +303,16 @@ pub fn ravo_fast_screen(proposal: &RefinementProposal, valid_edits: usize) -> u6
     if proposal.edits.is_empty() {
         return 0;
     }
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "edit counts sit far below 2^53; the share is the TS f64 percentage"
+    )]
     let share = 100.0 * valid_edits as f64 / proposal.edits.len() as f64;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "A rounded percentage of a share in [0, 100] fits u64 exactly"
+    )]
     let score = js_round(share) as u64;
     score
 }
@@ -345,9 +352,14 @@ pub fn proposal_artifact(proposal: &RefinementProposal) -> Value {
                 edit.action
                     .and_then(|action| serde_json::to_value(action).ok()),
             );
+            // An extension edit (a rule) carries its kind in metadata.
             put(
                 "kind",
-                edit.kind.and_then(|kind| serde_json::to_value(kind).ok()),
+                edit.kind
+                    .and_then(|kind| serde_json::to_value(kind).ok())
+                    .or_else(|| {
+                        pa_core::refinement::extension::extension_kind(edit).map(Value::from)
+                    }),
             );
             put("id", edit.id.clone().map(Value::from));
             put("title", edit.title.clone().map(Value::from));
@@ -612,7 +624,11 @@ pub fn extract_judge_json(text: &str) -> Result<JudgeReply, serde_json::Error> {
     let score = js_to_number(record.get("score"))
         .filter(|score| score.is_finite())
         .map_or(0, |score| {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the score is finite, rounded and clamped to [0, 100] before the cast"
+            )]
             let clamped = js_round(score).clamp(0.0, 100.0) as u64;
             clamped
         });
@@ -815,9 +831,10 @@ fn missed_criteria(
 /// Evaluate one proposal (TS `ravoEvaluateProposal`), consulting the judge
 /// through `model_call`. Judge errors fail closed: an unevaluated proposal
 /// is never authorized.
-// TS `ravoEvaluateProposal` in its order: screen, judge, referee,
-// authority, decision.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "TS `ravoEvaluateProposal` in its order: screen, judge, referee, authority, decision"
+)]
 pub async fn ravo_evaluate_proposal(
     evaluation: GateEvaluation<'_>,
     model_call: RefinerFn,

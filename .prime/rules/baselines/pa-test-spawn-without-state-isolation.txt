@@ -1,0 +1,17 @@
+# Baseline for rule `pa-test-spawn-without-state-isolation`: findings already in the tree when it was written.
+# `prime-agent rules check` fails only on findings not listed here; `prime-agent rules baseline pa-test-spawn-without-state-isolation` rewrites it.
+# <path>\t<fingerprint>\t<line>\t<excerpt>
+crates/pa-cli/tests/agents_view_inactive_shells_e2e.rs	3a5cc66f13f84196	36	Command::new(env!("CARGO_BIN_EXE_prime-agent"))
+crates/pa-cli/tests/installer_update_e2e.rs	82b73bce71f4d1bb	415	Command::new(&binary)
+crates/pa-cli/tests/installer_update_e2e.rs	82b73bce71f4d1bb	491	Command::new(&binary)
+crates/pa-cli/tests/installer_update_e2e.rs	82b73bce71f4d1bb	558	Command::new(&binary)
+crates/pa-cli/tests/installer_update_e2e.rs	82b73bce71f4d1bb	603	Command::new(&binary)
+crates/pa-cli/tests/installer_update_e2e.rs	82b73bce71f4d1bb	641	Command::new(&binary)
+crates/pa-cli/tests/installer_update_e2e.rs	82b73bce71f4d1bb	652	Command::new(&binary)
+crates/pa-cli/tests/installer_update_e2e.rs	82b73bce71f4d1bb	663	Command::new(&binary)
+crates/pa-cli/tests/packaged_layout_e2e.rs	6290193f30c99a00	611	Command::new(python)
+crates/pa-cli/tests/packaged_layout_e2e.rs	6290193f30c99a00	672	Command::new(python)
+crates/pa-cli/tests/print_inline_subagents_e2e.rs	f9644de9f800b87e	108	std::process::Command::new(bin)
+crates/pa-cli/tests/settings_mcp_save.rs	30b58ea1d63b9067	21	Command::new(env!("CARGO_BIN_EXE_prime-agent"))
+crates/pa-cli/tests/settings_mcp_save.rs	30b58ea1d63b9067	48	Command::new(env!("CARGO_BIN_EXE_prime-agent"))
+crates/pa-daemon/tests/autobg_headless_e2e.rs	d178846903f1e1db	268	Command::new(env!("CARGO_BIN_EXE_pa-daemon"))

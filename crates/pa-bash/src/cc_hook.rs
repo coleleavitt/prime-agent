@@ -22,7 +22,7 @@ pub const ALLOW_GREP_MARKER: &str = "# allow-grep";
 /// The marker that bypasses the sed rule in a `Bash` command.
 pub const ALLOW_SED_MARKER: &str = "# allow-sed";
 
-const GREP_REASON: &str = "Blocked: this searches project source for a code definition or call site with grep. Use the codegraph MCP and quote its file:line output: codegraph_node or codegraph_search for a definition, codegraph_callers and codegraph_callees for who calls what, codegraph_explore for how a feature is wired. grep only finds candidates, and the user has asked for the structural tools repeatedly.";
+const GREP_REASON: &str = "Blocked: this searches project source for a code definition or call site with grep. Use the codeflow MCP and quote its file:line output: codeflow_cfg with callers=N or callees=N for who calls what (codeflow_callers and codeflow_callees for the tree alone), refs=true for every use of a name, follow=N for how a feature is wired, var=NAME for where a value comes from. grep only finds candidates, and the user has asked for the structural tools repeatedly.";
 const SED_REASON: &str = "Blocked: `sed -i` edits a project source file in place. Use the Edit tool instead: it shows a diff and the edit can be rewound. In-place sed edits of source broke the build three to four times as often as edit-tool writes.";
 
 /// The deny reason for a `PreToolUse` input, or `None` to let the tool run.
@@ -116,7 +116,7 @@ mod tests {
             "Bash",
             &json!({"command": "rg -n 'fn send_now' crates/"}),
         ));
-        assert!(denied.unwrap().contains("codegraph_callers"));
+        assert!(denied.unwrap().contains("codeflow_cfg"));
         let sed = claude_code_pre_tool_use(&input(
             "Bash",
             &json!({"command": "sed -i 's/a/b/' src/lib.rs"}),

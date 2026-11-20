@@ -140,6 +140,12 @@ fn looks_like_pasted_ui(line: &str) -> bool {
     )
 }
 
+/// Whether a user-role message reads as a correction: not a pasted UI
+/// render, and a correction marker in its text.
+pub(crate) fn is_user_correction(text: &str) -> bool {
+    !looks_like_pasted_ui(text) && correction_regex().is_match(&text.to_lowercase())
+}
+
 /// Corrective bash patterns: an agent self-correction after a failure.
 /// Matched at the start of a (whitespace-stripped) command line, so a
 /// chained `foo && pip install …` matches.
@@ -339,18 +345,35 @@ impl CorrectionTap {
         // the command text and timestamp of the last silent-failure pair
         // so attribution keys on the FAILING turn, not the recovery turn.
         let mut last_fail_pair: Option<LastFail> = None;
-        // The command text of the toolCall most recently seen (so we
-        // can pair it with its toolResult on the next iteration).
-        let mut pending_call: Option<PendingCall> = None;
+        // Calls wait here until their results arrive, in order. Real
+        // transcripts carry the calls as `toolCall` blocks inside an
+        // assistant message (several per message is possible); an older
+        // shape had one `toolCall`-role row per call. Both feed this queue.
+        let mut pending_calls: std::collections::VecDeque<PendingCall> =
+            std::collections::VecDeque::new();
         for msg in &messages {
             match msg.role.as_str() {
                 "toolCall" => {
-                    pending_call = Some(PendingCall {
+                    pending_calls.push_back(PendingCall {
                         cmd: msg.bash_command(),
                     });
                 }
+                "assistant" => {
+                    if let serde_json::Value::Array(blocks) = &msg.content {
+                        for block in blocks.iter().filter(|block| {
+                            block.get("type").and_then(serde_json::Value::as_str)
+                                == Some("toolCall")
+                        }) {
+                            pending_calls.push_back(PendingCall {
+                                cmd: command_of(
+                                    block.get("arguments").unwrap_or(&serde_json::Value::Null),
+                                ),
+                            });
+                        }
+                    }
+                }
                 "toolResult" => {
-                    let Some(pc) = pending_call.take() else {
+                    let Some(pc) = pending_calls.pop_front() else {
                         continue;
                     };
                     if msg.is_error {
@@ -462,27 +485,68 @@ impl SessionMessage {
     }
 
     fn bash_command(&self) -> String {
-        // Tool call: content is the input value; for python_repl/bash the
-        // "command" field holds the shell string.
-        if let Some(cmd) = self
-            .content
-            .get("command")
-            .and_then(serde_json::Value::as_str)
-        {
-            return cmd.to_string();
-        }
-        // ipython cell runs: `code` field; look for the first bash-style line.
-        if let Some(code) = self.content.get("code").and_then(serde_json::Value::as_str) {
-            for line in code.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with('!') {
-                    return trimmed.trim_start_matches('!').trim().to_string();
-                }
-            }
-            return code.to_string();
-        }
-        String::new()
+        command_of(&self.content)
     }
+}
+
+/// The shell command a tool call ran: a bash tool's `command`; for a
+/// python cell (`code`), the first `bash("...")` call's string (how the
+/// kernel runs commands) or the first `!` line, else the whole cell. A
+/// call whose arguments arrive as a JSON string is parsed first.
+fn command_of(arguments: &serde_json::Value) -> String {
+    if let serde_json::Value::String(text) = arguments
+        && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text)
+        && parsed.is_object()
+    {
+        return command_of(&parsed);
+    }
+    if let Some(cmd) = arguments.get("command").and_then(serde_json::Value::as_str) {
+        return cmd.to_string();
+    }
+    if let Some(code) = arguments.get("code").and_then(serde_json::Value::as_str) {
+        if let Some(cmd) = first_bash_call(code) {
+            return cmd;
+        }
+        for line in code.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('!') {
+                return trimmed.trim_start_matches('!').trim().to_string();
+            }
+        }
+        return code.to_string();
+    }
+    String::new()
+}
+
+/// The string literal passed first to `bash(` in `code` (single, double or
+/// triple quotes, with an optional `f`/`r` prefix; an f-string's braces are
+/// kept as written).
+fn first_bash_call(code: &str) -> Option<String> {
+    const QUOTES: [&str; 4] = ["\"\"\"", "'''", "\"", "'"];
+    let mut searched = 0;
+    while let Some(found) = code[searched..].find("bash(") {
+        let at = searched + found;
+        searched = at + "bash(".len();
+        // `bash(` must be a call, not the end of a longer name (`rebash(`).
+        if code[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let literal = code[searched..]
+            .trim_start()
+            .trim_start_matches(['f', 'r', 'F', 'R']);
+        for quote in QUOTES {
+            if let Some(body) = literal.strip_prefix(quote)
+                && let Some(end) = body.find(quote)
+            {
+                return Some(body[..end].trim().to_string());
+            }
+        }
+    }
+    None
 }
 
 fn parse_session_row(bytes: &[u8]) -> Option<SessionMessage> {
@@ -594,6 +658,78 @@ mod tests {
             },
         })
         .to_string()
+    }
+
+    /// A call the way real transcripts store it: a `toolCall` block in an
+    /// assistant message, a python cell that runs the command via `bash()`.
+    fn assistant_cell_call(ts: &str, cmd: &str) -> String {
+        serde_json::json!({
+            "timestamp": ts,
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "toolCall",
+                    "id": "call_1",
+                    "name": "python_repl",
+                    "arguments": {"code": format!("r = await bash(\"{cmd}\")\nprint(r)")},
+                }],
+            },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_cell_that_runs_bash_yields_its_command() {
+        assert_eq!(
+            command_of(&serde_json::json!({"code": "r = await bash('cargo test -p x')\nprint(r)"})),
+            "cargo test -p x"
+        );
+        assert_eq!(
+            command_of(
+                &serde_json::json!({"code": "rebash('no')\nb = await bash(f\"git -C {d} log\")"})
+            ),
+            "git -C {d} log"
+        );
+        assert_eq!(
+            command_of(&serde_json::json!("{\"command\": \"ls\"}")),
+            "ls"
+        );
+        assert_eq!(
+            command_of(&serde_json::json!({"code": "!uv sync\nx = 1"})),
+            "uv sync"
+        );
+    }
+
+    /// The 2026-11-20 finding: real transcripts never carry `toolCall`-role
+    /// rows, so the tap never fired on real data. The same narrow-fixup
+    /// sequence in the real shape must emit the signal.
+    #[test]
+    fn self_correction_fires_on_real_transcript_tool_call_blocks() {
+        let dir = tempdir().unwrap();
+        let tap = tap_in(dir.path());
+        write(
+            &tap.harness_dir.join("digest_memories.jsonl"),
+            &format!(
+                "{}\n",
+                sidecar_line("2026-11-07T20:00:00.000Z", &["memory_browser"]),
+            ),
+        );
+        let failing_call =
+            assistant_cell_call("2026-11-07T20:00:04.000Z", "python -m playwright run");
+        let failing = tool_result(
+            "2026-11-07T20:00:05.000Z",
+            "BrowserType.launch: Executable doesn't exist at /home/x/chrome",
+            false,
+        );
+        let corrective_call = assistant_cell_call("2026-11-07T20:00:06.000Z", "playwright install");
+        let corrective_result = tool_result("2026-11-07T20:00:07.000Z", "done\n", false);
+        write(
+            &tap.session_jsonl,
+            &format!("{failing_call}\n{failing}\n{corrective_call}\n{corrective_result}\n"),
+        );
+        let signals = tap.drain_self_corrections().unwrap();
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].memory_id, "memory_browser");
     }
 
     fn tool_result(ts: &str, text: &str, is_error: bool) -> String {

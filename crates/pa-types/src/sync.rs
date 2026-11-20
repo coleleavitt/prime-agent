@@ -7,8 +7,8 @@
 //! statements, so the right default is to keep serving: these methods recover the guard through
 //! [`PoisonError::into_inner`] instead of panicking.
 //!
-//! The rule `pa-lock-unwrap-outside-tests` in `codegraph-rules/locks.yaml` flags new
-//! `.lock()/.read()/.write()` + `unwrap`/`expect` sites in product code.
+//! The rule `pa-lock-unwrap-outside-tests` in `.prime/rules/locks.yaml` (`prime-agent rules
+//! check`) flags new `.lock()/.read()/.write()` + `unwrap`/`expect` sites in product code.
 
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 

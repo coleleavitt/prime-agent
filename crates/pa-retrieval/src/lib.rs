@@ -49,6 +49,7 @@ mod feature;
 mod feedback_tap;
 pub mod flyrag;
 mod handle;
+mod refine_feed;
 mod seed;
 pub mod signal;
 mod tick;
@@ -56,6 +57,7 @@ mod types;
 
 pub use bm25::{BasicReranker, Bm25Index};
 pub use feature::RetrievalFeature;
+pub use refine_feed::feed_refinement;
 pub use signal::{Signal, extract_signals};
 pub use types::{Candidate, OfferId, Outcome, Query, Ranked, RerankResult, Result, RetrievalError};
 

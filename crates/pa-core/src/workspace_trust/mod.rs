@@ -163,9 +163,11 @@ static GATED_PROJECT_FILES: std::sync::Mutex<Vec<(&'static str, &'static str)>> 
 /// Gate the project file `<workspace>/<path>` (a configuration file a
 /// composition root loads from a project and runs, such as `.lsp.json`'s
 /// server commands): a workspace that has the file needs trust, and its
-/// bytes are part of the trusted fingerprint (a change asks again). `label`
-/// names it in the trust prompt. Idempotent; call before the first
-/// evaluation.
+/// bytes are part of the trusted fingerprint (a change asks again). `path`
+/// may also name a directory under the workspace root (outside
+/// `.prime/agent/`, unlike [`register_gated_project_dir`]), gated while it
+/// has entries, its whole content fingerprinted. `label` names it in the
+/// trust prompt. Idempotent; call before the first evaluation.
 pub fn register_gated_project_file(path: &'static str, label: &'static str) {
     let mut files = GATED_PROJECT_FILES
         .lock()

@@ -1086,7 +1086,10 @@ impl Walker {
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one record per walked command, built from the walker's independent facts; a struct would only shuttle them"
+    )]
     pub(super) fn record(
         &mut self,
         fields: &[Field<'_>],

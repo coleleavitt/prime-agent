@@ -689,6 +689,32 @@ fn a_registered_project_dir_is_gated_and_fingerprinted() {
 }
 
 #[test]
+fn a_registered_project_directory_is_gated_while_it_has_entries() {
+    register_gated_project_file(".trust-test-gated-dir", "test rules");
+    let fixture = Fixture::new();
+    let dir = fixture.cwd.join(".trust-test-gated-dir");
+    fs::create_dir_all(&dir).unwrap();
+    assert_eq!(fixture.evaluate().state, TrustState::NotRequired);
+    let gated = GatedItem::ProjectFile {
+        path: ".trust-test-gated-dir".to_string(),
+        label: "test rules".to_string(),
+    };
+    fs::write(dir.join("a.yaml"), "id: a").unwrap();
+    assert_eq!(
+        fixture.evaluate(),
+        status(&fixture.cwd, TrustState::Unknown, vec![gated.clone()])
+    );
+    fixture.trust();
+    assert_eq!(fixture.evaluate().state, TrustState::Trusted);
+    // A new entry asks again.
+    fs::write(dir.join("b.yaml"), "id: b").unwrap();
+    assert_eq!(
+        fixture.evaluate(),
+        status(&fixture.cwd, TrustState::Changed, vec![gated])
+    );
+}
+
+#[test]
 fn a_registered_project_file_is_gated_and_fingerprinted() {
     register_gated_project_file(".trust-test-gated.json", "test servers");
     let fixture = Fixture::new();

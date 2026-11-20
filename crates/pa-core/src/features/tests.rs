@@ -195,6 +195,10 @@ async fn feature_telemetry_tracks_catalogued_events_behind_the_switch() {
     telemetry.track("not a catalogued event", &properties);
     on.store(false, std::sync::atomic::Ordering::SeqCst);
     telemetry.track("computer_use_session_started", &properties);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test drains the worker to observe what was tracked"
+    )]
     client.flush().await.unwrap();
 
     let events = mock.events();
@@ -217,6 +221,90 @@ fn no_features_install_no_loop_hooks() {
     let context = Arc::new(context("s1"));
     let (before, after) = tool_call_hooks(&[], &context, &FeatureNotes::default());
     assert!(before.is_none() && after.is_none());
+}
+
+/// A feature's `review_tool_result` may mark a finished call's result as
+/// an error; a feature implementing only `after_tool_call` still appends
+/// its text and marks nothing.
+#[tokio::test]
+async fn a_feature_can_turn_a_tool_result_into_an_error() {
+    struct Marks;
+    impl SessionFeature for Marks {
+        fn name(&self) -> &'static str {
+            "marks"
+        }
+
+        fn review_tool_result(
+            &self,
+            _context: &Arc<SessionFeatureContext>,
+            _result: &ToolResultObservation,
+        ) -> FeatureFuture<ToolResultNote> {
+            Box::pin(async {
+                ToolResultNote {
+                    text: Some("fix this".to_string()),
+                    is_error: true,
+                }
+            })
+        }
+    }
+    struct Notes;
+    impl SessionFeature for Notes {
+        fn name(&self) -> &'static str {
+            "notes"
+        }
+
+        fn after_tool_call(
+            &self,
+            _context: &Arc<SessionFeatureContext>,
+            _result: &ToolResultObservation,
+        ) -> FeatureFuture<Option<String>> {
+            Box::pin(async { Some("noted".to_string()) })
+        }
+    }
+    let run = |features: Vec<Arc<dyn SessionFeature>>| async move {
+        let context = Arc::new(context("s1"));
+        let (_, after) = tool_call_hooks(&features, &context, &FeatureNotes::default());
+        let after = after.expect("hooks installed");
+        let call = pa_agent::types::AfterToolCallContext {
+            assistant_message: serde_json::from_value(serde_json::json!({
+                "content": [], "usage": {
+                    "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                    "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 }
+                },
+                "stopReason": "toolUse", "timestamp": 0
+            }))
+            .expect("assistant message"),
+            tool_call: pa_agent::types::ToolCall {
+                id: "c1".to_string(),
+                name: "python_repl".to_string(),
+                arguments: serde_json::json!({}),
+                thought_signature: None,
+            },
+            args: serde_json::json!({}),
+            result: pa_agent::types::AgentToolResult::default(),
+            is_error: false,
+            context: pa_agent::types::AgentContext::default(),
+        };
+        let signal = pa_agent::abort::AbortController::new().signal();
+        after(call, signal)
+            .await
+            .expect("hook ran")
+            .expect("an override")
+    };
+    let marked = run(vec![Arc::new(Marks), Arc::new(Notes)]).await;
+    assert_eq!(marked.is_error, Some(true));
+    let texts: Vec<String> = marked
+        .content
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|part| match part {
+            ToolResultContent::Text(text) => Some(text.text.clone()),
+            ToolResultContent::Image(_) => None,
+        })
+        .collect();
+    assert_eq!(texts, vec!["fix this".to_string(), "noted".to_string()]);
+    let noted = run(vec![Arc::new(Notes)]).await;
+    assert_eq!(noted.is_error, None);
 }
 
 struct GateStub;

@@ -74,6 +74,34 @@ pub fn check(
     Ok(())
 }
 
+/// One guard's verdict on `script`, whatever the call's allowances and the
+/// kernel's launch bypasses say: what a policy that counts or relaxes the
+/// guard (the rules feature's built-in rules) asks. The message is exactly
+/// the one [`check`] would refuse with.
+///
+/// # Errors
+///
+/// The guard's [`Refusal`].
+pub fn check_guard(
+    guard: GuardKind,
+    script: &Script<'_>,
+    context: &GuardContext,
+) -> Result<(), Refusal> {
+    let Ok(model) = catch_unwind(AssertUnwindSafe(|| Model::build(script, context))) else {
+        return Err(internal_error(guard));
+    };
+    let check = Check {
+        model: &model,
+        script,
+        context,
+    };
+    match catch_unwind(AssertUnwindSafe(|| guards::judge(guard, &check))) {
+        Ok(Verdict::Refuse(refusal)) => Err(refusal),
+        Ok(Verdict::Allow) => Ok(()),
+        Err(_) => Err(internal_error(guard)),
+    }
+}
+
 fn internal_error(guard: GuardKind) -> Refusal {
     Refusal::new(
         guard,

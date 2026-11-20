@@ -358,6 +358,16 @@ and the interactive client does not ask again until that configuration changes."
     .description(pa_learning::command::LEARNING_DESCRIPTION)
     .options(pa_learning::command::LEARNING_OPTIONS)
     .examples(pa_learning::command::LEARNING_EXAMPLES),
+    // The rule store (pa-rules), present only with its feature.
+    #[cfg(feature = "rules")]
+    CommandSpec::new(
+        &["rules"],
+        pa_rules::cli::RULES_USAGE,
+        pa_rules::cli::RULES_SUMMARY,
+    )
+    .description(pa_rules::cli::RULES_DESCRIPTION)
+    .options(pa_rules::cli::RULES_OPTIONS)
+    .examples(pa_rules::cli::RULES_EXAMPLES),
     CommandSpec::new(
         &["factory"],
         "factory <list|import|export>",

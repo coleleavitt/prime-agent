@@ -1,0 +1,40 @@
+[package]
+name = "pa-rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "One self-checking rule store for Prime Agent: YAML rules (tree-sitter queries with where predicates, or regex) proved by their own bad/good examples, run by `prime-agent rules check` and by the kernel before bash commands and cells and after file writes."
+
+[dependencies]
+pa-core = { path = "../pa-core" }
+# The bash() guards the built-in rules dispatch to (a native crate pa-core
+# already depends on).
+pa-bash = { path = "../pa-bash" }
+pa-types = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+# Already in the workspace (pa-core): the read-only YAML parser, globs, and
+# the gitignore-aware tree walker.
+serde-saphyr = { version = "1.3", default-features = false, features = ["deserialize"] }
+globset = "0.4"
+ignore = "0.4"
+regex = "1"
+sha2 = "0.10"
+# In-process structural matching (docs/rules-design.md -> Engine): the
+# runtime (its query cursor's streaming iterator is re-exported) and the
+# grammars the rule scopes read (Rust and TypeScript/TSX code, Python cells
+# and code, bash commands).
+tree-sitter = "0.27.2"
+tree-sitter-rust = "0.24.2"
+tree-sitter-python = "0.25.0"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-bash = "0.25.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

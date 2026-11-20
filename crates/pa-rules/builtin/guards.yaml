@@ -1,0 +1,33 @@
+# Built-in rules: pa-guards' checks (crates/pa-guards), published through
+# `pa_core::features::checks` when the `guards` feature is built. The guards
+# act where they always did (a refusal before a cell, advice after a write);
+# a draft, retired or overridden rule relaxes them.
+id: pa-guards-text-search
+scope: cell
+match: {builtin: guards.text-search}
+action: refuse
+message: a cell that looks a definition up by text (src.find("fn x"), re.search over source)
+description: 'pa-guards text-search refusal. Use rlm.lsp.definition / workspace_symbols or codeflow.cfg. The cell
+  marker `# pa: allow-text-search` bypasses it.'
+bad: ["src = open('crates/a/src/lib.rs').read()\nprint(src.find('fn handle_request'))\n"]
+good: ["print(await rlm.lsp.workspace_symbols('handle_request'))"]
+---
+id: pa-guards-slop
+scope: code
+match: {builtin: guards.slop}
+action: remind
+message: the slop guard's advice on code a cell wrote (complexity, duplication, silent failures, naming)
+description: pa-guards slop guard, scoped to the lines a write changed; its findings ride the cell's result.
+bad: ["fn total() -> u32 { let base = 1.clone(); base }\n"]
+good: ["fn total() -> u32 { let base = 1; base }\n"]
+---
+id: pa-guards-scaffold
+scope: code
+match: {builtin: guards.scaffold}
+action: remind
+message: scaffold or stub code (todo!(), unimplemented!(), placeholder returns, "not implemented")
+description: 'pa-guards scaffold detector over the lines a cell''s write added (medium severity and above); its
+  reminder rides the cell''s result. `# pa: allow-rule pa-guards-scaffold -- <why>` on a reported line or the line above
+  silences the reminder for that file.'
+bad: ["fn f() -> u32 { todo!() }\n"]
+good: ["fn f() -> u32 { 1 }\n"]

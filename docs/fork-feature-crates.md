@@ -7,7 +7,7 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
 ## Rules
 
 1. **One feature, one crate.** Name `pa-<feature>` (`pa-trace`, `pa-recall`, `pa-toolforge`, `pa-dream`,
-   `pa-workflow`, `pa-ledger`, `pa-ravo`, `pa-learning`, `pa-retrieval`, `pa-context`, `pa-refusal`, `pa-anthropic-auth`, `pa-plugins`, `pa-hooks`, `pa-web`, `pa-permissions`, `pa-observer`, `pa-advisor`, `pa-lsp`, `pa-cc-import`). The crate's `README.md` states scope, non-goals, public API,
+   `pa-workflow`, `pa-ledger`, `pa-ravo`, `pa-learning`, `pa-retrieval`, `pa-context`, `pa-refusal`, `pa-anthropic-auth`, `pa-plugins`, `pa-hooks`, `pa-web`, `pa-permissions`, `pa-observer`, `pa-advisor`, `pa-lsp`, `pa-cc-import`, `pa-rules`). The crate's `README.md` states scope, non-goals, public API,
    the seams it plugs into, the files it owns, and its telemetry events.
 2. **Dependencies point down only.** A feature crate may depend on `pa-types`, `pa-telemetry`, `pa-agent`, `pa-ai`,
    `pa-models`, `pa-core`, and on other feature crates listed as its prerequisites. It never depends on `pa-daemon`,
@@ -28,7 +28,8 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
    - session lifecycle: `pa_core::features::SessionFeature` default methods `on_session_start` (once, with the
      resumed history), `before_tool_call` / `after_tool_call` (observe a tool call and its result: content, details,
      and the tool's non-persisted `host_facts` such as an `ipython` cell's finished `bash()` commands; returned text is
-     appended to the result the model sees), `on_message_end` (every finalized message, in order, non-blocking),
+     appended to the result the model sees; `review_tool_result` is the same hook answering a `ToolResultNote` whose
+     `is_error` turns the result into an error the model must address), `on_message_end` (every finalized message, in order, non-blocking),
      `on_agent_end` (every run end, non-blocking), and `flush` (bounded, once at process exit); the context carries the
      session's artifact dir and whether it runs `daemonless` (print mode) or in a daemon worker. Installed only when a
      feature is.
@@ -41,7 +42,15 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
    - workspace trust: `pa_core::workspace_trust::register_gated_project_dir(dir, label)` gates
      `.prime/agent/<dir>/` like project skills (its entries need trust and are part of the trusted fingerprint);
      for anything a composition root loads from a project and runs. `register_gated_project_file(path, label)`
-     does the same for one file under the workspace root (`.lsp.json`).
+     does the same for one file under the workspace root (`.lsp.json`), or a directory there while it has entries
+     (`.prime/rules`).
+   - named built-in checks: `pa_core::features::checks` (`register_builtin_check`: a check's key, input and
+     classifier; `set_check_policy` / `decide`: a check that fired asks the installed policy before it acts; with
+     none it acts). pa-guards publishes its checks there and asks `decide`; pa-rules is the policy.
+   - refinement extension kinds: `pa_core::refinement::extension::register_refinement_extension` (an edit kind a
+     feature owns, beside the harness kinds: the refiner is told about it, its edits pass the extension's
+     deterministic validation before any gate, and the extension stores admitted ones; outcomes ride the result's
+     `extensionEdits`). pa-rules' `rule` kind.
    - files a cell wrote: the `python_repl` result's `fileWrites` host fact (absolute paths from the kernel's
      `fileAccess` report) reaches `after_tool_call`.
    - refinement gate: `SessionFeature::refinement_gate` hands the session a `pa_core::refinement::gate::RefinementGate`

@@ -1,42 +1,51 @@
-# codegraph rules for this repo's hazard classes
+# Project rules
 
-YAML bug rules for [`codegraph analyze rules`](https://github.com/Miasin-Labs/codegraph-rs)
-(1.3.1+). Every rule here is a tree-sitter query with `where` predicates:
-weggli patterns only parse C/C++, so none of them fit Rust or Python.
+The rules `prime-agent rules check` runs over this tree (`make rules`, part of `make check`), and
+that sessions in this workspace apply as the agent works (crates/pa-rules, `docs/rules-design.md`).
+One YAML document per rule; the schema is in `crates/pa-rules/README.md`. Each rule carries `bad`
+examples it must match and `good` examples it must not: a rule that fails that self-test does not
+load, and `rules check` fails.
+
+They were ported from the codegraph rules (`codegraph analyze rules`, removed with the codegraph
+dependency on 2026-11-20); every tree-sitter query and `where` predicate is unchanged.
 
 ## Running them
 
 ```sh
-codegraph init .                        # once per checkout (writes .codegraph/, untracked)
-codegraph compiler-sync .               # optional: rust-analyzer-resolved call edges
-codegraph analyze rules --check codegraph-rules/          # each rule's bad/good examples; no index needed
-codegraph analyze rules -p . codegraph-rules/ --no-saved  # product code
-codegraph analyze rules -p . codegraph-rules/ --no-saved --tests  # include test code
-codegraph analyze review -p . --rules codegraph-rules/ --rule pa-spawn-without-text-busy-retry --top 5
+prime-agent rules self-test          # each rule's bad/good examples
+prime-agent rules check              # the tree; exit 1 on a new refusing finding or a broken rule
+prime-agent rules check --changed    # only files changed against HEAD, and untracked ones
+prime-agent rules check --json crates/pa-core
+prime-agent rules list
+prime-agent rules baseline [<id>...] # rewrite baselines/ from the current tree
 ```
 
-`--check` must stay green: every rule carries `bad` examples it has to match and
-`good` examples it must not. `--json` gives the findings as data; `--sarif FILE` writes SARIF.
+A finding is a lead: each rule's `review:` list says what to read to confirm or dismiss it.
+Findings already in the tree are listed in `baselines/<id>.txt` (path plus a hash of the matched
+text, so a site that moves stays covered); `rules check` fails only on new ones. To keep a new
+site on purpose, say why at the site: `// pa: allow-rule <id> -- <reason>` on the line or the line
+above. An override without a reason is itself a refusing finding.
+
+`warn` rules print their findings but never fail the gate; `refuse` rules fail it, and in a
+session refuse the write that adds a site (the model must fix it or override it with a reason).
 
 ## The rules
 
-Hit counts are distinct sites on the tree the rules were written against
-(`fix-bughunt`, after its fixes). A finding is a lead: each rule's `review:` list says what
-to read to confirm or dismiss it.
+Baselined counts are distinct sites on the tree the baselines were written against.
 
-| Rule | File | Catches | Sites |
-| --- | --- | --- | --- |
-| `pa-lock-unwrap-outside-tests` | `locks.yaml` | `.lock()/.read()/.write()` + `unwrap`/`expect` outside tests | 10 (was 758) |
-| `pa-std-guard-across-await` | `locks.yaml` | a sync guard bound by `let` in async code, with a later statement that awaits | 0 (22 in tests) |
-| `pa-spawn-without-text-busy-retry` | `process.yaml` | `Command::new(<computed path>)` in a function that never calls `*_retrying_text_busy` | 29 |
-| `pa-test-env-mutation-without-lock` | `tests-isolation.yaml` | `env::set_var`/`remove_var` in a test that takes no env lock | 105 |
-| `pa-test-proc-self-fd-number` | `tests-isolation.yaml` | a test reading `/proc/self/fd/<n>` | 1 |
-| `pa-test-git-without-isolation` | `tests-isolation.yaml` | `Command::new("git")` in a function that neither uses the fixture helper nor scrubs `GIT_DIR` | 1 (was 4 in pa-core tests alone) |
-| `pa-test-global-count-assertion` | `tests-isolation.yaml` | `assert_eq!(live_*_count(), N)` / `registry().len()` in a test | 0 |
-| `pa-test-spawn-without-state-isolation` | `tests-isolation.yaml` | `Command::new(..)` in a function naming `CARGO_BIN_EXE_*` that never uses `TestState` | 115 in 93 files before `fix-test-isolation` |
-| `pa-test-engine-on-resolved-agent-dir` | `tests-isolation.yaml` | a test's `agent_dir:` field set from `agent_dir()` / `get_agent_dir()` / `home_dir()` | 0 |
-| `pa-unvalidated-name-path-join` | `paths.yaml` | `dir.join(name)` / `dir.join(format!("{id}.jsonl"))` with no validator in the function | 41 |
-| `pa-float-parse-js-parity` | `floats.yaml` | `parse::<f64>()`, `f64::from_str`, `from_str::<f64>` outside tests | 15 |
+| Rule | File | Action | Catches | Baselined |
+| --- | --- | --- | --- | --- |
+| `pa-lock-unwrap-outside-tests` | `locks.yaml` | refuse | `.lock()/.read()/.write()` + `unwrap`/`expect` outside tests | 118 |
+| `pa-std-guard-across-await` | `locks.yaml` | refuse | a sync guard bound by `let` in async code, with a later statement that awaits | 5 |
+| `pa-spawn-without-text-busy-retry` | `process.yaml` | warn | `Command::new(<computed path>)` in a function that never calls `*_retrying_text_busy` | 49 |
+| `pa-test-env-mutation-without-lock` | `tests-isolation.yaml` | refuse | `env::set_var`/`remove_var` in a test that takes no env lock | 115 |
+| `pa-test-proc-self-fd-number` | `tests-isolation.yaml` | refuse | a test reading `/proc/self/fd/<n>` | 3 |
+| `pa-test-git-without-isolation` | `tests-isolation.yaml` | refuse | `Command::new("git")` in a function that neither uses the fixture helper nor scrubs `GIT_DIR` | 10 |
+| `pa-test-global-count-assertion` | `tests-isolation.yaml` | refuse | `assert_eq!(live_*_count(), N)` / `registry().len()` in a test | 32 |
+| `pa-test-spawn-without-state-isolation` | `tests-isolation.yaml` | refuse | `Command::new(..)` in a function naming `CARGO_BIN_EXE_*` that never uses `TestState` | 14 |
+| `pa-test-engine-on-resolved-agent-dir` | `tests-isolation.yaml` | refuse | a test's `agent_dir:` field set from `agent_dir()` / `get_agent_dir()` / `home_dir()` | 0 |
+| `pa-unvalidated-name-path-join` | `paths.yaml` | warn | `dir.join(name)` / `dir.join(format!("{id}.jsonl"))` with no validator in the function | 91 |
+| `pa-float-parse-js-parity` | `floats.yaml` | warn | `parse::<f64>()`, `f64::from_str`, `from_str::<f64>` outside tests | 18 |
 
 ### `pa-lock-unwrap-outside-tests`
 
@@ -52,12 +61,13 @@ product sites (pa-daemon 508, pa-core 95, pa-agent 62, pa-tui 31, pa-ai 26,
 pa-cli 12, pa-models 9, pa-telemetry 3, pa-mermaid 2); no site was kept as an
 unrecoverable invariant. A new hit is a regression: convert it, or, if a
 panicking holder can leave the value half-updated and unsafe to read, keep the
-`expect` with a comment saying so and list it here.
+`expect` with an override saying so: `// pa: allow-rule pa-lock-unwrap-outside-tests -- <why>`.
 
-The 10 remaining hits are not product code: helpers in test modules gated at
-their `mod` declaration (`worker/turn_stream_tests/*`, `cloud_guest/tests_support.rs`,
-which `is-test` cannot see) and `docs/evidence/stall-2026-09-07/historical-eventbus-deadlock.rs`
-(a historical excerpt, not compiled).
+The baseline holds the sites the tree had when the rules moved here (2026-11-20): product
+code written since `fix-lockpoison`, helpers in test modules gated at their `mod` declaration
+(`cloud_guest/tests_support.rs`, which `is-test` cannot see), and
+`docs/evidence/stall-2026-09-07/historical-eventbus-deadlock.rs` (a historical excerpt, not
+compiled).
 
 ### `pa-std-guard-across-await`
 
@@ -113,7 +123,7 @@ git (`current_dir(tempdir)` changes nothing) re-initialized the real `.git` as b
 repositories through `pa_core::git_env::{fixture_git, run_fixture_git}` (pa-core unit tests:
 `test_support::run_git`; pa-bash: `test_support::{git, run_git}`); product code that acts on a
 directory it owns scrubs with `pa_core::git_env::scrub_repository_selection`. The rule does not
-require `is-test` (fixture helpers are plain functions), so run it with `--tests`.
+require `is-test` (fixture helpers are plain functions), so it sets `tests: true`.
 
 The one remaining hit honours the selection on purpose: `session/manager/git.rs`
 `capture_git_context` describes the repository the user's own `git` would use (TS
