@@ -40,6 +40,7 @@ pub use types::{
     AutonomousSettings,
     CompactionSettings,
     QueueModeSetting,
+    SandboxNetworkSetting,
     SandboxSettings,
     Settings,
     ThinkingLevelSetting,

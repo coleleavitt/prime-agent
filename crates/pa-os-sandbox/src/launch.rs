@@ -17,7 +17,7 @@
 //! to the in-process hook.
 //!
 //! The command line after the flag is
-//! `[--setsid] [--ack-stdin] [--confine --network allowed|denied [--write ROOT]...] -- PROGRAM [ARG]...`.
+//! `[--setsid] [--ack-stdin] [--confine --network allowed|denied|proxy:PORT [--write ROOT]...] -- PROGRAM [ARG]...`.
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -98,6 +98,9 @@ pub fn launcher() -> Option<&'static Launcher> {
     LAUNCHER.get()
 }
 
+/// The refusal for a bad `--network` value.
+const NETWORK_VALUES: &str = "--network takes `allowed`, `denied` or `proxy:<port>`";
+
 /// The launcher flags of one spawn.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct LaunchRequest {
@@ -126,13 +129,11 @@ impl LaunchRequest {
         if let Some((roots, network)) = &self.confine {
             args.push("--confine".into());
             args.push("--network".into());
-            args.push(
-                match network {
-                    NetworkAccess::Allowed => "allowed",
-                    NetworkAccess::Denied => "denied",
-                }
-                .into(),
-            );
+            args.push(match network {
+                NetworkAccess::Allowed => "allowed".into(),
+                NetworkAccess::Denied => "denied".into(),
+                NetworkAccess::Proxy { port } => format!("proxy:{port}").into(),
+            });
             for root in roots {
                 args.push("--write".into());
                 args.push(root.into());
@@ -159,10 +160,20 @@ impl LaunchRequest {
                 Some("--ack-stdin") => request.ack_stdin = true,
                 Some("--confine") => confine = true,
                 Some("--network") => {
-                    network = Some(match args.next().as_deref().and_then(OsStr::to_str) {
+                    let value = args.next();
+                    let value = value.as_deref().and_then(OsStr::to_str);
+                    network = Some(match value {
                         Some("allowed") => NetworkAccess::Allowed,
                         Some("denied") => NetworkAccess::Denied,
-                        _ => return Err("--network takes `allowed` or `denied`".to_string()),
+                        Some(other) => match other
+                            .strip_prefix("proxy:")
+                            .and_then(|port| port.parse::<u16>().ok())
+                            .filter(|port| *port != 0)
+                        {
+                            Some(port) => NetworkAccess::Proxy { port },
+                            None => return Err(NETWORK_VALUES.to_string()),
+                        },
+                        None => return Err(NETWORK_VALUES.to_string()),
                     });
                 }
                 Some("--write") => match args.next() {
@@ -320,6 +331,16 @@ mod tests {
                 args: os(&["-m", "rlm.repl", "--", "--setsid"]),
             },
             LaunchRequest {
+                setsid: false,
+                ack_stdin: true,
+                confine: Some((
+                    vec![PathBuf::from("/w")],
+                    NetworkAccess::Proxy { port: 41234 },
+                )),
+                program: "/usr/bin/env".into(),
+                args: os(&["HTTP_PROXY=http://127.0.0.1:41234", "/bin/sh"]),
+            },
+            LaunchRequest {
                 setsid: true,
                 ack_stdin: false,
                 confine: Some((Vec::new(), NetworkAccess::Allowed)),
@@ -343,6 +364,8 @@ mod tests {
             os(&["--confine", "--", "x"]),
             os(&["--write", "/a", "--", "x"]),
             os(&["--confine", "--network", "maybe", "--", "x"]),
+            os(&["--confine", "--network", "proxy:0", "--", "x"]),
+            os(&["--confine", "--network", "proxy:http", "--", "x"]),
         ]
         .into_iter()
         .map(LaunchRequest::parse)
@@ -355,7 +378,9 @@ mod tests {
                 Err("unknown launcher argument --bogus".to_string()),
                 Err("--confine needs --network".to_string()),
                 Err("--network and --write need --confine".to_string()),
-                Err("--network takes `allowed` or `denied`".to_string()),
+                Err(NETWORK_VALUES.to_string()),
+                Err(NETWORK_VALUES.to_string()),
+                Err(NETWORK_VALUES.to_string()),
             ]
         );
     }

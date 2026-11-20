@@ -237,3 +237,100 @@ fn the_restriction_is_inherited_by_grandchildren() {
         "{output}"
     );
 }
+
+/// Through the proxy: a confined command sees the proxy variables even
+/// after its caller cleared the environment, reaches an allowed host only
+/// by tunnelling through the proxy, and cannot connect anywhere directly
+/// (TCP to another port, UDP).
+#[test]
+fn the_proxy_mode_reaches_hosts_only_through_the_proxy() {
+    use pa_os_sandbox::proxy::{HostPolicy, NetProxy};
+    if !Path::new("/bin/bash").exists() {
+        eprintln!("skipping: /bin/bash not found");
+        return;
+    }
+    if pa_os_sandbox::assess(&SandboxPolicy {
+        confinement: Confinement::WorkspaceWrite,
+        network: NetworkAccess::Proxy { port: 1 },
+        writable_roots: Vec::new(),
+    })
+    .is_ok_and(|assessment| assessment.is_degraded())
+    {
+        eprintln!("skipping: this kernel cannot confine TCP to the proxy port");
+        return;
+    }
+    let layout = layout();
+    // The target: a one-shot server that answers `pong` to whatever comes.
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target_port = target.local_addr().unwrap().port();
+    let (policy, errors) = HostPolicy::from_lists(&["127.0.0.1".to_string()], &[]);
+    assert!(errors.is_empty());
+    let proxy = NetProxy::start(policy, None).unwrap();
+    let Some(prepared) = prepare(
+        &layout,
+        Confinement::WorkspaceWrite,
+        NetworkAccess::Proxy { port: proxy.port() },
+    ) else {
+        return;
+    };
+    let server = std::thread::spawn(move || {
+        use std::io::Write as _;
+        let (mut stream, _) = target.accept().unwrap();
+        let mut request = [0u8; 4];
+        stream.read_exact(&mut request).unwrap();
+        stream.write_all(b"pong").unwrap();
+        request
+    });
+
+    let output = prepared
+        .command("/bin/sh")
+        .args([
+            "-c",
+            "printf '%s|%s|%s' \"$HTTPS_PROXY\" \"$ALL_PROXY\" \"${NO_PROXY-unset}\"",
+        ])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    let port = proxy.port();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("http://127.0.0.1:{port}|socks5h://127.0.0.1:{port}|")
+    );
+
+    // A CONNECT tunnel through the proxy from inside the sandbox.
+    let tunnel = format!(
+        "exec 3<>/dev/tcp/127.0.0.1/{port} && \
+         printf 'CONNECT 127.0.0.1:{target_port} HTTP/1.1\\r\\n\\r\\n' >&3 && \
+         IFS= read -r status <&3 && read -r blank <&3 && printf ping >&3 && \
+         head -c 4 <&3 && printf ' %s' \"$status\""
+    );
+    let output = prepared
+        .command("/bin/bash")
+        .args(["-c", &tunnel])
+        .current_dir(&layout.workspace)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim_end_matches('\r'),
+        "pong HTTP/1.1 200 Connection Established",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(&server.join().unwrap(), b"ping");
+
+    // Direct connections are refused: TCP to another port, and UDP.
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    for (protocol, port, refusal) in [
+        ("tcp", other_port, "Permission denied"),
+        ("udp", other_port, "Operation not permitted"),
+    ] {
+        let (code, stderr) = connect(&prepared, &layout.workspace, protocol, port);
+        assert_eq!(
+            (code, stderr.contains(refusal)),
+            (Some(1), true),
+            "{protocol}: {stderr}"
+        );
+    }
+}

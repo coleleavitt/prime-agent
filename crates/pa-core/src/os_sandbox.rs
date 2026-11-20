@@ -4,14 +4,23 @@
 //! ([`SessionSandbox::for_plan_mode`]). The enforcement itself is `pa-os-sandbox`'s.
 //!
 //! Resolution: the global `sandbox` block is the user's choice; a project file may only tighten
-//! it (a stricter `mode`, `network: false`) and never adds writable roots; the CLI flag replaces
-//! the mode for one run (`--sandbox off` included). An enabled sandbox this machine cannot
+//! it (a stricter `mode`, a stricter `network`, more `deniedHosts`) and never adds writable roots
+//! or allowed hosts; the CLI flag replaces the mode for one run (`--sandbox off` included).
+//!
+//! Network: `true` (everything), `false` (unix sockets and pipes only), or `"allowlist"`: TCP to
+//! a host-filtering proxy on loopback only, which reaches `allowedHosts` and asks the user about
+//! the rest ([`network`]). An enabled sandbox this machine cannot
 //! enforce is reported as unavailable and refuses to spawn: nothing runs unconfined while the
 //! user asked for confinement.
 
+mod network;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+pub use network::HostNetwork;
+use network::NetworkChoice;
 pub use pa_os_sandbox::SandboxMode;
 use pa_os_sandbox::{
     Assessment,
@@ -31,6 +40,9 @@ pub struct SessionSandbox {
     support: Result<Assessment, SandboxError>,
     /// Directories writable on top of the policy's scratch: plan mode's user cache directory.
     extra_scratch: Vec<PathBuf>,
+    /// The `allowlist` network (the policy's network is then `Proxy`, its port filled in when
+    /// the proxy starts); shared by every clone.
+    hosts: Option<Arc<HostNetwork>>,
 }
 
 /// The configured mode of one scope: unset is `off`, an unrecognized value fails closed.
@@ -70,8 +82,26 @@ impl SessionSandbox {
         let project = settings.project_settings().sandbox.as_ref();
         let mode = cli_mode.unwrap_or_else(|| scope_mode(global).stricter(scope_mode(project)));
         let confinement = mode.confinement()?;
-        let network_allowed = global.and_then(|sandbox| sandbox.network) == Some(true)
-            && project.and_then(|sandbox| sandbox.network) != Some(false);
+        let hosts = match NetworkChoice::resolve(global, project) {
+            NetworkChoice::Allowlist => {
+                let list =
+                    |scope: Option<&SandboxSettings>,
+                     pick: fn(&SandboxSettings) -> Option<&Vec<String>>| {
+                        scope.and_then(pick).cloned().unwrap_or_default()
+                    };
+                let allowed = list(global, |scope| scope.allowed_hosts.as_ref());
+                let mut denied = list(global, |scope| scope.denied_hosts.as_ref());
+                denied.extend(list(project, |scope| scope.denied_hosts.as_ref()));
+                Some(Arc::new(HostNetwork::new(allowed, denied)))
+            }
+            NetworkChoice::Allowed | NetworkChoice::Denied => None,
+        };
+        let network = match NetworkChoice::resolve(global, project) {
+            NetworkChoice::Allowed => NetworkAccess::Allowed,
+            NetworkChoice::Denied => NetworkAccess::Denied,
+            // The port is the proxy's, known once it starts (`prepare`).
+            NetworkChoice::Allowlist => NetworkAccess::Proxy { port: 0 },
+        };
         let mut writable_roots: Vec<PathBuf> = global
             .and_then(|sandbox| sandbox.writable_roots.as_deref())
             .unwrap_or_default()
@@ -83,11 +113,7 @@ impl SessionSandbox {
         writable_roots.push(PathBuf::from("/tmp"));
         let policy = SandboxPolicy {
             confinement,
-            network: if network_allowed {
-                NetworkAccess::Allowed
-            } else {
-                NetworkAccess::Denied
-            },
+            network,
             writable_roots,
         };
         let support = pa_os_sandbox::assess(&policy);
@@ -95,7 +121,22 @@ impl SessionSandbox {
             policy,
             support,
             extra_scratch: Vec::new(),
+            hosts,
         })
+    }
+
+    /// The `allowlist` network, when the session has one.
+    #[must_use]
+    pub fn host_network(&self) -> Option<&Arc<HostNetwork>> {
+        self.hosts.as_ref()
+    }
+
+    /// Ask `session_id`'s user about hosts off the allow list (a no-op without an `allowlist`
+    /// network). Every clone of this sandbox shares the answer.
+    pub fn attach_session(&self, session_id: &str) {
+        if let Some(hosts) = &self.hosts {
+            hosts.attach_session(session_id);
+        }
     }
 
     /// The sandbox plan mode runs under: `configured` tightened to `read-only`, keeping its
@@ -140,6 +181,7 @@ impl SessionSandbox {
             policy,
             support,
             extra_scratch: user_cache_dir().into_iter().collect(),
+            hosts: configured.and_then(|configured| configured.hosts.clone()),
         }
     }
 
@@ -175,7 +217,12 @@ impl SessionSandbox {
     /// Whether `other` enforces the same policy (a spawn under either is confined alike).
     #[must_use]
     pub fn same_policy(&self, other: &SessionSandbox) -> bool {
-        self.policy == other.policy && self.extra_scratch == other.extra_scratch
+        let same_hosts = match (&self.hosts, &other.hosts) {
+            (Some(mine), Some(theirs)) => mine.same_lists(theirs),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        self.policy == other.policy && self.extra_scratch == other.extra_scratch && same_hosts
     }
 
     /// Why this machine cannot enforce the sandbox, or `None` when it can (perhaps degraded).
@@ -203,8 +250,10 @@ impl SessionSandbox {
     #[must_use]
     pub fn status_label(&self) -> String {
         let mut label = self.mode().wire_name().to_string();
-        if self.policy.network == NetworkAccess::Allowed {
-            label.push_str("+net");
+        match self.policy.network {
+            NetworkAccess::Allowed => label.push_str("+net"),
+            NetworkAccess::Proxy { .. } => label.push_str("+hosts"),
+            NetworkAccess::Denied => {}
         }
         match &self.support {
             Ok(assessment) if assessment.is_degraded() => label.push_str(" (degraded)"),
@@ -242,6 +291,12 @@ impl SessionSandbox {
             NetworkAccess::Allowed => "Network access is allowed.",
             NetworkAccess::Denied => {
                 "Network access is blocked (only pipes and unix sockets work)."
+            }
+            NetworkAccess::Proxy { .. } => {
+                "Network access goes through a host allow list: commands reach the network only \
+                 through the proxy already set in HTTP_PROXY, HTTPS_PROXY and ALL_PROXY; a host \
+                 off the list is refused (HTTP 403 with an `x-proxy-error` header) unless the \
+                 user approves it, and direct connections fail."
             }
         };
         let mut line = format!(
@@ -317,7 +372,18 @@ impl SessionSandbox {
             workspace: workspace.to_path_buf(),
             scratch,
         };
-        pa_os_sandbox::prepare(&self.policy, &paths)
+        let Some(hosts) = &self.hosts else {
+            return pa_os_sandbox::prepare(&self.policy, &paths);
+        };
+        let proxy = hosts.proxy().map_err(|error| SandboxError::Setup {
+            context: "network proxy",
+            message: error.to_string(),
+        })?;
+        let policy = SandboxPolicy {
+            network: NetworkAccess::Proxy { port: proxy.port() },
+            ..self.policy.clone()
+        };
+        pa_os_sandbox::prepare(&policy, &paths)
     }
 }
 
@@ -510,6 +576,7 @@ mod tests {
                 reason: "test".to_string(),
             }),
             extra_scratch: Vec::new(),
+            hosts: None,
         };
         let memory = PathBuf::from("/agent/projects/-repo/memory");
         let widened = sandbox(Confinement::WorkspaceWrite)
@@ -545,6 +612,7 @@ mod tests {
                 writable_roots: Vec::new(),
             }),
             extra_scratch: Vec::new(),
+            hosts: None,
         };
         let workspace_write = configured(Confinement::WorkspaceWrite, NetworkAccess::Denied);
         let read_only = configured(Confinement::ReadOnly, NetworkAccess::Allowed);
@@ -622,6 +690,7 @@ mod tests {
                 reason: "unused".to_string(),
             }),
             extra_scratch: Vec::new(),
+            hosts: None,
         };
         let read_only = with(Confinement::ReadOnly);
         let workspace_write = with(Confinement::WorkspaceWrite);
@@ -647,6 +716,7 @@ mod tests {
             },
             support,
             extra_scratch: Vec::new(),
+            hosts: None,
         };
         let full = Ok(Assessment {
             mechanism: "Landlock ABI 6 + seccomp".to_string(),
@@ -702,6 +772,241 @@ mod tests {
                         .to_string()
                 ),
             ]
+        );
+    }
+
+    /// The network half of a resolved sandbox: (network, allowed hosts, denied hosts).
+    fn network_of(global: &str, project: &str) -> (NetworkAccess, Vec<String>, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("cwd");
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(cwd.join(".prime/agent")).unwrap();
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(agent_dir.join("settings.json"), global).unwrap();
+        std::fs::write(cwd.join(".prime/agent/settings.json"), project).unwrap();
+        let settings = SettingsManager::create(&cwd, &agent_dir);
+        let sandbox = SessionSandbox::resolve(&settings, None, &cwd).expect("an enabled mode");
+        let (allowed, denied) = sandbox
+            .host_network()
+            .map_or_else(Default::default, |hosts| {
+                (hosts.allowed().to_vec(), hosts.denied().to_vec())
+            });
+        (sandbox.policy.network, allowed, denied)
+    }
+
+    fn hosts(list: &[&str]) -> Vec<String> {
+        list.iter().map(ToString::to_string).collect()
+    }
+
+    /// `network` keeps its booleans; `"allowlist"` (or an `allowedHosts` list with `network`
+    /// unset) selects the host proxy; an unknown mode fails closed; a project scope tightens the
+    /// mode and adds denied hosts but never allowed ones.
+    #[test]
+    fn the_network_setting_selects_allowed_denied_or_the_host_allowlist() {
+        let proxy = NetworkAccess::Proxy { port: 0 };
+        let user = |network: &str| {
+            format!(
+                r#"{{ "sandbox": {{ "mode": "workspace-write", {network}
+                    "allowedHosts": ["pypi.org", "*.github.com"], "deniedHosts": ["evil.example"] }} }}"#
+            )
+        };
+        let listed = (
+            hosts(&["pypi.org", "*.github.com"]),
+            hosts(&["evil.example"]),
+        );
+        let with =
+            |network, (allowed, denied): (Vec<String>, Vec<String>)| (network, allowed, denied);
+        assert_eq!(
+            [
+                network_of(&user(r#""network": "allowlist","#), "{}"),
+                network_of(&user(""), "{}"),
+                network_of(&user(r#""network": true,"#), "{}"),
+                network_of(&user(r#""network": false,"#), "{}"),
+                network_of(&user(r#""network": "allowed","#), "{}"),
+                network_of(&user(r#""network": "open","#), "{}"),
+                // The project tightens `true` to the allowlist, adds a denied host, and its
+                // allowed hosts are ignored.
+                network_of(
+                    &user(r#""network": true,"#),
+                    r#"{ "sandbox": { "network": "allowlist", "allowedHosts": ["all.example"],
+                         "deniedHosts": ["ads.example"] } }"#
+                ),
+                network_of(
+                    &user(r#""network": "allowlist","#),
+                    r#"{ "sandbox": { "network": false } }"#
+                ),
+                network_of(
+                    &user(r#""network": "allowlist","#),
+                    r#"{ "sandbox": { "network": true } }"#
+                ),
+                network_of(
+                    r#"{ "sandbox": { "mode": "read-only" } }"#,
+                    r#"{ "sandbox": { "network": "allowlist" } }"#
+                ),
+            ],
+            [
+                with(proxy, listed.clone()),
+                with(proxy, listed.clone()),
+                (NetworkAccess::Allowed, Vec::new(), Vec::new()),
+                (NetworkAccess::Denied, Vec::new(), Vec::new()),
+                (NetworkAccess::Allowed, Vec::new(), Vec::new()),
+                (NetworkAccess::Denied, Vec::new(), Vec::new()),
+                (
+                    proxy,
+                    hosts(&["pypi.org", "*.github.com"]),
+                    hosts(&["evil.example", "ads.example"])
+                ),
+                (NetworkAccess::Denied, Vec::new(), Vec::new()),
+                with(proxy, listed),
+                (NetworkAccess::Denied, Vec::new(), Vec::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_allowlist_network_has_its_own_label_and_prompt_sentence() {
+        let sandbox = SessionSandbox {
+            policy: SandboxPolicy {
+                confinement: Confinement::WorkspaceWrite,
+                network: NetworkAccess::Proxy { port: 0 },
+                writable_roots: Vec::new(),
+            },
+            support: Ok(Assessment {
+                mechanism: "Landlock ABI 6 + seccomp".to_string(),
+                gaps: Vec::new(),
+            }),
+            extra_scratch: Vec::new(),
+            hosts: Some(Arc::new(HostNetwork::new(hosts(&["pypi.org"]), Vec::new()))),
+        };
+        assert_eq!(sandbox.status_label(), "workspace-write+hosts");
+        assert!(
+            sandbox.prompt_line().ends_with(
+                "Network access goes through a host allow list: commands reach the network only \
+                 through the proxy already set in HTTP_PROXY, HTTPS_PROXY and ALL_PROXY; a host \
+                 off the list is refused (HTTP 403 with an `x-proxy-error` header) unless the \
+                 user approves it, and direct connections fail."
+            ),
+            "{}",
+            sandbox.prompt_line()
+        );
+        // Plan mode keeps the same host network (one proxy for both).
+        let plan = SessionSandbox::for_plan_mode_with(Some(&sandbox), |_| {
+            Err(SandboxError::Unsupported {
+                reason: "test".to_string(),
+            })
+        });
+        assert!(Arc::ptr_eq(
+            plan.host_network().unwrap(),
+            sandbox.host_network().unwrap()
+        ));
+    }
+
+    /// `CONNECT` through the session's proxy: the status line and the `x-proxy-error` value.
+    fn tunnel(port: u16, target: &str) -> (String, Option<String>) {
+        use std::io::{BufRead as _, Write as _};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(stream, "CONNECT {target} HTTP/1.1\r\n\r\n").unwrap();
+        let mut reader = std::io::BufReader::new(stream);
+        let mut status = String::new();
+        reader.read_line(&mut status).unwrap();
+        let mut error = None;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some(value) = line.trim().strip_prefix("x-proxy-error: ") {
+                error = Some(value.to_string());
+            }
+        }
+        (status.trim().to_string(), error)
+    }
+
+    /// An unlisted host goes to the session's confirmation surface; remembering the answer
+    /// allows the host for the rest of the session without asking again, and the proxy (one per
+    /// session) keeps its port across prepares.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unlisted_host_is_approved_on_the_confirmation_surface() {
+        use crate::features::{
+            answer_confirmation_remembering,
+            pending_confirmations,
+            register_confirmation_surface,
+        };
+        let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let network = Arc::new(HostNetwork::new(Vec::new(), hosts(&["::1"])));
+        let session = "os-sandbox-network-approval";
+        network.attach_session(session);
+        let _surface = register_confirmation_surface(session);
+        let proxy = network.proxy().unwrap();
+        assert!(Arc::ptr_eq(&proxy, &network.proxy().unwrap()));
+        let port = proxy.port();
+        let host = format!("127.0.0.1:{target_port}");
+
+        let first = tokio::task::spawn_blocking({
+            let host = host.clone();
+            move || tunnel(port, &host)
+        });
+        let question = loop {
+            if let Some(question) = pending_confirmations(session).pop() {
+                break question;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(
+            (question.action.as_str(), question.remember.as_deref()),
+            (
+                format!(
+                    "Network access from the sandbox: 127.0.0.1 port {target_port} (HTTPS/CONNECT)"
+                )
+                .as_str(),
+                Some("network host `127.0.0.1` in this session")
+            )
+        );
+        assert!(answer_confirmation_remembering(
+            session,
+            &question.id,
+            true,
+            true
+        ));
+        let established = ("HTTP/1.1 200 Connection Established".to_string(), None);
+        assert_eq!(first.await.unwrap(), established);
+        // Remembered: no second question.
+        let second = tokio::task::spawn_blocking(move || tunnel(port, &host))
+            .await
+            .unwrap();
+        assert_eq!(second, established);
+        assert!(pending_confirmations(session).is_empty());
+        // A denied host is refused without a question.
+        let denied =
+            tokio::task::spawn_blocking(move || tunnel(port, &format!("[::1]:{target_port}")))
+                .await
+                .unwrap();
+        assert_eq!(
+            denied,
+            (
+                "HTTP/1.1 403 Forbidden".to_string(),
+                Some("blocked-by-denylist".to_string())
+            )
+        );
+        assert_eq!(proxy.session_hosts(), hosts(&["127.0.0.1"]));
+    }
+
+    /// Without a session to ask, an unlisted host is refused outright.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn without_a_session_an_unlisted_host_is_refused() {
+        let network = HostNetwork::new(hosts(&["pypi.org"]), Vec::new());
+        let port = network.proxy().unwrap().port();
+        let refused = tokio::task::spawn_blocking(move || tunnel(port, "127.0.0.1:9"))
+            .await
+            .unwrap();
+        assert_eq!(
+            refused,
+            (
+                "HTTP/1.1 403 Forbidden".to_string(),
+                Some("blocked-by-allowlist".to_string())
+            )
         );
     }
 }

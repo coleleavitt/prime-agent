@@ -6,7 +6,10 @@
 //! three syscalls in [`syscalls`], the one module of this crate allowed to
 //! use `unsafe`.
 
-#[allow(unsafe_code)] // the fork/exec hook and the ABI probe; see the module docs
+#[expect(
+    unsafe_code,
+    reason = "the fork/exec hook and the ABI probe; see the module docs"
+)]
 mod syscalls;
 
 use std::collections::BTreeMap;
@@ -22,6 +25,7 @@ use landlock::{
     AccessNet,
     CompatLevel,
     Compatible,
+    NetPort,
     PathBeneath,
     PathFd,
     Ruleset,
@@ -92,15 +96,34 @@ pub(crate) fn assess(abi: i32, network: NetworkAccess) -> Result<Assessment, San
         ));
     }
     let mut mechanism = format!("Landlock ABI {abi}");
-    if network == NetworkAccess::Denied {
-        if SECCOMP_ARCH.is_some() {
-            mechanism.push_str(" + seccomp");
-        } else if abi >= 4 {
-            gaps.push("only TCP is blocked: UDP and raw sockets are not (no seccomp filter for this architecture)".to_string());
-        } else {
-            gaps.push(format!(
-                "network is not blocked (Landlock ABI {abi} < 4 and no seccomp filter for this architecture)"
-            ));
+    match network {
+        NetworkAccess::Allowed => {}
+        NetworkAccess::Denied => {
+            if SECCOMP_ARCH.is_some() {
+                mechanism.push_str(" + seccomp");
+            } else if abi >= 4 {
+                gaps.push("only TCP is blocked: UDP and raw sockets are not (no seccomp filter for this architecture)".to_string());
+            } else {
+                gaps.push(format!(
+                    "network is not blocked (Landlock ABI {abi} < 4 and no seccomp filter for this architecture)"
+                ));
+            }
+        }
+        NetworkAccess::Proxy { .. } => {
+            if SECCOMP_ARCH.is_some() {
+                mechanism.push_str(" + seccomp");
+            } else {
+                gaps.push(
+                    "UDP and raw sockets are not blocked (no seccomp filter for this architecture)"
+                        .to_string(),
+                );
+            }
+            if abi < 4 {
+                gaps.push(format!(
+                    "TCP is not confined to the network proxy (Landlock ABI {abi} < 4): a command \
+                     that ignores the proxy variables reaches any host"
+                ));
+            }
         }
     }
     Ok(Assessment { mechanism, gaps })
@@ -123,8 +146,8 @@ impl LinuxSandbox {
             reason: "the kernel refused to create a Landlock ruleset".to_string(),
         })?;
         let socket_filter = match (network, SECCOMP_ARCH) {
-            (NetworkAccess::Denied, Some(arch)) => Some(
-                socket_filter(arch)?
+            (NetworkAccess::Denied | NetworkAccess::Proxy { .. }, Some(arch)) => Some(
+                socket_filter(arch, network)?
                     .into_iter()
                     .map(|instruction| libc::sock_filter {
                         code: instruction.code,
@@ -134,7 +157,8 @@ impl LinuxSandbox {
                     })
                     .collect(),
             ),
-            (NetworkAccess::Denied, None) | (NetworkAccess::Allowed, _) => None,
+            (NetworkAccess::Denied | NetworkAccess::Proxy { .. }, None)
+            | (NetworkAccess::Allowed, _) => None,
         };
         Ok(Self {
             restriction: Arc::new(syscalls::Restriction::new(ruleset, socket_filter)),
@@ -178,15 +202,18 @@ pub(crate) fn restrict_self(roots: &[PathBuf], network: NetworkAccess) -> Result
             reason: "the kernel did not enforce the Landlock ruleset".to_string(),
         });
     }
-    if let (NetworkAccess::Denied, Some(arch)) = (network, SECCOMP_ARCH) {
-        seccompiler::apply_filter(&socket_filter(arch)?)
+    if let (NetworkAccess::Denied | NetworkAccess::Proxy { .. }, Some(arch)) =
+        (network, SECCOMP_ARCH)
+    {
+        seccompiler::apply_filter(&socket_filter(arch, network)?)
             .map_err(|error| setup_error("seccomp filter", error))?;
     }
     Ok(())
 }
 
 /// Everything readable and executable; writes only beneath `roots` and the
-/// device allowlist; no TCP when network is off.
+/// device allowlist; no TCP when network is off, and only TCP connects to
+/// the proxy's port when it goes through the proxy.
 fn ruleset(
     roots: &[PathBuf],
     network: NetworkAccess,
@@ -195,8 +222,9 @@ fn ruleset(
         .set_compatibility(CompatLevel::BestEffort)
         .handle_access(AccessFs::from_all(TARGET_ABI))
         .map_err(|error| setup_error("Landlock filesystem rights", error))?;
-    if network == NetworkAccess::Denied {
-        // No TCP rule follows: every bind and connect is refused.
+    if network != NetworkAccess::Allowed {
+        // Denied: no TCP rule follows, so every bind and connect is
+        // refused. Proxy: one connect rule for the proxy's port.
         ruleset = ruleset
             .handle_access(AccessNet::from_all(TARGET_ABI))
             .map_err(|error| setup_error("Landlock network rights", error))?;
@@ -204,6 +232,11 @@ fn ruleset(
     let mut created = ruleset
         .create()
         .map_err(|error| setup_error("Landlock ruleset", error))?;
+    if let Some(port) = network.proxy_port() {
+        created = created
+            .add_rule(NetPort::new(port, AccessNet::ConnectTcp))
+            .map_err(|error| setup_error("Landlock proxy port rule", error))?;
+    }
     created = add_rule(created, Path::new("/"), AccessFs::from_read(TARGET_ABI))?;
     for root in roots {
         created = add_rule(created, root, AccessFs::from_all(TARGET_ABI))?;
@@ -242,7 +275,13 @@ fn add_rule(
 
 /// `socket(2)` outside `AF_UNIX`, and the `io_uring` syscalls (which can open
 /// sockets without `socket(2)`), fail with `EPERM`; everything else passes.
-fn socket_filter(arch: seccompiler::TargetArch) -> Result<seccompiler::BpfProgram, SandboxError> {
+/// Through the proxy, plain TCP sockets (`AF_INET`/`AF_INET6`,
+/// `SOCK_STREAM`, protocol 0 or `IPPROTO_TCP`) are allowed too: Landlock
+/// limits where they may connect.
+fn socket_filter(
+    arch: seccompiler::TargetArch,
+    network: NetworkAccess,
+) -> Result<seccompiler::BpfProgram, SandboxError> {
     use seccompiler::{
         SeccompAction,
         SeccompCmpArgLen,
@@ -259,11 +298,14 @@ fn socket_filter(arch: seccompiler::TargetArch) -> Result<seccompiler::BpfProgra
         libc::AF_UNIX as u64,
     )
     .map_err(filter_error)?;
+    let socket_rules = match network {
+        NetworkAccess::Allowed | NetworkAccess::Denied => {
+            vec![SeccompRule::new(vec![not_unix]).map_err(filter_error)?]
+        }
+        NetworkAccess::Proxy { .. } => tcp_only_socket_rules()?,
+    };
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    rules.insert(
-        libc::SYS_socket,
-        vec![SeccompRule::new(vec![not_unix]).map_err(filter_error)?],
-    );
+    rules.insert(libc::SYS_socket, socket_rules);
     for syscall in [
         libc::SYS_io_uring_setup,
         libc::SYS_io_uring_enter,
@@ -280,6 +322,55 @@ fn socket_filter(arch: seccompiler::TargetArch) -> Result<seccompiler::BpfProgra
     )
     .map_err(filter_error)?;
     filter.try_into().map_err(filter_error)
+}
+
+/// The `socket(2)` rules (each refuses what it matches) that leave only
+/// unix sockets and plain TCP over inet: every other domain, every
+/// non-stream inet type, and every inet stream protocol other than TCP
+/// (MPTCP, SCTP), which Landlock's TCP rules would not cover.
+fn tcp_only_socket_rules() -> Result<Vec<seccompiler::SeccompRule>, SandboxError> {
+    use seccompiler::{SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompRule};
+    /// `SOCK_TYPE_MASK`: the type bits without `SOCK_NONBLOCK`/`SOCK_CLOEXEC`.
+    const SOCK_TYPE_MASK: u64 = 0xf;
+    let filter_error = |error: seccompiler::BackendError| setup_error("seccomp filter", error);
+    let condition = |arg: u8, op: SeccompCmpOp, value: u64| {
+        SeccompCondition::new(arg, SeccompCmpArgLen::Dword, op, value).map_err(filter_error)
+    };
+    let rule = |conditions| SeccompRule::new(conditions).map_err(filter_error);
+    let unix = libc::AF_UNIX as u64;
+    let inet_domains = [libc::AF_INET as u64, libc::AF_INET6 as u64];
+    let mut rules = vec![rule(vec![
+        condition(0, SeccompCmpOp::Ne, unix)?,
+        condition(0, SeccompCmpOp::Ne, inet_domains[0])?,
+        condition(0, SeccompCmpOp::Ne, inet_domains[1])?,
+    ])?];
+    let non_stream_types = [
+        libc::SOCK_DGRAM,
+        libc::SOCK_RAW,
+        libc::SOCK_RDM,
+        libc::SOCK_SEQPACKET,
+        libc::SOCK_DCCP,
+        // `SOCK_PACKET` (deprecated in libc, still accepted by the kernel).
+        10,
+    ];
+    for domain in inet_domains {
+        for socket_type in non_stream_types {
+            rules.push(rule(vec![
+                condition(0, SeccompCmpOp::Eq, domain)?,
+                condition(
+                    1,
+                    SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
+                    u64::from(socket_type.unsigned_abs()),
+                )?,
+            ])?);
+        }
+        rules.push(rule(vec![
+            condition(0, SeccompCmpOp::Eq, domain)?,
+            condition(2, SeccompCmpOp::Ne, 0)?,
+            condition(2, SeccompCmpOp::Ne, libc::IPPROTO_TCP as u64)?,
+        ])?);
+    }
+    Ok(rules)
 }
 
 #[cfg(test)]
@@ -324,6 +415,8 @@ mod tests {
     #[test]
     fn the_socket_filter_compiles_for_this_architecture() {
         let arch = SECCOMP_ARCH.expect("a seccomp architecture");
-        assert!(!socket_filter(arch).unwrap().is_empty());
+        for network in [NetworkAccess::Denied, NetworkAccess::Proxy { port: 3128 }] {
+            assert!(!socket_filter(arch, network).unwrap().is_empty());
+        }
     }
 }

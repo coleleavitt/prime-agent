@@ -68,6 +68,18 @@ pub(crate) fn profile(root_count: usize, network: NetworkAccess) -> String {
                 "(allow network-outbound (remote unix-socket))\n(allow system-socket (socket-domain AF_UNIX))\n",
             );
         }
+        NetworkAccess::Proxy { port } => {
+            // Unix sockets, and TCP to the loopback proxy only (Codex's
+            // managed-proxy profile).
+            let _ = write!(
+                profile,
+                "(allow network-outbound (remote unix-socket))\n\
+                 (allow network-outbound (remote ip \"localhost:{port}\"))\n\
+                 (allow system-socket (socket-domain AF_UNIX))\n\
+                 (allow system-socket (socket-domain AF_INET))\n\
+                 (allow system-socket (socket-domain AF_INET6))\n"
+            );
+        }
     }
     profile
 }
@@ -121,6 +133,21 @@ mod tests {
             profile(0, NetworkAccess::Allowed),
             format!(
                 "{BASE_PROFILE}(allow network-outbound)\n(allow network-inbound)\n(allow system-socket)\n"
+            )
+        );
+    }
+
+    #[test]
+    fn the_proxy_profile_allows_only_the_proxy_port_on_loopback() {
+        let profile = profile(0, NetworkAccess::Proxy { port: 41234 });
+        assert_eq!(
+            profile.strip_prefix(BASE_PROFILE),
+            Some(
+                "(allow network-outbound (remote unix-socket))\n\
+                 (allow network-outbound (remote ip \"localhost:41234\"))\n\
+                 (allow system-socket (socket-domain AF_UNIX))\n\
+                 (allow system-socket (socket-domain AF_INET))\n\
+                 (allow system-socket (socket-domain AF_INET6))\n"
             )
         );
     }

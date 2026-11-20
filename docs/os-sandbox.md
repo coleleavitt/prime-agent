@@ -22,8 +22,10 @@ In `~/.prime/agent/settings.json`:
 | Key | Values | Default |
 | --- | --- | --- |
 | `mode` | `off`, `read-only`, `workspace-write` | `off` |
-| `network` | `true` lets confined processes open network sockets | `false` |
+| `network` | `true` lets confined processes open network sockets; `"allowlist"` lets them reach only the hosts `allowedHosts` names, through a local proxy (`"allowed"`/`"denied"` spell `true`/`false`; another string fails closed to `false`) | `false` (`"allowlist"` when `allowedHosts` is set) |
 | `writableRoots` | extra writable directories under `workspace-write` (`~/` expands, relative paths resolve against the working directory) | none |
+| `allowedHosts` | hosts the `allowlist` network reaches: `example.com`, `*.example.com` (subdomains only), `**.example.com` (the domain and its subdomains), IP literals | none |
+| `deniedHosts` | hosts the `allowlist` network never reaches and never asks about (deny wins) | none |
 
 What each mode allows a confined process to do:
 
@@ -41,11 +43,36 @@ loopback included. Pipes and unix sockets keep working.
 
 An unrecognized `mode` value fails closed to `read-only`.
 
+### `network: "allowlist"`
+
+Codex's per-host network policy. The session worker runs a proxy on `127.0.0.1` (a
+kernel-assigned port; HTTP `CONNECT`, plain `http://` and SOCKS5 on the same port), and every
+confined process starts with `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (`socks5h://`), an empty
+`NO_PROXY` and their lowercase and npm/yarn/pip spellings pointing at it. The OS sandbox allows
+TCP connects to the proxy's port only (and no UDP), so a client that ignores the variables fails
+to connect. The proxy reaches a host on `allowedHosts`, refuses one on `deniedHosts` (`403`,
+`x-proxy-error: blocked-by-denylist`), and asks you about any other on the confirmation panel:
+**Yes** allows that connection, **Yes, and don't ask again for network host `<host>` in this
+session** allows the host until the session ends, **No** refuses it (`403`,
+`blocked-by-allowlist`). Without a client to ask (print mode) an unlisted host is refused. A host
+allowed only by a wildcard must resolve to public addresses (a name under an allowed domain
+pointing at the local network is refused, `blocked-by-policy`); loopback and private targets
+need an exact entry or an approval. HTTPS stays end to end: the proxy sees the host, never the
+request.
+
+An approval is not saved to the project: a project file may only tighten the sandbox. To allow a
+host for good, add it to `allowedHosts` in `~/.prime/agent/settings.json`.
+
+Limits: on Linux, Landlock rules name ports, not addresses, so a direct TCP connect to *another*
+host on the proxy's (ephemeral) port is not refused; a kernel with Landlock ABI below 4 cannot
+confine TCP to the proxy at all, and the sandbox reports itself degraded.
+
 ### Project settings
 
 A project's `.prime/agent/settings.json` may only tighten the sandbox: turn it on, choose a
-stricter mode (`read-only` over `workspace-write`), or set `network: false`. It cannot turn the
-sandbox off, enable network, or add `writableRoots`. Because it can only tighten, the `sandbox`
+stricter mode (`read-only` over `workspace-write`), set a stricter `network` (`false` over
+`"allowlist"` over `true`), or add `deniedHosts`. It cannot turn the sandbox off, enable network,
+or add `writableRoots` or `allowedHosts`. Because it can only tighten, the `sandbox`
 key applies in untrusted workspaces too (see [workspace trust](workspace-trust.md)).
 
 ### `--sandbox <mode>`
@@ -59,7 +86,7 @@ created under the same mode.
 
 With the sandbox on, the system prompt gets one line naming the mode, what it refuses, and the
 enforcing mechanism, so the model expects writes outside the workspace to fail. The TUI tray
-shows `sandbox <mode>` (`+net` when network is on). With the sandbox off the prompt and the
+shows `sandbox <mode>` (`+net` when network is on, `+hosts` with the allowlist). With the sandbox off the prompt and the
 tray are unchanged.
 
 ## Platforms

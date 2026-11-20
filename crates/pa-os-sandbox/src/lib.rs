@@ -16,17 +16,25 @@
 //! side effects), and [`prepare`] → [`PreparedSandbox::command`] (a
 //! `Command` whose children are confined); [`session_command`] for a child
 //! that must lead its own session; the launcher ([`set_launcher`],
-//! [`launch_main`]) that makes both fork-free.
+//! [`launch_main`]) that makes both fork-free; the host-filtering proxy
+//! ([`proxy::NetProxy`]) behind [`NetworkAccess::Proxy`].
 
 pub mod launch;
 mod policy;
+pub mod proxy;
 // Pure profile generation, compiled (and unit-tested) on every platform.
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "the Seatbelt profile generator compiles and is unit-tested on every platform, but only macOS launches with it"
+    )
+)]
 mod seatbelt;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
 pub use launch::{LAUNCHER_FLAG, Launcher, launch_main, launcher, set_launcher};
@@ -79,6 +87,9 @@ pub fn assess(policy: &SandboxPolicy) -> Result<Assessment, SandboxError> {
 pub struct PreparedSandbox {
     assessment: Assessment,
     inner: platform::Prepared,
+    /// With the network behind the proxy: the `NAME=VALUE` arguments the
+    /// program runs under through [`proxy::ENV_PROGRAM`] (empty otherwise).
+    proxy_env: Vec<OsString>,
 }
 
 impl std::fmt::Debug for PreparedSandbox {
@@ -100,15 +111,37 @@ impl PreparedSandbox {
     /// environment, working directory and stdio as for `Command::new`.
     /// Through the registered launcher when there is one (no fork), else
     /// confined in the forked child.
+    ///
+    /// With the network behind the proxy, the program runs through
+    /// [`proxy::ENV_PROGRAM`] with the proxy variables
+    /// ([`proxy::child_env`]) set, so they survive a caller's `env_clear`.
     #[must_use]
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
-        let request = self.inner.launch_request(program.as_ref());
-        if request.confine.is_some()
-            && let Some(command) = launch::launcher_command(&request)
+        let (program, prefix) = self.program_and_prefix(program.as_ref());
+        let request = self.inner.launch_request(&program);
+        let mut command = match request
+            .confine
+            .is_some()
+            .then(|| launch::launcher_command(&request))
+            .flatten()
         {
-            return command;
+            Some(command) => command,
+            None => self.inner.command(&program),
+        };
+        command.args(prefix);
+        command
+    }
+
+    /// The program to start and the arguments that precede the caller's:
+    /// `program` itself, or [`proxy::ENV_PROGRAM`] with the proxy variables
+    /// and then `program`.
+    fn program_and_prefix(&self, program: &OsStr) -> (OsString, Vec<OsString>) {
+        if self.proxy_env.is_empty() {
+            return (program.to_os_string(), Vec::new());
         }
-        self.inner.command(program.as_ref())
+        let mut prefix = self.proxy_env.clone();
+        prefix.push(program.to_os_string());
+        (OsString::from(proxy::ENV_PROGRAM), prefix)
     }
 }
 
@@ -124,7 +157,12 @@ pub fn session_command(
     sandbox: Option<&PreparedSandbox>,
 ) -> Option<Command> {
     let mut request = match sandbox {
-        Some(prepared) => prepared.inner.launch_request(program.as_ref()),
+        Some(prepared) => {
+            let (program, prefix) = prepared.program_and_prefix(program.as_ref());
+            let mut request = prepared.inner.launch_request(&program);
+            request.args.extend(prefix);
+            request
+        }
         None => launch::LaunchRequest {
             program: program.as_ref().to_os_string(),
             ..launch::LaunchRequest::default()
@@ -141,15 +179,33 @@ pub fn session_command(
 /// # Errors
 ///
 /// [`SandboxError::Unsupported`] when this machine cannot confine, and
-/// [`SandboxError::Setup`] when a rule cannot be built.
+/// [`SandboxError::Setup`] when a rule cannot be built (a proxy port of 0
+/// included: the proxy has not started).
 pub fn prepare(
     policy: &SandboxPolicy,
     paths: &SandboxPaths,
 ) -> Result<PreparedSandbox, SandboxError> {
+    let proxy_env = match policy.network {
+        NetworkAccess::Proxy { port: 0 } => {
+            return Err(SandboxError::Setup {
+                context: "network proxy",
+                message: "the proxy has no port (it was not started)".to_string(),
+            });
+        }
+        NetworkAccess::Proxy { port } => proxy::child_env(port)
+            .into_iter()
+            .map(|(name, value)| OsString::from(format!("{name}={value}")))
+            .collect(),
+        NetworkAccess::Allowed | NetworkAccess::Denied => Vec::new(),
+    };
     let assessment = platform::assess(policy)?;
     let roots = policy.writable_roots_for(paths);
     let inner = platform::Prepared::new(&roots, policy.network)?;
-    Ok(PreparedSandbox { assessment, inner })
+    Ok(PreparedSandbox {
+        assessment,
+        inner,
+        proxy_env,
+    })
 }
 
 #[cfg(target_os = "linux")]

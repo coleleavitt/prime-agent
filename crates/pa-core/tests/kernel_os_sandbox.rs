@@ -1,5 +1,3 @@
-// Pedantic-gate dispositions as src/lib.rs (large_futures).
-#![allow(clippy::large_futures)]
 // Real Landlock enforcement on the running kernel; Linux-only.
 #![cfg(target_os = "linux")]
 
@@ -17,7 +15,7 @@ use std::path::{Path, PathBuf};
 use pa_core::kernel::provisioner::{IpythonKernelProvisioner, IpythonKernelProvisionerOptions};
 use pa_core::kernel::shared::{ExecuteOptions, ExecuteStatus};
 use pa_core::os_sandbox::{SandboxMode, SessionSandbox};
-use pa_core::settings::{SandboxSettings, Settings, SettingsManager};
+use pa_core::settings::{SandboxNetworkSetting, SandboxSettings, Settings, SettingsManager};
 
 fn kernel_python() -> Option<PathBuf> {
     pa_types::platform::test_isolation::test_kernel_python("PA_CORE_KERNEL_PYTHON")
@@ -59,8 +57,8 @@ fn fixture(mode: SandboxMode, network: bool) -> Option<Fixture> {
     let settings = SettingsManager::in_memory(&Settings {
         sandbox: Some(SandboxSettings {
             mode: Some(mode.wire_name().to_string()),
-            network: Some(network),
-            writable_roots: None,
+            network: Some(SandboxNetworkSetting::Enabled(network)),
+            ..SandboxSettings::default()
         }),
         ..Default::default()
     });

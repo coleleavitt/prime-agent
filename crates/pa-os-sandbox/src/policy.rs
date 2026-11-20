@@ -106,6 +106,28 @@ pub enum NetworkAccess {
     /// Every socket outside the unix domain is refused (TCP connect and
     /// bind, UDP, raw sockets); local unix sockets and pipes keep working.
     Denied,
+    /// Only TCP connections to the host-filtering proxy on loopback `port`
+    /// (see [`crate::proxy`]); everything else is refused as under
+    /// [`NetworkAccess::Denied`]. The confined program gets the proxy's
+    /// address in `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and kin.
+    ///
+    /// Linux: Landlock (ABI 4+) allows TCP connects to `port` only (Landlock
+    /// rules name ports, not addresses, so a connect to another host's
+    /// `port` is not refused; the proxy's port is kernel-assigned), and
+    /// seccomp refuses every non-TCP inet socket. macOS: Seatbelt allows
+    /// outbound connections to `localhost:<port>` only.
+    Proxy { port: u16 },
+}
+
+impl NetworkAccess {
+    /// The proxy's loopback port, when the network goes through one.
+    #[must_use]
+    pub fn proxy_port(self) -> Option<u16> {
+        match self {
+            NetworkAccess::Proxy { port } => Some(port),
+            NetworkAccess::Allowed | NetworkAccess::Denied => None,
+        }
+    }
 }
 
 /// One enabled sandbox: the level, the network toggle, and the user's

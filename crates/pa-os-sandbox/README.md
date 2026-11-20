@@ -17,11 +17,27 @@ behalf. `pa-core` applies it to the Python kernel (so `bash()`,
   and every protection the kernel cannot enforce), no side effects.
 - `prepare(policy, paths)` -> `PreparedSandbox::command(program)`: a
   `std::process::Command` whose children are confined.
+- `proxy`: the host-filtering network proxy behind
+  `NetworkAccess::Proxy { port }` (Codex's `network-proxy`, reduced to its
+  host policy). `NetProxy::start(HostPolicy, Option<Approver>)` listens on
+  `127.0.0.1:<kernel-assigned port>` and serves HTTP `CONNECT` tunnels,
+  absolute-form `http://` requests and SOCKS5 `CONNECT` on the same port
+  (told apart by the first byte). Host patterns: `example.com`,
+  `*.example.com` (subdomains), `**.example.com` (domain and subdomains);
+  deny wins; an unlisted host goes to the approver (`Once`, `Session`,
+  `Deny`), concurrent connections to one host share one question; a host
+  allowed only by a wildcard must resolve to public addresses. Refusals are
+  `403` with Codex's `x-proxy-error` values (`blocked-by-allowlist`,
+  `blocked-by-denylist`, `blocked-by-policy`) or SOCKS5 reply `0x02`. No
+  TLS interception. Plain threads and `std::net`: no new dependency.
+  A confined program behind the proxy runs through `/usr/bin/env` with
+  `HTTP(S)_PROXY`, `ALL_PROXY` (`socks5h://`), an empty `NO_PROXY` and kin
+  (`proxy::child_env`), so the variables survive a caller's `env_clear`.
 
 | platform | mechanism |
 | --- | --- |
-| Linux | Landlock (ABI 1+) for the filesystem; with network off, Landlock TCP rules (ABI 4+) and a seccomp filter refusing `socket(2)` outside `AF_UNIX` and the `io_uring` syscalls. Applied between fork and exec. |
-| macOS | `/usr/bin/sandbox-exec -p <profile> -D WRITABLE_ROOT_<n>=<path> -- <program>` (the Codex CLI's approach). |
+| Linux | Landlock (ABI 1+) for the filesystem; with network off, Landlock TCP rules (ABI 4+) and a seccomp filter refusing `socket(2)` outside `AF_UNIX` and the `io_uring` syscalls. Through the proxy, Landlock allows TCP connects to the proxy's port only (no binds), and seccomp allows `AF_UNIX` plus plain TCP (`SOCK_STREAM`, protocol 0 or `IPPROTO_TCP`) only. Applied by the launcher, else between fork and exec. |
+| macOS | `/usr/bin/sandbox-exec -p <profile> -D WRITABLE_ROOT_<n>=<path> -- <program>` (the Codex CLI's approach); through the proxy, outbound to `localhost:<port>` and unix sockets only. |
 | Windows, other | `SandboxError::Unsupported`. Nothing pretends to confine. |
 
 What a confined process can do:
@@ -31,7 +47,12 @@ What a confined process can do:
   the workspace and the configured extra roots under `workspace-write`;
 - write the terminal and sink devices (`/dev/null`, `/dev/zero`,
   `/dev/full`, `/dev/tty`, `/dev/ptmx`, `/dev/pts`, `/dev/shm` on Linux);
-- with network off, use pipes and unix sockets only.
+- with network off, use pipes and unix sockets only;
+- through the proxy, use pipes, unix sockets and TCP to the proxy's port.
+  Landlock rules name ports, not addresses: on Linux a TCP connect to
+  *another* host on that same (kernel-assigned, ephemeral) port is not
+  refused. Through the proxy on a Landlock ABI below 4, TCP is not confined
+  at all, and `Assessment::gaps` says so.
 
 Degraded kernels: on Linux, a Landlock ABI below 3 cannot confine
 truncation and below 5 cannot confine device ioctls; `Assessment::gaps`

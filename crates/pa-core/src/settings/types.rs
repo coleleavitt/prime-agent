@@ -193,6 +193,9 @@ pub struct TerminalSettings {
     pub clear_on_shrink: Option<bool>,
     pub show_terminal_progress: Option<bool>,
     pub fullscreen_mouse: Option<bool>,
+    /// `terminal.inlineMode`: the TUI renders inline (finished transcript entries go to the
+    /// terminal's native scrollback) instead of on the alternate screen. Off by default.
+    pub inline_mode: Option<bool>,
 }
 
 /// `kernel`: the Python kernel's settings.
@@ -215,22 +218,42 @@ pub struct KernelSettings {
 ///
 /// ```json
 /// "sandbox": { "mode": "workspace-write", "network": false, "writableRoots": ["~/.cache/uv"] }
+/// "sandbox": { "mode": "workspace-write", "network": "allowlist",
+///              "allowedHosts": ["pypi.org", "*.pythonhosted.org"], "deniedHosts": ["evil.example"] }
 /// ```
 ///
-/// A project file may only tighten it (a stricter `mode`, `network: false`); `writableRoots` is
-/// read from the global scope only. `--sandbox <mode>` replaces the mode for one run.
+/// A project file may only tighten it (a stricter `mode`, a stricter `network`, more
+/// `deniedHosts`); `writableRoots` and `allowedHosts` are read from the global scope only.
+/// `--sandbox <mode>` replaces the mode for one run.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxSettings {
     /// `off` (default) | `read-only` | `workspace-write`. An unrecognized value fails closed to
     /// `read-only`.
     pub mode: Option<String>,
-    /// Whether confined processes may open network sockets (default `false`: only pipes and
-    /// unix sockets).
-    pub network: Option<bool>,
+    /// What confined processes may reach: `true` (every socket), `false` (only pipes and unix
+    /// sockets; the default), or `"allowlist"`: only the hosts `allowedHosts` names, through a
+    /// local proxy that asks the user about any other host (`"allowed"` / `"denied"` spell the
+    /// booleans). Unset with `allowedHosts` given means `"allowlist"`; an unrecognized string
+    /// fails closed to `false`.
+    pub network: Option<SandboxNetworkSetting>,
     /// Extra directories writable under `workspace-write` (`~/` expands, relative paths resolve
     /// against the working directory).
     pub writable_roots: Option<Vec<String>>,
+    /// The hosts the `allowlist` network reaches: `example.com` (exactly), `*.example.com`
+    /// (subdomains), `**.example.com` (the domain and its subdomains), IP literals.
+    pub allowed_hosts: Option<Vec<String>>,
+    /// Hosts the `allowlist` network never reaches, and never asks about (same patterns; deny
+    /// wins over allow).
+    pub denied_hosts: Option<Vec<String>>,
+}
+
+/// `sandbox.network`: the original boolean, or a mode name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SandboxNetworkSetting {
+    Enabled(bool),
+    Mode(String),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

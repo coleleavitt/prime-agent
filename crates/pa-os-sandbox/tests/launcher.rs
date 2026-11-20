@@ -50,7 +50,7 @@ mod linux {
             vec![pa_os_sandbox::LAUNCHER_FLAG.into()],
         ))
         .expect("the first launcher");
-        let checks: [Check; 6] = [
+        let checks: [Check; 7] = [
             (
                 "a_confined_command_starts_through_the_launcher_and_writes_only_its_roots",
                 a_confined_command_starts_through_the_launcher_and_writes_only_its_roots,
@@ -74,6 +74,10 @@ mod linux {
             (
                 "a_vanished_writable_root_does_not_block_the_launch",
                 a_vanished_writable_root_does_not_block_the_launch,
+            ),
+            (
+                "the_launcher_confines_tcp_to_the_proxy_and_passes_its_variables",
+                the_launcher_confines_tcp_to_the_proxy_and_passes_its_variables,
             ),
         ];
         let mut failed = Vec::new();
@@ -205,6 +209,57 @@ mod linux {
         assert_eq!(
             (code, output.contains("Operation not permitted")),
             (Some(1), true),
+            "{output}"
+        );
+    }
+
+    /// Through the proxy, under the launcher: the variables reach the
+    /// program past `env_clear` (the launcher execs `env`), the proxy's port
+    /// is reachable and any other TCP port is not.
+    fn the_launcher_confines_tcp_to_the_proxy_and_passes_its_variables(
+        layout: &Layout,
+        _denied: &PreparedSandbox,
+    ) {
+        if !Path::new("/bin/bash").exists() {
+            eprintln!("skipping: /bin/bash not found");
+            return;
+        }
+        // Stands in for the proxy: only its port matters to the kernel.
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let other_port = other.local_addr().unwrap().port();
+        let Some(prepared) = prepare(layout, NetworkAccess::Proxy { port: proxy_port }) else {
+            return;
+        };
+        if prepared.assessment().is_degraded() {
+            eprintln!("skipping: {:?}", prepared.assessment().gaps);
+            return;
+        }
+        let mut command = prepared.command("/bin/bash");
+        command.env_clear().env("PATH", "/usr/bin:/bin");
+        let program = command.get_program().to_os_string();
+        let (code, output) = sh(
+            &mut command,
+            &layout.workspace,
+            &format!(
+                "printf '%s;' \"$HTTP_PROXY\"; exec 3<>/dev/tcp/127.0.0.1/{proxy_port} && \
+                 printf ok; exec 4<>/dev/tcp/127.0.0.1/{other_port}"
+            ),
+        );
+        assert_eq!(
+            (
+                program,
+                code,
+                output.starts_with(&format!("http://127.0.0.1:{proxy_port};ok")),
+                output.contains("Permission denied"),
+            ),
+            (
+                std::env::current_exe().unwrap().into_os_string(),
+                Some(1),
+                true,
+                true,
+            ),
             "{output}"
         );
     }
