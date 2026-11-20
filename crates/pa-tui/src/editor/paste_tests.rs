@@ -328,3 +328,32 @@ fn oversized_marker_re_wraps_visually_and_wrap_resumes_after_it() {
     let texts: Vec<&str> = chunks.iter().map(|c| c.text.as_str()).collect();
     assert_eq!(texts, vec!["[paste #1 ", "+20 lines]", " hello ", "world"]);
 }
+
+/// A multi-line paste onto a `> ` line continues the quote on each line, and a
+/// blank line follows for the answer (codex's blockquote paste).
+#[test]
+fn a_paste_into_a_quote_quotes_every_line() {
+    let mut e = ed();
+    e.set_text("> ");
+    e.handle_paste("first line\nsecond line\n");
+    assert_eq!(e.get_text(), "> first line\n> second line\n\n");
+    // A large paste keeps the quoting in what its marker expands to.
+    let mut big = ed();
+    big.set_text("> ");
+    big.handle_paste(&"quoted\n".repeat(30));
+    assert!(big.get_text().starts_with("> [paste #1"));
+    assert!(big.get_expanded_text().starts_with("> quoted\n> quoted\n"));
+    assert!(
+        !big.get_expanded_text().contains("\n> \n"),
+        "no empty quoted line from the trailing newline"
+    );
+    // Outside a quote, or a one-line paste, nothing changes.
+    let mut plain = ed();
+    plain.set_text("note: ");
+    plain.handle_paste("a\nb");
+    assert_eq!(plain.get_text(), "note: a\nb");
+    let mut one = ed();
+    one.set_text("> ");
+    one.handle_paste("single");
+    assert_eq!(one.get_text(), "> single");
+}

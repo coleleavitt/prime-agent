@@ -80,11 +80,10 @@ fn injected_terminal_links_are_not_clickable() {
             counterpart: "lane".to_string(),
             message: format!("{injected}\n{nested}"),
         })),
-        ChatEntry::ShellCompletion(Box::new(crate::custom_message::ShellCompletionRow {
-            pid: Some(1),
-            exit_code: Some(0),
-            content: format!("[bash-done] {injected}"),
-        })),
+        ChatEntry::Background(Box::new(crate::custom_message::background::bash_row(
+            &format!("[bash-done]\n{injected}"),
+            &serde_json::json!({"command": "ls", "exitCode": 0}),
+        ))),
         ChatEntry::CompactionSummary {
             summary: injected.to_string(),
             tokens_before: 1,
@@ -873,9 +872,10 @@ fn flush_streams_append_then_repaints_the_changed_tail() {
     });
     let repaint = flush_bytes(&mut long, 80, 10);
     assert!(repaint.starts_with(b"\x1b[2J\x1b[H"));
-    // One screenful of rows: at most `screen_height` CRLFs; the SIMD
-    // bytecount dependency would be pointless here.
-    #[allow(clippy::naive_bytecount)]
+    #[expect(
+        clippy::naive_bytecount,
+        reason = "one screenful of rows: at most `screen_height` CRLFs; the SIMD bytecount dependency would be pointless here"
+    )]
     let newline_rows = repaint.iter().filter(|b| **b == b'\n').count();
     assert!(newline_rows <= 10);
     let joined = String::from_utf8_lossy(&repaint);
@@ -1148,11 +1148,10 @@ fn agent_message_row() -> ChatEntry {
 }
 
 fn shell_completion_row() -> ChatEntry {
-    ChatEntry::ShellCompletion(Box::new(crate::custom_message::ShellCompletionRow {
-        pid: Some(1),
-        exit_code: Some(0),
-        content: "[bash-done]".to_string(),
-    }))
+    ChatEntry::Background(Box::new(crate::custom_message::background::bash_row(
+        "[bash-done]\nOutput: none",
+        &serde_json::json!({"command": "make", "exitCode": 0, "durationMs": 1_500}),
+    )))
 }
 
 /// TS `UserMessageComponent` is a Box(2,1): its vertical padding row
@@ -1399,8 +1398,11 @@ fn custom_rows_render_in_the_transcript() {
     let text = transcript_text(&mut view, 80);
     assert!(text.contains("Agent message \u{b7} \u{2193} lane"));
     assert!(text.contains("\u{2570}\u{2500} hi"));
-    assert!(text.contains("Background shell command finished"));
-    assert!(text.contains("[bash-done]"));
+    assert!(
+        text.contains("\u{2713} bash \u{b7} make \u{b7} 1.5s"),
+        "{text}"
+    );
+    assert!(text.contains("Output: none"), "{text}");
 }
 
 #[test]

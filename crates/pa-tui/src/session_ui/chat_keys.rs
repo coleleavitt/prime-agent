@@ -19,6 +19,7 @@ use super::{
     StatusKind,
     SubmitBehavior,
 };
+use crate::transcript_overlay::OverlayPhase;
 
 /// One chat-surface key action, bound to a keybinding id by the ladder tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,7 @@ enum ChatKey {
     FollowUp,
     PickerTab,
     DockBelowPrompt,
+    TranscriptOverlay(OverlayPhase),
 }
 
 impl ChatKey {
@@ -109,6 +111,14 @@ const APP_KEYS: &[(&str, ChatKey)] = &[
     ("app.session.fork", ChatKey::SessionFork),
     ("app.search.older", ChatKey::Search(SearchStep::Older)),
     ("app.search.newer", ChatKey::Search(SearchStep::Newer)),
+    (
+        "app.transcript.search",
+        ChatKey::TranscriptOverlay(OverlayPhase::SearchInput),
+    ),
+    (
+        "app.transcript.select",
+        ChatKey::TranscriptOverlay(OverlayPhase::Select),
+    ),
     ("app.message.sendNow", ChatKey::SendNow),
     ("app.message.clearQueue", ChatKey::ClearQueue),
     ("tui.editor.cursorUp", ChatKey::RecallDraft),
@@ -298,6 +308,7 @@ impl SessionUi {
                 self.dirty = true;
             }
             ChatKey::Search(step) => self.step_search(Some(step), view),
+            ChatKey::TranscriptOverlay(phase) => self.open_transcript_overlay(phase, view),
             ChatKey::SendNow => {
                 view.editor.cancel_autocomplete();
                 self.send_now(view).await?;
@@ -833,6 +844,8 @@ pub(crate) fn opening_echo_key_claimed(
         || kb.matches(id, "app.message.sendNow")
         || kb.matches(id, "app.search.older")
         || kb.matches(id, "app.search.newer")
+        || kb.matches(id, "app.transcript.search")
+        || kb.matches(id, "app.transcript.select")
         || kb.matches(id, "app.message.clearQueue")
         || kb.matches(id, "app.message.navigateOlder")
         || kb.matches(id, "app.message.navigateNewer")

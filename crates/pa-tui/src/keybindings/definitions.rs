@@ -99,6 +99,10 @@ pub const TUI_KEYBINDINGS: &[(&str, KeybindingDefinition)] = &[
         "tui.editor.undo",
         def!(&["ctrl+-", "super+z"], "Undo", scope "editor"),
     ),
+    (
+        "tui.editor.historySearch",
+        def!(&["ctrl+r"], "Search prompt history", scope "editor"),
+    ),
     // SANCTIONED DIVERGENCE from TS (operator ask 2026-09-24, documented per the #289 precedent):
     // the ids below have no TS counterpart — the prompt bar carries the full standard text-editing
     // set instead: redo, selection (shift+arrow families, select-all), document/paragraph jumps,
@@ -355,6 +359,17 @@ pub const APP_KEYBINDINGS: &[(&str, KeybindingDefinition)] = &[
     (
         "app.search.newer",
         def!(&["shift+f3"], "Jump to the newer /search match"),
+    ),
+    (
+        "app.transcript.search",
+        def!(&["alt+t"], "Open the full transcript with live search"),
+    ),
+    (
+        "app.transcript.select",
+        def!(
+            &["alt+v"],
+            "Select and copy transcript lines with the keyboard"
+        ),
     ),
     (
         "app.message.sendNow",

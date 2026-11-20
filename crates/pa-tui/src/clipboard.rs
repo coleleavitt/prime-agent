@@ -6,6 +6,9 @@ use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+mod wayland;
+
 /// The OSC 52 payload channel: stdout in the terminal, a captured buffer in
 /// headless verification runs.
 pub(crate) enum OscSink {
@@ -283,15 +286,19 @@ fn pipe_to(program: &str, args: &[&str], text: &str) -> bool {
     }
 }
 
-/// The Linux tool chain: Termux, then Wayland (`wl-copy` when it
+/// The Linux tool chain: Termux, then Wayland (a Markdown copy first tries the
+/// in-process data-control owner that offers HTML plus text, then `wl-copy` when it
 /// exists), then the X11 pair (`xclip` with `xsel` fallback).
-fn copy_on_linux(text: &str, env: &Env) -> bool {
+fn copy_on_linux(text: &str, format: CopyFormat, env: &Env) -> bool {
     if env.has("TERMUX_VERSION") && pipe_to("termux-clipboard-set", &[], text) {
         return true;
     }
     let has_wayland = env.has("WAYLAND_DISPLAY");
     let has_x11 = env.has("DISPLAY");
     if is_wayland_session(env) && has_wayland {
+        if format == CopyFormat::Markdown && copy_rich_on_wayland(text) {
+            return true;
+        }
         let wl_copy_exists = Command::new("which")
             .arg("wl-copy")
             // No inherited fds: a probe must never hold the terminal the TUI owns
@@ -313,6 +320,21 @@ fn copy_on_linux(text: &str, env: &Env) -> bool {
         return copy_to_x11(text);
     }
     false
+}
+
+/// The rich Wayland write: one data-control selection serving the Markdown as text and
+/// its HTML rendering; `false` sends the caller to `wl-copy`.
+fn copy_rich_on_wayland(text: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let html = crate::markdown::markdown_to_html(text);
+        !html.is_empty() && wayland::copy_rich(text, &html)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+        false
+    }
 }
 
 /// `xclip -selection clipboard`, falling back to `xsel --clipboard
@@ -343,8 +365,64 @@ fn helper_outcome(remote: bool) -> Result<CopyOutcome, String> {
     }
 }
 
+/// What a copied payload is: plain text, or a Markdown reply that may also travel as
+/// rendered HTML (Codex `CopyFormat`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyFormat {
+    Plain,
+    Markdown,
+}
+
 pub(crate) fn copy_to_clipboard(text: &str, sink: &mut OscSink) -> Result<CopyOutcome, String> {
-    copy_with_env(text, sink, &Env::process())
+    copy_with_env(text, CopyFormat::Plain, sink, &Env::process())
+}
+
+/// [`copy_to_clipboard`] for a payload of a known `format`: a Markdown reply also offers
+/// `text/html` where a local helper can publish both representations in one clipboard write.
+/// The plain-text flavor is always `text` itself, byte for byte.
+///
+/// macOS does that through `osascript`, which sets an HTML and a Unicode-text flavor
+/// together. On Wayland the TUI owns the selection itself (`clipboard::wayland`, the
+/// data-control protocol, Codex's `arboard` shape): one source offers `text/html` and the
+/// plain-text types, served from a background thread until another client copies.
+/// `wl-copy`, `xclip`, `xsel`, `termux-clipboard-set` and `clip` each publish one MIME type
+/// per invocation (a second invocation replaces the selection), so X11, Termux, Windows and
+/// a compositor without data-control keep the plain copy. OSC 52 and tmux forwarding carry
+/// plain text only.
+pub(crate) fn copy_to_clipboard_as(
+    text: &str,
+    format: CopyFormat,
+    sink: &mut OscSink,
+) -> Result<CopyOutcome, String> {
+    copy_with_env(text, format, sink, &Env::process())
+}
+
+/// The `AppleScript` that sets the macOS clipboard to `html` plus `text` as one item: the
+/// HTML rides as hex `«data HTML…»` (no quoting hazards), the text as an escaped string
+/// literal. Fed to `osascript` on stdin, so no payload size reaches the argument vector.
+fn macos_rich_copy_script(text: &str, html: &str) -> String {
+    use std::fmt::Write as _;
+    let mut script = String::with_capacity(html.len() * 2 + text.len() + 96);
+    script.push_str("set the clipboard to {\u{ab}class HTML\u{bb}:\u{ab}data HTML");
+    for byte in html.as_bytes() {
+        let _ = write!(script, "{byte:02X}");
+    }
+    script.push_str("\u{bb}, Unicode text:\"");
+    for c in text.chars() {
+        match c {
+            '\\' => script.push_str("\\\\"),
+            '"' => script.push_str("\\\""),
+            c => script.push(c),
+        }
+    }
+    script.push_str("\"}\n");
+    script
+}
+
+/// The rich macOS write; `false` sends the caller to the plain `pbcopy` path.
+fn copy_rich_on_macos(text: &str) -> bool {
+    let html = crate::markdown::markdown_to_html(text);
+    !html.is_empty() && pipe_to("osascript", &[], &macos_rich_copy_script(text, &html))
 }
 
 /// The containing tmux's rejected-application-OSC 52 explanation, only
@@ -355,7 +433,12 @@ fn tmux_clipboard_blocked(carriable: bool, blocks: impl FnOnce() -> bool) -> Opt
     (carriable && blocks()).then(|| TMUX_CLIPBOARD_BLOCKED.to_string())
 }
 
-fn copy_with_env(text: &str, sink: &mut OscSink, env: &Env) -> Result<CopyOutcome, String> {
+fn copy_with_env(
+    text: &str,
+    format: CopyFormat,
+    sink: &mut OscSink,
+    env: &Env,
+) -> Result<CopyOutcome, String> {
     let remote = is_remote_session(env);
     // The cap gate is a length check, not the encoding: the local
     // helpers below take the raw payload, and only an OSC 52 write
@@ -367,9 +450,12 @@ fn copy_with_env(text: &str, sink: &mut OscSink, env: &Env) -> Result<CopyOutcom
         false
     } else {
         match std::env::consts::OS {
-            "macos" => pipe_to("pbcopy", &[], text),
+            "macos" => {
+                (format == CopyFormat::Markdown && copy_rich_on_macos(text))
+                    || pipe_to("pbcopy", &[], text)
+            }
             "windows" => pipe_to("clip", &[], text),
-            _ => copy_on_linux(text, env),
+            _ => copy_on_linux(text, format, env),
         }
     };
     if copied {
@@ -420,7 +506,7 @@ mod tests {
     fn a_refused_osc52_payload_fails_the_copy_with_the_ts_wording() {
         let mut sink = OscSink::Buffer(Vec::new());
         let big = "a".repeat(200_001);
-        let result = copy_with_env(&big, &mut sink, &plain_env());
+        let result = copy_with_env(&big, CopyFormat::Markdown, &mut sink, &plain_env());
         assert_eq!(result, Err("Failed to copy to clipboard".to_string()));
         assert!(matches!(sink, OscSink::Buffer(buffer) if buffer.is_empty()));
     }
@@ -429,7 +515,7 @@ mod tests {
     fn a_small_text_without_tools_emits_osc52() {
         let mut sink = OscSink::Buffer(Vec::new());
         assert_eq!(
-            copy_with_env("parity text", &mut sink, &plain_env()),
+            copy_with_env("parity text", CopyFormat::Markdown, &mut sink, &plain_env()),
             Ok(CopyOutcome::Requested)
         );
         match sink {
@@ -510,7 +596,7 @@ mod tests {
         ]);
         let big = "a".repeat(200_001);
         assert_eq!(
-            copy_with_env(&big, &mut sink, &env),
+            copy_with_env(&big, CopyFormat::Plain, &mut sink, &env),
             Err("Failed to copy to clipboard".to_string())
         );
         assert!(matches!(sink, OscSink::Buffer(buffer) if buffer.is_empty()));
@@ -528,11 +614,39 @@ mod tests {
             ("XDG_SESSION_TYPE", None),
             ("DISPLAY", None),
         ]);
-        copy_with_env("remote text", &mut sink, &env).expect("copy succeeds via OSC 52");
+        copy_with_env("remote text", CopyFormat::Markdown, &mut sink, &env)
+            .expect("copy succeeds via OSC 52");
         match sink {
             OscSink::Buffer(buffer) => {
                 let bytes = String::from_utf8(buffer).expect("utf8");
                 assert_eq!(bytes, "\x1b]52;c;cmVtb3RlIHRleHQ=\x07");
+            }
+            OscSink::Stdout => panic!("the buffer sink captured nothing"),
+        }
+    }
+
+    #[test]
+    fn the_macos_rich_script_carries_hex_html_and_the_exact_plain_text() {
+        let script = macos_rich_copy_script("a \"q\" \\ **b**\n", "<p>&</p>");
+        assert_eq!(
+            script,
+            "set the clipboard to {\u{ab}class HTML\u{bb}:\u{ab}data HTML3C703E263C2F703E\u{bb}, \
+             Unicode text:\"a \\\"q\\\" \\\\ **b**\n\"}\n"
+        );
+    }
+
+    /// A Markdown copy over OSC 52 sends the Markdown source itself: the terminal channel is
+    /// plain text only.
+    #[test]
+    fn a_markdown_copy_over_osc52_stays_the_markdown_source() {
+        let mut sink = OscSink::Buffer(Vec::new());
+        copy_with_env("**b**", CopyFormat::Markdown, &mut sink, &plain_env()).expect("osc 52");
+        match sink {
+            OscSink::Buffer(buffer) => {
+                assert_eq!(
+                    String::from_utf8(buffer).expect("utf8"),
+                    "\x1b]52;c;KipiKio=\x07"
+                );
             }
             OscSink::Stdout => panic!("the buffer sink captured nothing"),
         }

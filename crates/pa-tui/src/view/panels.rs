@@ -166,27 +166,35 @@ impl AgentView {
         width: usize,
         dock_row: usize,
     ) -> (Vec<Line>, Option<(usize, usize)>) {
-        // The queue-browse header (while a parked message is selected): the dim
-        // browse text on the editor background, from the shared box's header block.
-        let header = self.queue_selected.as_ref().map(|selected| {
-            let keys = {
-                let kb = self.editor.keybindings();
-                let display =
-                    |id: &str| crate::keybindings::format_key_text(&kb.get_keys(id).join("/"));
-                crate::queued::QueueBrowseKeys {
-                    navigate_older: display("app.message.navigateOlder"),
-                    navigate_newer: display("app.message.navigateNewer"),
-                    move_earlier: display("app.message.moveEarlier"),
-                    move_later: display("app.message.moveLater"),
-                    follow_up: display("app.message.followUp"),
-                }
-            };
+        // The history-search header (Ctrl+R) wins while a search is open.
+        let search_header = self.editor.history_search_status().map(|status| {
             let dim = crate::chrome::editor_background(&self.theme)
                 .patch(self.theme.fg_style(ThemeColor::Dim));
-            vec![Span::styled(
-                crate::queued::browse_header_text(selected, &keys),
-                dim,
-            )]
+            vec![Span::styled(status, dim)]
+        });
+        // The queue-browse header (while a parked message is selected): the dim
+        // browse text on the editor background, from the shared box's header block.
+        let header = search_header.or_else(|| {
+            self.queue_selected.as_ref().map(|selected| {
+                let keys = {
+                    let kb = self.editor.keybindings();
+                    let display =
+                        |id: &str| crate::keybindings::format_key_text(&kb.get_keys(id).join("/"));
+                    crate::queued::QueueBrowseKeys {
+                        navigate_older: display("app.message.navigateOlder"),
+                        navigate_newer: display("app.message.navigateNewer"),
+                        move_earlier: display("app.message.moveEarlier"),
+                        move_later: display("app.message.moveLater"),
+                        follow_up: display("app.message.followUp"),
+                    }
+                };
+                let dim = crate::chrome::editor_background(&self.theme)
+                    .patch(self.theme.fg_style(ThemeColor::Dim));
+                vec![Span::styled(
+                    crate::queued::browse_header_text(selected, &keys),
+                    dim,
+                )]
+            })
         });
         let surface = editor_surface::render(
             &mut self.editor,

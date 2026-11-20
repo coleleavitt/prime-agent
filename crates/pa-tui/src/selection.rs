@@ -88,6 +88,78 @@ pub(crate) fn highlight_line(line: &Line, from: usize, to: usize) -> Line {
     out
 }
 
+/// A row's text for the clipboard: [`row_text`], with a markdown quote border (its
+/// own colored `│ ` span ahead of the text; a table's border is unstyled) as the
+/// `> ` it stands for.
+fn copy_row_text(line: &[Span]) -> String {
+    let mut stripped = line.to_vec();
+    crate::osc133::strip(&mut stripped);
+    crate::inline_image::strip_markers(&mut stripped);
+    crate::inline_image::blank_placeholders(&mut stripped);
+    crate::hyperlinks::strip_osc8(&mut stripped);
+    let mut out = String::new();
+    let mut leading = true;
+    for span in &stripped {
+        let content = span.content.as_str();
+        if leading && span.style.fg.is_some() && (content == "\u{2502} " || content == "\u{2502}") {
+            out.push_str(if content.len() > "\u{2502}".len() {
+                "> "
+            } else {
+                ">"
+            });
+            continue;
+        }
+        if !content.trim().is_empty() {
+            leading = false;
+        }
+        out.push_str(content);
+    }
+    out
+}
+
+/// A row's layout prefix: its indent and quote markers (`  > > `).
+fn row_prefix(row: &str) -> &str {
+    let mut end = 0;
+    let bytes = row.as_bytes();
+    while end < bytes.len() {
+        match bytes[end] {
+            b' ' => end += 1,
+            b'>' if bytes.get(end + 1).is_none_or(|next| *next == b' ') => end += 1,
+            _ => break,
+        }
+    }
+    &row[..end]
+}
+
+/// Whether `below` continues `above` because the renderer wrapped it there: the
+/// same indent and quote depth, and `below`'s first word would not have fit on
+/// `above` within `wrap_width` columns.
+fn wrapped(above: &str, below: &str, wrap_width: usize) -> bool {
+    let (top, bottom) = (row_prefix(above), row_prefix(below));
+    let above_text = above.trim_end();
+    let content = &below[bottom.len()..];
+    if top != bottom || above_text.len() <= top.len() || content.trim().is_empty() {
+        return false;
+    }
+    // A new list item or heading starts its own line however full the one above it is.
+    if content.starts_with(['-', '*', '+', '#', '|'])
+        || content
+            .split_once(". ")
+            .is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty())
+    {
+        return false;
+    }
+    let first_word: usize = content
+        .split(' ')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .map(char_width)
+        .sum();
+    let used: usize = above_text.chars().map(char_width).sum();
+    used + 1 + first_word > wrap_width
+}
+
 /// Plain text of a rendered row: styling, OSC zone markers, and hyperlinks stripped, spans joined.
 fn row_text(line: &[Span]) -> String {
     let mut stripped = line.to_vec();
@@ -330,27 +402,50 @@ impl SelectionState {
     }
 
     /// The text of a finished transcript selection: per-line column slices,
-    /// trailing whitespace trimmed; `None` when only whitespace.
+    /// trailing whitespace trimmed; `None` when only whitespace. It copies as the
+    /// text the screen shows, not the screen: a markdown quote border copies as
+    /// `> `, and with `wrap_width` (the column assistant text wraps at) a row the
+    /// renderer wrapped joins the next one instead of breaking the line.
     fn extract_transcript_text(
         rows: &[Line],
         start: SelectionPoint,
         end: SelectionPoint,
+        wrap_width: Option<usize>,
     ) -> Option<String> {
-        let lines = (start.line..=end.line)
-            .filter_map(|line| {
-                let (from, to) = selection_span(line, start, end)?;
-                let row = row_text(rows.get(line - start.line)?);
-                let width = row.chars().map(char_width).sum();
-                let from = from.min(width);
-                let to = to.min(width);
-                Some(
-                    slice_text_by_column(&row, from, to - from)
-                        .trim_end()
-                        .to_string(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let text = lines.join("\n");
+        let mut text = String::new();
+        let mut previous: Option<String> = None;
+        for line in start.line..=end.line {
+            let Some((from, to)) = selection_span(line, start, end) else {
+                continue;
+            };
+            let Some(source) = rows.get(line - start.line) else {
+                continue;
+            };
+            let row = copy_row_text(source);
+            let width = row.chars().map(char_width).sum();
+            let from = from.min(width);
+            let to = to.min(width);
+            let piece = slice_text_by_column(&row, from, to - from)
+                .trim_end()
+                .to_string();
+            match previous.as_deref() {
+                None => text.push_str(&piece),
+                Some(above) => {
+                    if wrap_width.is_some_and(|wrap| wrapped(above, &row, wrap)) {
+                        // The rest of a wrapped line: its indent and quote markers are layout.
+                        let prefix = row_prefix(&row).chars().count();
+                        let rest: String =
+                            piece.chars().skip(prefix.saturating_sub(from)).collect();
+                        text.push(' ');
+                        text.push_str(rest.trim_start());
+                    } else {
+                        text.push('\n');
+                        text.push_str(&piece);
+                    }
+                }
+            }
+            previous = Some(row);
+        }
         (text.trim().length_is_not_zero()).then_some(text)
     }
 
@@ -585,6 +680,13 @@ impl AgentView {
         }
     }
 
+    /// The column a renderer-wrapped transcript row reaches past: assistant text sits
+    /// behind a one-column margin and wraps at the view width less two
+    /// (`chat::render_markdown_block`).
+    pub(crate) fn copy_wrap_width(&self) -> usize {
+        self.layout_width.saturating_sub(1)
+    }
+
     /// Finish the active selection and return its plain text: `None` when
     /// nothing but whitespace is spanned. The selection is cleared either way.
     pub fn end_active_selection(&mut self) -> Option<String> {
@@ -596,7 +698,12 @@ impl AgentView {
                         self.sparse_selection_rows(start.line, end.line - start.line + 1)
                     });
                     if let Some(rows) = sparse {
-                        return SelectionState::extract_transcript_text(&rows, start, end);
+                        return SelectionState::extract_transcript_text(
+                            &rows,
+                            start,
+                            end,
+                            Some(self.copy_wrap_width()),
+                        );
                     }
                     self.resolve_sparse_geometry();
                     let (start, end) =
@@ -605,7 +712,12 @@ impl AgentView {
                         let layout = self.layout_pass(self.layout_width);
                         self.transcript_window(&layout, start.line, end.line - start.line + 1)
                     });
-                    SelectionState::extract_transcript_text(&rows, start, end)
+                    SelectionState::extract_transcript_text(
+                        &rows,
+                        start,
+                        end,
+                        Some(self.copy_wrap_width()),
+                    )
                 })
             }
             Some(SelectionMode::Frame) => {
@@ -815,6 +927,70 @@ mod tests {
         assert_eq!(text, expected.join("\n"));
     }
 
+    /// A quoted reply copies as the text to send: the `│ ` border as `> `, each
+    /// quoted paragraph on one line however the screen wrapped it, and a list
+    /// item or a new paragraph still on its own line.
+    #[test]
+    fn a_quoted_reply_copies_as_markdown_not_as_the_screen() {
+        let mut v = view();
+        let reply = "Here is a reply you could send:\n\n\
+                     > Thanks for the report. The build failed because the cache was stale; \
+                     I cleared it and reran the whole pipeline, which is green now.\n\
+                     >\n\
+                     > - first point\n\
+                     > - second point\n\n\
+                     Let me know.";
+        v.push_entry(ChatEntry::Assistant(Box::new(
+            crate::chat::AssistantMessage {
+                blocks: vec![crate::chat::MessageBlock::Text(reply.into())],
+                has_tool_calls: false,
+                streaming: false,
+                error: None,
+                aborted: false,
+            },
+        )));
+        let frame = v.render_frame(48, 30);
+        let first = (1..frame.len())
+            .find(|row| rendered_row(&frame, *row).contains("Thanks for"))
+            .expect("the quote rendered");
+        let last = (first..frame.len())
+            .find(|row| rendered_row(&frame, *row).contains("second point"))
+            .expect("the list rendered");
+        assert!(first + 2 < last, "the quote wraps at this width: {frame:?}");
+        assert!(v.begin_selection(first, 0));
+        v.extend_active_selection(last, 48);
+        v.render_frame(48, 30);
+        let text = v.end_active_selection().expect("copied text");
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        assert_eq!(
+            lines,
+            [
+                "> Thanks for the report. The build failed because the cache was stale; \
+                 I cleared it and reran the whole pipeline, which is green now.",
+                ">",
+                "> - first point",
+                "> - second point",
+            ],
+            "{text}"
+        );
+    }
+
+    /// A markdown table's border is not a quote: it copies as drawn.
+    #[test]
+    fn a_table_border_is_not_a_quote() {
+        let row: Line = vec![Span::raw("│ "), Span::raw("a"), Span::raw(" │")];
+        assert_eq!(copy_row_text(&row), "│ a │");
+        let quoted: Line = vec![
+            Span::raw(" "),
+            Span::styled(
+                "│ ",
+                ratatui::style::Style::default().fg(ratatui::style::Color::Gray),
+            ),
+            Span::raw("hi"),
+        ];
+        assert_eq!(copy_row_text(&quoted), " > hi");
+    }
+
     #[test]
     fn unseen_dynamic_mutation_preserves_tail_selection() {
         let mut v = view();
@@ -964,8 +1140,12 @@ mod tests {
         let (mut start, mut end) = ordered_selection(v.selection.anchor, v.selection.head).unwrap();
         start.line = reference.len() - (crate::view::lazy::TAIL_SELECTION_ORIGIN - start.line);
         end.line = reference.len() - (crate::view::lazy::TAIL_SELECTION_ORIGIN - end.line);
-        let expected =
-            SelectionState::extract_transcript_text(&reference[start.line..=end.line], start, end);
+        let expected = SelectionState::extract_transcript_text(
+            &reference[start.line..=end.line],
+            start,
+            end,
+            None,
+        );
         assert_eq!(v.end_active_selection(), expected);
     }
 
@@ -1003,6 +1183,7 @@ mod tests {
                 &reference[start.line..=end.line],
                 start,
                 end,
+                Some(v.copy_wrap_width()),
             );
             assert_eq!(v.end_active_selection(), expected);
         }
@@ -1028,9 +1209,84 @@ mod tests {
         let end = v.selection.head.unwrap();
         let reference =
             crate::image_component::with_fullscreen_image_fallback(|| v.render_transcript(80));
-        let expected =
-            SelectionState::extract_transcript_text(&reference[start.line..=end.line], start, end);
+        let expected = SelectionState::extract_transcript_text(
+            &reference[start.line..=end.line],
+            start,
+            end,
+            None,
+        );
         assert_eq!(v.end_active_selection(), expected);
+    }
+
+    /// A selection made after a scrolled resize (the window re-anchored on its top entry
+    /// without measuring the transcript) resolves to the rows it highlighted at the new width,
+    /// for a tail-anchored and a top-anchored paused window.
+    #[test]
+    fn a_selection_after_a_scrolled_resize_copies_the_rows_it_covered() {
+        let text = |line: &crate::Line| {
+            line.iter()
+                .map(|span| span.content.as_str())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        for top_anchored in [false, true] {
+            let mut v = view();
+            let mut oracle = view();
+            for index in 0..300 {
+                let entry = ChatEntry::Status {
+                    text: format!("row {index}: {}", "word ".repeat(index % 17)),
+                    kind: crate::chat::StatusKind::Info,
+                };
+                v.push_entry(entry.clone());
+                oracle.push_entry(entry);
+            }
+            v.render_frame(80, 12);
+            if top_anchored {
+                v.scroll_to_top();
+                v.render_frame(80, 12);
+                v.scroll_by(120);
+            } else {
+                v.scroll_by(-120);
+            }
+            v.render_frame(80, 12);
+            let (entry, _) = v.reader_position().expect("paused");
+            let frame = v.render_frame(50, 12);
+            assert_eq!(v.reader_position().map(|(top, _)| top), Some(entry));
+            let first = text(&frame[2]);
+            assert!(v.begin_selection(2, 0));
+            v.scroll_by(-7);
+            let frame = v.render_frame(50, 12);
+            let last = text(&frame[3]);
+            v.extend_active_selection(3, 10);
+            // Resolve the geometry (the scroll position does): the points become absolute rows.
+            let _ = v.scroll_info();
+            let (start, end) = ordered_selection(v.selection.anchor, v.selection.head).unwrap();
+            let reference = crate::image_component::with_fullscreen_image_fallback(|| {
+                oracle.render_transcript(50)
+            });
+            assert_eq!(
+                text(&reference[end.line]),
+                first,
+                "top_anchored {top_anchored}"
+            );
+            assert_eq!(
+                text(&reference[start.line]),
+                last,
+                "top_anchored {top_anchored}"
+            );
+            let expected = SelectionState::extract_transcript_text(
+                &reference[start.line..=end.line],
+                start,
+                end,
+                Some(v.copy_wrap_width()),
+            );
+            assert_eq!(
+                v.end_active_selection(),
+                expected,
+                "top_anchored {top_anchored}"
+            );
+        }
     }
 
     /// A press outside the transcript window (the dock) starts no transcript selection.

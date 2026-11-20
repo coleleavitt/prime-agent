@@ -5,21 +5,14 @@
 //! Ctrl+Enter sends the draft now (steer, then interrupt); Ctrl+Alt+X clears
 //! the queue.
 #![cfg(unix)]
-// Casts: structurally bounded terminal-layout arithmetic; guarded conversions add panic paths.
-#![allow(
+#![expect(
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    reason = "casts: structurally bounded terminal-layout arithmetic; guarded conversions add panic paths"
 )]
-// Render routes are flat tables (one arm per route); splitting adds indirection.
-#![allow(clippy::too_many_lines)]
-// Widget state structs carry independent flag bits.
-#![allow(clippy::struct_excessive_bools, clippy::fn_params_excessive_bools)]
-// Futures are bounded by the surface's lifetime; boxing adds a steady-state allocation.
-#![allow(clippy::large_futures)]
-// The wrappers preserve a uniform Result-returning API surface.
-#![allow(clippy::unnecessary_wraps)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "render routes are flat tables (one arm per route); splitting adds indirection"
+)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -644,6 +637,43 @@ fn ctrl_enter_leaves_a_blocked_cell_running_instead_of_aborting() {
         !kinds.iter().any(|kind| kind.starts_with("abort")),
         "a blocked cell is left running, not interrupted: {kinds:?}"
     );
+}
+
+/// Ctrl+Enter sends a large paste's text, not its collapsed
+/// `[paste #1 +50 lines]` marker (Enter always expanded it; send-now did not,
+/// so the model got the marker and could not read the paste).
+#[test]
+fn ctrl_enter_sends_a_collapsed_paste_expanded() {
+    let pasted = (1..=50).fold(String::new(), |mut text, line| {
+        use std::fmt::Write as _;
+        let _ = writeln!(text, "pasted line {line}");
+        text
+    });
+    let (_frames, commands, _copies) = run_detach(
+        true,
+        vec!["parked"],
+        1,
+        true,
+        DetachAnswer::NoCell,
+        vec![
+            wait_for("parked"),
+            HeadlessStep::Type("look at this ".to_string()),
+            HeadlessStep::Paste(pasted),
+            key(KeyCode::Enter, KeyModifiers::CONTROL),
+            HeadlessStep::WaitMs(300),
+        ],
+    );
+    let prompt = commands
+        .iter()
+        .find(|command| command["type"] == "prompt")
+        .expect("the draft was sent");
+    let message = prompt["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("look at this pasted line 1\n"),
+        "{message}"
+    );
+    assert!(message.contains("pasted line 50"), "{message}");
+    assert!(!message.contains("[paste #"), "{message}");
 }
 
 /// Ctrl+Enter while the model is writing its reply (no cell to move): the

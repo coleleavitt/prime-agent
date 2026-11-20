@@ -100,6 +100,9 @@ pub(super) enum Renderer {
         /// respawns the session reader around the child run.
         ui_tx: mpsc::UnboundedSender<UiInput>,
         exit_guard: ExitGuard,
+        /// The inline render mode (`docs/tui-inline-mode.md`): the primary screen, no
+        /// alternate-screen mount, no exit flush.
+        inline: bool,
     },
     Headless {
         width: u16,
@@ -157,6 +160,15 @@ pub(super) fn spawn_session_reader(ui_tx: mpsc::UnboundedSender<UiInput>, exit_g
             crossterm::event::Event::Paste(text) => ui_tx.send(UiInput::Paste(text)).is_ok(),
             // A resize forces a full re-render (TS widthChanged/heightChanged).
             crossterm::event::Event::Resize(..) => ui_tx.send(UiInput::Resize).is_ok(),
+            // Focus reports gate the desktop notifications; nothing else reads them.
+            crossterm::event::Event::FocusGained => {
+                crate::notifications::set_focused(true);
+                true
+            }
+            crossterm::event::Event::FocusLost => {
+                crate::notifications::set_focused(false);
+                true
+            }
             // Mouse reports are always consumed (nothing downstream understands them): wheel
             // turns reach the loop only while tracking is active (TS consumes reports even when
             // tracking is disabled).
@@ -169,7 +181,6 @@ pub(super) fn spawn_session_reader(ui_tx: mpsc::UnboundedSender<UiInput>, exit_g
                     true
                 }
             }
-            _ => true,
         },
     });
 }
@@ -180,6 +191,7 @@ impl Renderer {
         ui_tx: mpsc::UnboundedSender<UiInput>,
         exit_guard: ExitGuard,
         mouse: bool,
+        inline: bool,
         surface_mounted: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<Renderer> {
         match ui {
@@ -198,7 +210,15 @@ impl Renderer {
                 // surface of the process enters it, so a view switch never flashes the primary
                 // screen. The enter itself is ARMED, not written: it rides the first draw's
                 // flush (see `altscreen::arm_first_draw_mount`).
-                crate::altscreen::arm_first_draw_mount();
+                if inline {
+                    // The inline surface lives on the primary screen: an alternate screen the
+                    // previous surface (the agents view) handed over is left, and the keyboard
+                    // enhancements arm on the primary screen.
+                    crate::altscreen::leave()?;
+                    crate::inline_mode::set_surface_active(true);
+                } else {
+                    crate::altscreen::arm_first_draw_mount();
+                }
                 // SGR mouse tracking follows the fullscreen surface in and out (TS enables it
                 // blind — probing is not viable under tmux and unsupporting terminals ignore
                 // the mode-sets).
@@ -224,6 +244,7 @@ impl Renderer {
                     mouse,
                     ui_tx,
                     exit_guard,
+                    inline,
                 })
             }
             UiMode::Headless(plan) => {
@@ -334,14 +355,19 @@ impl Renderer {
     /// runs keep their plain pipes.
     fn suspend(&mut self, view: &mut AgentView) -> Result<()> {
         match self {
-            Renderer::Terminal { .. } => {
+            Renderer::Terminal { inline, .. } => {
+                let inline = *inline;
                 // Placed images belong to the alternate screen being left.
                 crate::inline_image::release_screen(&mut std::io::stdout());
                 let _ = crate::mouse_tracking::disable(&mut std::io::stdout());
                 // The raw-mode bracket takes the enhanced-key modes with it; `resume` re-enables
                 // both.
                 let _ = crate::enhanced_keys::disable(&mut std::io::stdout());
-                self.flush_to_main_screen(view)?;
+                if inline {
+                    crate::inline_mode::release_live_region(view);
+                } else {
+                    self.flush_to_main_screen(view)?;
+                }
                 crate::exit_restore::terminal_release_tail(&mut std::io::stdout());
                 Ok(())
             }
@@ -352,12 +378,19 @@ impl Renderer {
     /// Take the terminal back after a suspended client command.
     pub(super) fn resume(&mut self) -> Result<()> {
         match self {
-            Renderer::Terminal { term, mouse, .. } => {
+            Renderer::Terminal {
+                term,
+                mouse,
+                inline,
+                ..
+            } => {
                 // The raw re-arm's `cfmakeraw` write clears IXON - the kernel's one trigger
                 // for lifting a pending Ctrl+S stop - so a stop armed at the shell never holds
                 // the resume's repaint.
                 terminal::enable_raw_mode()?;
-                crate::altscreen::enter()?;
+                if !*inline {
+                    crate::altscreen::enter()?;
+                }
                 // The suspend's release tail showed the cursor for the plain terminal; taking
                 // the surface back hides it again — otherwise the visible cursor sits at a
                 // stale position through the clear and the full repaint below.
@@ -370,8 +403,12 @@ impl Renderer {
                 if *mouse {
                     crate::mouse_tracking::enable(&mut std::io::stdout())?;
                 }
-                // A fresh full redraw: the suspended command left arbitrary output behind.
-                term.clear()?;
+                // A fresh full redraw: the suspended command left arbitrary output behind. The
+                // inline region starts afresh at the cursor (the suspend erased it) and never
+                // clears the primary screen.
+                if !*inline {
+                    term.clear()?;
+                }
                 Ok(())
             }
             Renderer::Headless { .. } => Ok(()),
@@ -467,7 +504,11 @@ impl Renderer {
         else {
             return;
         };
-        let text = crate::app::render_frame_text(view, *width, *height).join("\n");
+        let text = if view.is_inline() {
+            crate::inline_mode::headless_text(view, *width, *height)
+        } else {
+            crate::app::render_frame_text(view, *width, *height).join("\n")
+        };
         *renders += 1;
         if std::env::var("PA_TUI_DEBUG_EVENTS").is_ok() {
             eprintln!(
@@ -521,7 +562,12 @@ impl Renderer {
         // kitty pop, and the modifyOtherKeys reset run for every exit, handoffs included).
         let _ = crate::enhanced_keys::disable(&mut std::io::stdout());
         match self {
-            Renderer::Terminal { .. } => {
+            Renderer::Terminal { inline, .. } => {
+                if inline {
+                    // The transcript is already in the scrollback: the exit commits what is
+                    // left in place of the live region, a handoff only erases the region.
+                    crate::inline_mode::finish(view, preserve_alt_screen);
+                }
                 if preserve_alt_screen {
                     // The adopting surface paints its own frames: this one is no longer
                     // the screen a forced exit should reprint.
@@ -535,7 +581,9 @@ impl Renderer {
                     drop(term);
                     let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Hide);
                 } else {
-                    let _ = self.flush_to_main_screen(view);
+                    if !inline {
+                        let _ = self.flush_to_main_screen(view);
+                    }
                     // The shell's own window title comes back off the title stack (a handoff
                     // keeps the title for the adopting surface to replace).
                     crate::terminal_title::restore(&mut std::io::stdout());

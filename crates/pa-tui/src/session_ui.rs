@@ -30,6 +30,7 @@ mod sessions_fork;
 mod settings;
 mod share;
 mod stream;
+mod transcript_overlay;
 mod window;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;

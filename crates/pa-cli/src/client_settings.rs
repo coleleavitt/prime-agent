@@ -59,6 +59,10 @@ macro_rules! str_setting {
 }
 
 impl ClientSettings for CliClientSettings {
+    fn inline_mode(&self) -> bool {
+        self.manager().get_inline_mode()
+    }
+
     fn harness_refinements(&self) -> bool {
         self.manager().get_harness_refinements()
     }

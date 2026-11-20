@@ -440,7 +440,6 @@ impl SessionUi {
     /// session-scoped); a discarded side run's events are swallowed, a foreign transient run
     /// renders only in its owning client's pane, and a main-thread run mounts the usual bash
     /// transcript card.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_bash_start(
         &mut self,
         command: &str,
@@ -533,7 +532,10 @@ impl SessionUi {
 
     /// `bash_end`: the settled run patches the running flag, completes the mounted row (or surfaces
     /// the failure when no row is mounted), and an own pane-mounted run seeds the follow-ups.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "`bash_end` patches the running flag, the mounted row and the follow-ups from the event's independent fields"
+    )]
     pub(super) fn apply_bash_end(
         &mut self,
         exit_code: Option<i64>,

@@ -417,7 +417,7 @@ fn unmatched_inner_opener(bytes: &[char], c: char, from: usize, close: usize) ->
 
 /// True when the `!` immediately before the `[` at `at` is an image marker:
 /// an even run of backslashes precedes it (an escaped `!` is a literal bang).
-fn image_marker_before(bytes: &[char], at: usize) -> bool {
+pub(super) fn image_marker_before(bytes: &[char], at: usize) -> bool {
     if at == 0 || bytes[at - 1] != '!' {
         return false;
     }
@@ -461,7 +461,7 @@ fn append_inner(
 /// first one inside), escaped punctuation consumes its backslash, and the destination stops at
 /// whitespace — a quoted title may follow before the closing paren. Returns the
 /// destination and the index of the closing `)`.
-fn link_destination(bytes: &[char], from: usize) -> Option<(String, usize)> {
+pub(super) fn link_destination(bytes: &[char], from: usize) -> Option<(String, usize)> {
     let mut k = from;
     while k < bytes.len() && (bytes[k] == ' ' || bytes[k] == '\t') {
         k += 1;
@@ -520,7 +520,7 @@ fn link_destination(bytes: &[char], from: usize) -> Option<(String, usize)> {
 
 /// `CommonMark` flanking for `_` openers: left-flanking and not intraword (the
 /// preceding char is not a word character), so `snake_case` never opens.
-fn underscore_can_open(bytes: &[char], at: usize) -> bool {
+pub(super) fn underscore_can_open(bytes: &[char], at: usize) -> bool {
     let next = bytes.get(at + 1);
     let next_ws = next.is_none_or(|c: &char| c.is_whitespace());
     let prev_word = at > 0 && (bytes[at - 1].is_alphanumeric() || bytes[at - 1] == '_');
@@ -529,7 +529,7 @@ fn underscore_can_open(bytes: &[char], at: usize) -> bool {
 
 /// The `_` closer mirror: right-flanking and not intraword (the char after the
 /// closer run is not a word character).
-fn underscore_can_close(bytes: &[char], at: usize, len: usize) -> bool {
+pub(super) fn underscore_can_close(bytes: &[char], at: usize, len: usize) -> bool {
     let prev = at > 0 && !bytes[at - 1].is_whitespace();
     let next_word = bytes
         .get(at + len)
@@ -546,7 +546,7 @@ fn run_length(bytes: &[char], at: usize, delim: char) -> usize {
     n
 }
 
-fn find_closing(chars: &[char], from: usize, delim: char, len: usize) -> Option<usize> {
+pub(super) fn find_closing(chars: &[char], from: usize, delim: char, len: usize) -> Option<usize> {
     let mut i = from;
     while i + len <= chars.len() {
         // Escaped punctuation is literal, including a would-be closer. Walking

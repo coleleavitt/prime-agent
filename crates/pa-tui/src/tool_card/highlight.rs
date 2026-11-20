@@ -3,6 +3,14 @@
 //! coloring only: one color per cell. F-string substitutions and
 //! backslash escapes keep the string color (cli-highlight renders those
 //! scopes with the identity function).
+//!
+//! [`Language`] picks a highlighter from a file path: this Python grammar, or the
+//! C-family grammar in [`clike`] for Rust, JavaScript/TypeScript, Go, C/C++, Java,
+//! Kotlin, Swift and C#.
+
+mod clike;
+
+use std::path::Path;
 
 use ratatui::style::Style;
 
@@ -403,11 +411,45 @@ fn quote_char(byte: u8) -> char {
 /// Highlight python `code` into per-line spans. The whole block is one
 /// highlight.js pass, so multi-line strings carry across lines.
 pub(crate) fn highlight_python(code: &str, palette: &SyntaxPalette) -> Vec<Line> {
+    token_lines(code, tokenize(code), palette)
+}
+
+/// A language some highlighter here knows, picked from a file path's extension.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Language {
+    Python,
+    CLike(&'static clike::CLike),
+}
+
+impl Language {
+    /// The language of `path` by its extension (case-insensitive), `None` when no
+    /// highlighter here knows it.
+    pub(crate) fn from_path(path: &str) -> Option<Self> {
+        let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+        if matches!(ext.as_str(), "py" | "pyi" | "pyw") {
+            return Some(Self::Python);
+        }
+        clike::for_extension(&ext).map(Self::CLike)
+    }
+
+    /// Highlight `code` into per-line spans, one pass over the whole block so
+    /// multi-line strings and comments carry across lines. Line `n` of the result is
+    /// the `n`th `\n`-separated line of `code`.
+    pub(crate) fn highlight(self, code: &str, palette: &SyntaxPalette) -> Vec<Line> {
+        match self {
+            Self::Python => highlight_python(code, palette),
+            Self::CLike(lang) => token_lines(code, clike::tokenize(code, lang), palette),
+        }
+    }
+}
+
+/// Split a token stream into per-line spans in the scopes' colors.
+fn token_lines(code: &str, tokens: Vec<(String, Scope)>, palette: &SyntaxPalette) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     let mut current: Line = Vec::new();
-    for (text, scope) in tokenize(code) {
+    for (text, scope) in tokens {
         let style = scope.style(palette);
-        // A token carries at most one line break (comments stop at it).
+        // A token can carry line breaks (multi-line strings and comments).
         for (index, part) in text.split('\n').enumerate() {
             if index > 0 {
                 lines.push(std::mem::take(&mut current));

@@ -1,11 +1,10 @@
 //! The transcript window against a paging mock: anchored scrolling through older
 //! pages, and a bounded resident run.
 #![cfg(unix)]
-// Casts: bounded fixture arithmetic.
-#![allow(
-    clippy::too_many_lines,
+#![expect(
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap
+    clippy::cast_possible_wrap,
+    reason = "casts: bounded fixture arithmetic"
 )]
 
 mod support;

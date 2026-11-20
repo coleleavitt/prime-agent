@@ -108,6 +108,33 @@ pub fn line_to_ansi(line: &Line) -> String {
     out
 }
 
+/// [`line_to_ansi`] with exact style transitions: a span whose style differs from the previous
+/// span's resets the SGR state first, so no attribute bleeds into the next span. The inline
+/// surface writes these rows straight into the terminal (and its scrollback); the exit flush keeps
+/// its frozen [`line_to_ansi`] byte stream.
+#[must_use]
+pub(crate) fn line_to_ansi_exact(line: &Line) -> String {
+    let mut out = String::new();
+    let mut active: Option<String> = None;
+    for span in line {
+        let codes = sgr_codes(span);
+        if codes != active {
+            if active.is_some() {
+                out.push_str("\x1b[0m");
+            }
+            if let Some(codes) = &codes {
+                let _ = write!(out, "\x1b[{codes}m");
+            }
+            active = codes;
+        }
+        out.push_str(&span.content);
+    }
+    if active.is_some() {
+        out.push_str("\x1b[0m");
+    }
+    out
+}
+
 fn sgr_codes(span: &Span) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if span.style.fg.is_some() || span.style.bg.is_some() || !span.style.add_modifier.is_empty() {
@@ -164,6 +191,28 @@ pub fn lines_to_ansi_block(lines: &[Line], width: usize) -> String {
 #[must_use]
 pub fn raw_span(s: &str) -> Span {
     Span::raw(s.to_string())
+}
+
+#[cfg(test)]
+mod exact_tests {
+    use ratatui::style::{Modifier, Style};
+
+    use super::line_to_ansi_exact;
+    use crate::Span;
+
+    /// A styled span never bleeds into the plain span after it, and equal neighbors share one
+    /// SGR run.
+    #[test]
+    fn styles_reset_between_differing_spans() {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let line = vec![
+            Span::styled("a", bold),
+            Span::styled("b", bold),
+            Span::raw("c"),
+        ];
+        assert_eq!(line_to_ansi_exact(&line), "\x1b[1mab\x1b[0mc");
+        assert_eq!(line_to_ansi_exact(&vec![Span::raw("plain")]), "plain");
+    }
 }
 
 #[cfg(test)]

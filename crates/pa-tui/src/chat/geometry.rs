@@ -25,6 +25,22 @@ pub(super) fn visible_blocks(message: &AssistantMessage, detail: Detail) -> Vec<
         .collect()
 }
 
+/// The source one visible block renders and counts from: the stream head (the last visible
+/// block of a still-streaming message) holds its partial structural line until the newline
+/// arrives (`markdown::streaming_source`); every other block renders its whole text.
+pub(super) fn stream_head_source<'a>(
+    message: &AssistantMessage,
+    blocks: &[&MessageBlock],
+    index: usize,
+    text: &'a str,
+) -> &'a str {
+    if message.streaming && index + 1 == blocks.len() {
+        crate::markdown::streaming_source(text)
+    } else {
+        text
+    }
+}
+
 pub(super) fn trailing_space(
     message: &AssistantMessage,
     has_visible_content: bool,
@@ -72,7 +88,10 @@ pub(crate) fn user_block_row_count(
     markdown_row_count(&mask.text, width.saturating_sub(4).max(1), &md).max(1) + 2
 }
 
-#[allow(clippy::too_many_arguments)] // Mirrors `render_assistant`'s inputs one for one.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors `render_assistant`'s inputs one for one"
+)]
 pub(crate) fn assistant_row_count(
     message: &AssistantMessage,
     detail: Detail,
@@ -95,9 +114,11 @@ pub(crate) fn assistant_row_count(
     for (index, block) in blocks.iter().enumerate() {
         match block {
             MessageBlock::Text(text) => {
+                let text = stream_head_source(message, &blocks, index, text);
                 count += markdown_row_count_tagged(text.trim(), content_width, &md, "", cache);
             }
             MessageBlock::Thinking(text) => {
+                let text = stream_head_source(message, &blocks, index, text);
                 count += markdown_row_count_tagged(
                     text.trim(),
                     content_width,

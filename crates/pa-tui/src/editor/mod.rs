@@ -12,6 +12,7 @@ use crate::width::is_whitespace_char;
 mod autocomplete;
 mod click;
 mod emoji;
+mod history_search;
 mod input;
 mod kill_ring;
 mod layout;
@@ -103,6 +104,8 @@ pub struct Editor {
     paste_counter: usize,
     history: Vec<String>,
     history_index: isize,
+    /// The open Ctrl+R history search, if any (`history_search`).
+    history_search: Option<history_search::HistorySearch>,
     kill_ring: KillRing,
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
@@ -168,6 +171,7 @@ impl Editor {
             paste_counter: 0,
             history: Vec::new(),
             history_index: -1,
+            history_search: None,
             kill_ring: KillRing::default(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -292,11 +296,6 @@ impl Editor {
 
     fn emit(&mut self, ev: EditorEvent) {
         self.events.push(ev);
-    }
-
-    #[allow(dead_code)]
-    fn valid_paste_id(&self, id: usize) -> bool {
-        self.pastes.contains_key(&id)
     }
 
     fn segment(&self, text: &str) -> Vec<Segment> {
@@ -708,6 +707,20 @@ impl Editor {
         if self.has_selection() {
             self.remove_selection();
         }
+        // A multi-line paste onto a `> ` line continues the quote on every line
+        // (codex's blockquote paste): quoting a message to answer it stays one quote.
+        let line_start: String = self.lines[self.cursor_line]
+            .chars()
+            .take(self.cursor_col)
+            .collect();
+        let quoting = line_start.starts_with("> ") && filtered.contains('\n');
+        if quoting {
+            let body = filtered
+                .strip_suffix('\n')
+                .filter(|body| !body.is_empty())
+                .unwrap_or(&filtered);
+            filtered = body.replace('\n', "\n> ");
+        }
         // File paths get a leading space when following a word char.
         if filtered.starts_with(['/', '~', '.']) {
             let line = &self.lines[self.cursor_line];
@@ -729,9 +742,16 @@ impl Editor {
                 format!("[paste #{} {} chars]", id, filtered.chars().count())
             };
             self.insert_text_at_cursor_internal(&marker);
+            if quoting {
+                // The quote ends: what is typed next is the answer.
+                self.insert_text_at_cursor_internal("\n\n");
+            }
             return PasteDisposition::Marker { id };
         }
         self.insert_text_at_cursor_internal(&filtered);
+        if quoting {
+            self.insert_text_at_cursor_internal("\n\n");
+        }
         PasteDisposition::Inline
     }
 }

@@ -60,10 +60,8 @@ impl AgentView {
                     self.mermaid_mode,
                 )
             }
-            ChatEntry::ShellCompletion(row) => {
-                crate::custom_message::geometry::shell_completion_row_count(
-                    row, detail, width, spacing,
-                )
+            ChatEntry::Background(row) => {
+                crate::custom_message::background::row_count(row, detail, width, spacing)
             }
             ChatEntry::CustomPanel(row) => crate::custom_message::geometry::custom_panel_row_count(
                 row,
@@ -372,16 +370,19 @@ mod tests {
                 ChatEntry::InjectedPrompt(Box::new(InjectedPromptRow { kind, body }))
             }),
             1 => (
-                prop::option::of(0i64..9),
-                prop::option::of(0i64..3),
+                prop::option::of(-15i64..3),
+                prop::option::of(0u64..200_000),
                 markdown_text()
             )
-                .prop_map(|(pid, exit_code, content)| {
-                    ChatEntry::ShellCompletion(Box::new(ShellCompletionRow {
-                        pid,
-                        exit_code,
-                        content,
-                    }))
+                .prop_map(|(exit_code, duration_ms, content)| {
+                    ChatEntry::Background(Box::new(crate::custom_message::background::bash_row(
+                        &content,
+                        &serde_json::json!({
+                            "command": "make 数据",
+                            "exitCode": exit_code,
+                            "durationMs": duration_ms,
+                        }),
+                    )))
                 }),
             1 => (markdown_text(), markdown_text()).prop_map(|(summary, meta)| {
                 ChatEntry::RefinementOutcome(Box::new(RefinementOutcomeRow {

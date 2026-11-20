@@ -105,6 +105,12 @@ pub trait ClientSettings: Send + Sync {
     ///
     /// Returns `Err` when the settings store fails.
     fn set_enable_builtin_skills(&self, enabled: bool) -> Result<()>;
+    /// `terminal.inlineMode` (default false): the TUI renders inline, committing finished
+    /// transcript entries to the terminal's native scrollback instead of drawing them on the
+    /// alternate screen (`PRIME_AGENT_TUI_INLINE` overrides it; see `docs/tui-inline-mode.md`).
+    fn inline_mode(&self) -> bool {
+        false
+    }
     /// `showHardwareCursor` (TS default false).
     fn show_hardware_cursor(&self) -> bool;
     /// Persists `showHardwareCursor` to the global scope.

@@ -113,7 +113,7 @@ pub enum ChatEntry {
     /// `bashExecution` row, and the pending-while-streaming hold all render through this card.
     BashExecution(Box<crate::bash_card::BashExecutionCard>),
     /// One background-shell completion row.
-    ShellCompletion(Box<crate::custom_message::ShellCompletionRow>),
+    Background(Box<crate::custom_message::BackgroundRow>),
     /// One refinement outcome row.
     RefinementOutcome(Box<crate::custom_message::RefinementOutcomeRow>),
     /// One generic custom row.
@@ -383,7 +383,10 @@ pub(crate) fn render_user_block_with_style(
 /// One assistant message: a leading spacer when a visible body exists, markdown
 /// blocks separated by spacers, and a trailing spacer before its tool calls. Text blocks
 /// (never thinking) render `mermaid` fences per `mermaid` (the `markdown.mermaid` setting).
-#[allow(clippy::too_many_arguments)] // The settings-driven render inputs ride as one call.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the settings-driven render inputs ride as one call"
+)]
 pub fn render_assistant(
     message: &AssistantMessage,
     detail: Detail,
@@ -431,9 +434,11 @@ pub(crate) fn render_assistant_with_style(
     for (index, block) in visible_blocks.iter().enumerate() {
         match block {
             MessageBlock::Text(text) => {
+                let text = geometry::stream_head_source(message, &visible_blocks, index, text);
                 out.extend(render_markdown_block(text, md, width, cache));
             }
             MessageBlock::Thinking(text) => {
+                let text = geometry::stream_head_source(message, &visible_blocks, index, text);
                 out.extend(render_thinking_block(text, theme, md, width, cache));
                 // Thinking adds spacing only when another visible block follows.
                 if index + 1 < visible_blocks.len() {

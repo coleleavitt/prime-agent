@@ -41,7 +41,17 @@ pub(super) struct SparseWindow {
     visible_rows: usize,
     cursor: Option<(usize, usize)>,
     pending: isize,
+    /// A paused width change re-anchored the window on its cursor (the top entry and the row
+    /// within it) without measuring the transcript: the `Top` offset is then a virtual row
+    /// ([`UNPLACED_BASE`]-relative) that the frame start, selection points and scrolling share,
+    /// translated to the exact row by [`AgentView::place_window`] when a consumer resolves the
+    /// absolute geometry.
+    unplaced: bool,
 }
+
+/// The virtual top row of an unplaced window: far from both integer ends, so scrolling in
+/// either direction never saturates, and below the [`TAIL_SELECTION_ORIGIN`] band.
+const UNPLACED_BASE: usize = TAIL_SELECTION_ORIGIN / 2;
 
 impl SparseWindow {
     pub(super) fn top(detail: Detail, width: usize) -> Self {
@@ -52,6 +62,7 @@ impl SparseWindow {
             visible_rows: 0,
             cursor: None,
             pending: 0,
+            unplaced: false,
         }
     }
 
@@ -140,17 +151,23 @@ impl AgentView {
                     visible_rows: 0,
                     cursor: None,
                     pending: 0,
+                    unplaced: false,
                 });
             }
             return;
         };
-        let Anchor::Top(offset) = window.anchor else {
+        if !matches!(window.anchor, Anchor::Top(_)) {
             self.sparse_window = Some(window);
             return;
-        };
+        }
         let sparse = self.sparse_enabled;
-        let old_rows = self.layout_pass(self.layout_width).total;
+        let layout = self.layout_pass(self.layout_width);
         self.sparse_enabled = sparse;
+        self.place_window(&mut window, &layout);
+        let old_rows = layout.total;
+        let Anchor::Top(offset) = window.anchor else {
+            unreachable!("the window is top-anchored");
+        };
         if self.has_selection() {
             self.rebase_top_selection_to_tail(old_rows);
         }
@@ -172,7 +189,7 @@ impl AgentView {
             self.chat.get(index)?,
             crate::chat::ChatEntry::Tool(_)
                 | crate::chat::ChatEntry::AgentMessage(_)
-                | crate::chat::ChatEntry::ShellCompletion(_)
+                | crate::chat::ChatEntry::Background(_)
         )
         .then(|| self.conversation_leading(index, self.entry_detail(index).tool_output_expanded()))
     }
@@ -240,6 +257,11 @@ impl AgentView {
     pub(crate) fn scroll_to_entry(&mut self, index: usize, row: usize) {
         if self.layout_width == 0 {
             return;
+        }
+        // An unplaced window's selection points are virtual rows: resolve them to absolute ones
+        // like the dense window below addresses.
+        if self.has_selection() && self.sparse_window.is_some_and(|window| window.unplaced) {
+            self.resolve_sparse_geometry();
         }
         let sparse = self.sparse_enabled;
         let offset = self.layout_pass(self.layout_width).entry_start(index) + row;
@@ -373,6 +395,8 @@ impl AgentView {
         });
         let total = layout.total;
         self.detail = detail;
+        let mut window = window;
+        self.place_window(&mut window, &layout);
         if matches!(window.anchor, Anchor::Tail(_)) {
             self.resolve_tail_selection(total);
         }
@@ -383,6 +407,81 @@ impl AgentView {
         };
     }
 
+    /// The absolute first row of section `section` (0 the top section, `1..=len` the chat
+    /// entries, `len + 1` the tail).
+    fn section_row_start(&self, layout: &super::layout::TranscriptLayout, section: usize) -> usize {
+        match section {
+            0 => 0,
+            section => layout.entry_start((section - 1).min(self.chat.len())),
+        }
+    }
+
+    /// Translate an unplaced window onto its exact absolute top row, measured from its cursor
+    /// in `layout` (an exact pass at the window's width), carrying the selection points along
+    /// by the same displacement. A placed window is unchanged.
+    fn place_window(
+        &mut self,
+        window: &mut SparseWindow,
+        layout: &super::layout::TranscriptLayout,
+    ) {
+        if !window.unplaced {
+            return;
+        }
+        window.unplaced = false;
+        let (Some((section, row)), Anchor::Top(virtual_top)) = (window.cursor, window.anchor)
+        else {
+            return;
+        };
+        // The cursor is the last walked top; pending scroll since then moved the virtual
+        // offset already, so the exact top follows the cursor by the same amount.
+        let top =
+            (self.section_row_start(layout, section) + row).saturating_add_signed(window.pending);
+        self.translate_top_selection(virtual_top, top);
+        window.anchor = Anchor::Top(top);
+    }
+
+    /// Move transcript selection points from a frame whose top row is `from` to one whose top
+    /// row is `to` (the same content).
+    fn translate_top_selection(&mut self, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        // `shift_tail_selection_points` subtracts its delta; both tops sit below `isize::MAX`.
+        let delta = if from >= to {
+            isize::try_from(from - to).unwrap_or(isize::MAX)
+        } else {
+            isize::try_from(to - from).map_or(isize::MIN, |up| -up)
+        };
+        self.shift_tail_selection_points(delta);
+    }
+
+    /// A paused width change keeps the reader's place: the window re-anchors on its cursor
+    /// (the top visible entry and the row within it) instead of the absolute row offset, which
+    /// points at different content once every entry re-wraps. Only the window's entries are
+    /// re-measured; the transcript-wide offsets stay unknown (a virtual top, `unplaced`) until
+    /// a consumer that needs them — `/search`, a transcript jump, the scroll position, a copy
+    /// past the cached window — resolves the geometry, off the paint path.
+    fn anchor_paused_width_change(&mut self) {
+        let Some(mut window) = self.sparse_window else {
+            return;
+        };
+        if window.unplaced {
+            return;
+        }
+        let start = self.selection_window_start();
+        window.anchor = match window.anchor {
+            // The tail-relative start is already far from both integer ends, and selection
+            // points share it, so it becomes the virtual top as is.
+            Anchor::Tail(_) => Anchor::Top(start),
+            Anchor::Top(offset) => {
+                self.translate_top_selection(offset, UNPLACED_BASE);
+                Anchor::Top(UNPLACED_BASE)
+            }
+        };
+        window.unplaced = true;
+        self.sparse_window = Some(window);
+    }
+
     pub(super) fn visible_transcript_window(
         &mut self,
         width: usize,
@@ -391,10 +490,18 @@ impl AgentView {
         // The window build restarts the click surface's section
         // recording: a fresh window's spans replace the last frame's.
         self.click.window_sections.clear();
-        // A paused width change preserves the reference's absolute row
-        // offset; a paused detail change keeps the walked cursor.
+        // A paused width change keeps the top entry and the row within it (the walked cursor),
+        // re-measuring only the window; a paused detail change keeps the cursor too. A window
+        // without a cursor has no entry to keep and resolves the exact geometry.
+        if !self.following
+            && self
+                .sparse_window
+                .is_some_and(|window| window.width != width && window.cursor.is_some())
+        {
+            self.anchor_paused_width_change();
+        }
         if self.sparse_window.is_some_and(|window| {
-            !self.following && (window.width != width
+            !self.following && ((window.width != width && window.cursor.is_none())
                 || matches!(window.anchor, Anchor::Tail(distance) if height > self.window_rows.saturating_add(distance)))
         }) {
             self.resolve_sparse_geometry();
@@ -413,6 +520,7 @@ impl AgentView {
                 visible_rows: 0,
                 cursor: None,
                 pending: 0,
+                unplaced: false,
             });
         }
         if self.sparse_window.is_none() {
@@ -432,6 +540,7 @@ impl AgentView {
                 visible_rows: rows.len(),
                 cursor: Some((section, row)),
                 pending: 0,
+                unplaced: false,
             });
             self.sparse_enabled = true;
             // Only visible entries acquired Lines; exact heights remain cached.
@@ -457,6 +566,7 @@ impl AgentView {
         }
         self.prepare_layout(width);
         let detail_transition = window.detail != self.detail;
+        let rewrapped = window.width != width;
         window.detail = self.detail;
         window.width = width;
         let mut touched = Vec::new();
@@ -507,6 +617,10 @@ impl AgentView {
             touched.push(section - 1);
             view.sparse_entry_rows(section - 1, width)
         };
+        // The re-wrapped top entry may be shorter now: its kept row clamps to its last row.
+        if rewrapped && window.cursor.is_some() {
+            row = row.min(section_rows(self, section).len().saturating_sub(1));
+        }
         while movement < 0 {
             let step = row.min(movement.unsigned_abs());
             row -= step;
@@ -538,6 +652,16 @@ impl AgentView {
         }
         window.pending = 0;
         window.cursor = Some((section, row));
+        // An unplaced window that walked up to the transcript's first row is placed: its top is
+        // row 0.
+        if window.unplaced
+            && (section, row) == (0, 0)
+            && let Anchor::Top(offset) = window.anchor
+        {
+            self.translate_top_selection(offset, 0);
+            window.anchor = Anchor::Top(0);
+            window.unplaced = false;
+        }
         let mut rows = Vec::with_capacity(height);
         // Whether the fill consumed through the tail section's end
         // (the walk's own bottom signal).
@@ -590,6 +714,7 @@ impl AgentView {
                     visible_rows: 0,
                     cursor: None,
                     pending: 0,
+                    unplaced: false,
                 });
                 self.following = true;
                 return self.visible_transcript_window(width, height);
@@ -601,6 +726,7 @@ impl AgentView {
                 visible_rows: 0,
                 cursor: None,
                 pending: 0,
+                unplaced: false,
             });
             self.following = true;
             return self.visible_transcript_window(width, height);

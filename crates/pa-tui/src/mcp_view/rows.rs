@@ -417,11 +417,10 @@ impl McpCredentialRow {
 /// (the two row classes the daemon's `get_mcp_connections` response
 /// carries).
 #[derive(Debug, Clone, PartialEq)]
-// The service card is the wide row (its catalog metadata); the credential
-// row is deliberately small. The rows are a per-open rendered list (a
-// handful of entries), never a hot data structure — boxing would spend a
-// deref on every render path for no measurable size win.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the service card is the wide row (its catalog metadata); the credential row is deliberately small. The rows are a per-open rendered list (a handful of entries), never a hot data structure — boxing would spend a deref on every render path for no measurable size win"
+)]
 pub(super) enum McpRow {
     Service(McpServiceRow),
     Credential(McpCredentialRow),

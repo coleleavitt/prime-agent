@@ -296,15 +296,19 @@ impl SessionUi {
     /// message is sent first and the interrupt waits for the daemon to admit
     /// it (see [`Self::apply_prompt_outcome`]), so it rides the abort.
     pub(crate) async fn send_now(&mut self, view: &mut AgentView) -> Result<()> {
+        // The text Enter would send: collapsed pastes (`[paste #1 +50 lines]`)
+        // expanded back to what was pasted, never the marker itself.
+        let text = view.editor.get_expanded_text();
         if self.queue_selection.is_browsing() {
             // A browsed message is applied first, then sent with the rest.
-            let text = view.editor.get_text();
             self.apply_queue_selection(&text, QueueLane::Steering, view)
                 .await?;
         } else {
-            let text = view.editor.get_text();
-            if !text.trim().is_empty() {
-                view.editor.set_text("");
+            let text = text.trim().to_string();
+            if !text.is_empty() {
+                // Enter's clear: the text and the pastes it registered.
+                view.editor.submit();
+                let _ = view.editor.take_events();
                 view.editor.add_to_history(&text);
                 self.record_prompt_history(&text);
                 let in_flight = self.prompt_in_flight;

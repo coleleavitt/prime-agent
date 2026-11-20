@@ -421,6 +421,12 @@ impl SessionUi {
             return;
         };
         if let Some(panel) = AskQuestionPanel::from_payload(id, payload) {
+            crate::notifications::notify(&crate::notifications::summary(
+                "Question",
+                payload
+                    .pointer("/questions/0/question")
+                    .and_then(serde_json::Value::as_str),
+            ));
             view.ask_question = Some(panel);
             self.dirty = true;
         }
@@ -596,6 +602,10 @@ impl SessionUi {
             .iter()
             .map(|(label, _)| label.clone())
             .collect();
+        crate::notifications::notify(&crate::notifications::summary(
+            "Plan ready",
+            Some(&question.prompt),
+        ));
         view.confirm = Some(crate::confirm::ConfirmPanel::choices_defaulting_to_last(
             "Plan mode",
             &message,

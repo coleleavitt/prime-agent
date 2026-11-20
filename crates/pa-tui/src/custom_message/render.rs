@@ -9,7 +9,6 @@ use super::{
     AgentMessageDirection,
     AgentMessageRow,
     CustomPanelRow,
-    ShellCompletionRow,
     TurnDurationRow,
 };
 use crate::chat::Detail;
@@ -205,46 +204,6 @@ pub(crate) fn truncate_text(text: &str, width: usize, ellipsis: &str) -> String 
         .iter()
         .map(|s| s.content.as_str())
         .collect::<String>()
-}
-
-/// One shell-completion row, standalone form: the header mark, then the
-/// raw content under the branch gutter when expanded.
-pub(crate) fn render_shell_completion(
-    row: &ShellCompletionRow,
-    detail: Detail,
-    theme: &Theme,
-    width: usize,
-    leading: bool,
-) -> Vec<Line> {
-    let failed = matches!(row.exit_code, Some(code) if code != 0);
-    let color = if failed {
-        theme.fg_style(ThemeColor::Error)
-    } else {
-        theme.fg_style(ThemeColor::Muted)
-    };
-    let label = if let (Some(code), true) = (row.exit_code, failed) {
-        format!("Background shell command failed \u{b7} exit {code}")
-    } else {
-        "Background shell command finished".to_string()
-    };
-    let mark = if failed { "\u{2717}" } else { "\u{2713}" };
-    let header = truncate_line(
-        &vec![Span::styled(format!(" {mark} {label}"), color)],
-        width,
-        "",
-    );
-    let mut out = Vec::new();
-    if leading {
-        out.push(spacer());
-    }
-    out.push(header);
-    if detail.tool_output_expanded() {
-        let mut body =
-            crate::branch::branch_block(&vec![Span::raw(row.content.clone())], theme, width);
-        body.iter_mut().for_each(crate::hyperlinks::strip_osc8);
-        out.extend(body);
-    }
-    out
 }
 
 /// One `turn_duration` in-stream row, matching Claude Code 2.1.316's
@@ -529,65 +488,6 @@ mod tests {
                 .map(|r| flat(r).trim_end().to_string())
                 .collect();
         assert_eq!(panel_text[2..], text[1..]);
-    }
-
-    #[test]
-    fn shell_completion_rows() {
-        let ok = ShellCompletionRow {
-            pid: Some(4371),
-            exit_code: Some(0),
-            content: "[bash-done pid:4371 exit:0]".to_string(),
-        };
-        let rows = render_shell_completion(&ok, Detail::Overview, &theme(), 60, true);
-        assert!(rows[0].is_empty());
-        assert_eq!(
-            flat(&rows[1]),
-            " \u{2713} Background shell command finished"
-        );
-        assert_eq!(
-            rows[1][0].style,
-            theme().fg_style(ThemeColor::Muted),
-            "muted when exit 0"
-        );
-        let failed = ShellCompletionRow {
-            pid: Some(11),
-            exit_code: Some(2),
-            content: "[bash-done pid:11 exit:2]".to_string(),
-        };
-        let rows = render_shell_completion(&failed, Detail::Overview, &theme(), 60, false);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            flat(&rows[0]),
-            " \u{2717} Background shell command failed \u{b7} exit 2"
-        );
-        assert_eq!(
-            rows[0][0].style,
-            theme().fg_style(ThemeColor::Error),
-            "error when failed"
-        );
-        // The expanded body is the raw content under the branch gutter: the gutter on
-        // the first content row, the four-column continuation on the blank source line.
-        let row = ShellCompletionRow {
-            pid: Some(99),
-            exit_code: Some(0),
-            content: "[bash-done pid:99 exit:0]\n\nCommand: \"printf done\"".to_string(),
-        };
-        let rows = render_shell_completion(&row, Detail::All, &theme(), 60, true);
-        let trimmed: Vec<String> = rows
-            .iter()
-            .map(|row| flat(row).trim_end().to_string())
-            .collect();
-        assert_eq!(
-            trimmed,
-            vec![
-                "",
-                " \u{2713} Background shell command finished",
-                " \u{2570}\u{2500} [bash-done pid:99 exit:0]",
-                "",
-                "    Command: \"printf done\"",
-            ],
-            "{rows:?}"
-        );
     }
 
     /// A presented artifact's preview row as the TUI decodes it.

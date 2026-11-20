@@ -419,8 +419,10 @@ mod tests {
     use crate::custom_message::REFINEMENT_OUTCOME_CUSTOM_TYPE;
 
     #[test]
-    // Deliberate decomposed/non-NFC fixtures: the width engine measures the raw sequences.
-    #[allow(clippy::unicode_not_nfc)]
+    #[expect(
+        clippy::unicode_not_nfc,
+        reason = "deliberate decomposed/non-NFC fixtures: the width engine measures the raw sequences"
+    )]
     fn geometry_matches_refinement_rows() {
         let theme = theme();
         let mut row = RefinementOutcomeRow {

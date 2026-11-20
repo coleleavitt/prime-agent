@@ -4,10 +4,10 @@
 //! `permissions` status's indicator renders under the editor; and the plan
 //! key (shift+tab) sends the status's `cycle` commands instead of `/plan`.
 #![cfg(unix)]
-// The mock's route table is one flat match.
-#![allow(clippy::too_many_lines)]
-// Futures are bounded by the surface's lifetime; boxing adds a steady-state allocation.
-#![allow(clippy::large_futures)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "the mock's route table is one flat match"
+)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};

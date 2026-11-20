@@ -213,6 +213,34 @@ fn multi_row_drag_copies_each_line() {
     );
 }
 
+/// A right-click on a message copies the message as written (its source text),
+/// not a slice of the screen; a right-click outside any message copies nothing.
+#[test]
+fn right_click_copies_the_whole_message() {
+    let (_, _, answer_row, answer_col, ctx_row, ctx_col) = top_layout();
+    let right = |col: usize, row: usize| {
+        [
+            format!("\x1b[<2;{col};{row}M"),
+            format!("\x1b[<2;{col};{row}m"),
+        ]
+    };
+    let [press_answer, release_answer] = right(answer_col + 3, answer_row + 1);
+    let [press_ctx, release_ctx] = right(ctx_col + 1, ctx_row + 1);
+    let steps = vec![
+        HeadlessStep::ScrollTop,
+        HeadlessStep::Mouse(press_answer),
+        HeadlessStep::Mouse(release_answer),
+        HeadlessStep::Mouse(press_ctx),
+        HeadlessStep::Mouse(release_ctx),
+    ];
+    let (_, copies) = run_plan(steps, true);
+    assert_eq!(
+        copies,
+        vec!["answer 1".to_string()],
+        "only the message copied"
+    );
+}
+
 /// TS: the anchor and head coincide, so the release takes the clear branch.
 #[test]
 fn click_without_drag_copies_nothing() {

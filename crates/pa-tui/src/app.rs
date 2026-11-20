@@ -252,6 +252,18 @@ pub(crate) fn draw(
     terminal: &mut Terminal<crate::hyperlinks::LinkBackend>,
     view: &mut AgentView,
 ) -> Result<()> {
+    if view.is_inline() {
+        return crate::inline_mode::draw(terminal, view);
+    }
+    draw_fullscreen(terminal, view)
+}
+
+/// Paint one fullscreen frame (the default surface, and the inline surface's fullscreen
+/// overlays).
+pub(crate) fn draw_fullscreen(
+    terminal: &mut Terminal<crate::hyperlinks::LinkBackend>,
+    view: &mut AgentView,
+) -> Result<()> {
     // The mount sequences (the alt-screen adopt/enter, the queued clear, the cursor hide) ride
     // THIS draw's single flush: the first paint is the mount, and a mid-gap flush can never
     // carry the clear out early over it.
@@ -345,15 +357,15 @@ pub(crate) fn draw(
 /// tests use). ANSI styling and OSC zone markers are stripped.
 pub fn render_frame_text(view: &mut AgentView, width: u16, height: u16) -> Vec<String> {
     let frame = view.render_frame(width as usize, height as usize);
-    frame
-        .iter()
-        .map(|line| {
-            let mut stripped = line.clone();
-            crate::osc133::strip(&mut stripped);
-            crate::inline_image::strip_markers(&mut stripped);
-            crate::inline_image::blank_placeholders(&mut stripped);
-            crate::hyperlinks::strip_osc8(&mut stripped);
-            stripped.iter().map(|s| s.content.as_str()).collect()
-        })
-        .collect()
+    frame.iter().map(plain_row).collect()
+}
+
+/// One row as plain text: OSC zone markers, image markers and hyperlinks stripped.
+pub(crate) fn plain_row(line: &crate::Line) -> String {
+    let mut stripped = line.clone();
+    crate::osc133::strip(&mut stripped);
+    crate::inline_image::strip_markers(&mut stripped);
+    crate::inline_image::blank_placeholders(&mut stripped);
+    crate::hyperlinks::strip_osc8(&mut stripped);
+    stripped.iter().map(|s| s.content.as_str()).collect()
 }

@@ -615,9 +615,9 @@ struct AgentsViewMode {
     session_activity: ActivityCounts,
 }
 
-/// The saved-catalog project filter (upstream #826): every project's saved sessions (the TS
-/// view's `"all"` scope, the plain view's default) or only the current project's (Claude Code's
-/// resume-picker default, see [`project_scope`]). Live roster rows are never filtered.
+/// The project filter (upstream #826): every project's sessions (the TS view's `"all"` scope,
+/// the plain view's default) or only the current project's (Claude Code's resume-picker
+/// default, see [`project_scope`]), saved and live rows alike.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum SavedScope {
     #[default]

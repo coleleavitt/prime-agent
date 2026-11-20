@@ -18,12 +18,14 @@ mod flush;
 mod frame;
 mod geometry;
 mod handoff;
+pub(crate) mod inline;
 mod layout;
 pub(crate) mod lazy;
 mod panels;
 mod restyle;
 mod rows;
 mod search;
+mod transcript_jump;
 
 use layout::EntryLayout;
 
@@ -120,6 +122,9 @@ pub struct AgentView {
     /// The read-only info panel (operator directive 2026-09-26: the
     /// `/context`-family displays dock instead of flooding the transcript).
     pub info_panel: Option<crate::info_panel::InfoPanel>,
+    /// The full-transcript overlay (search, bookmarks, keyboard select and copy): while set it
+    /// owns the whole frame and every key.
+    pub transcript_overlay: Option<crate::transcript_overlay::TranscriptOverlay>,
     /// The `terminal.showImages` setting (default true): image blocks
     /// render metadata rows when set, `[Image: ...]` placeholders otherwise.
     pub show_images: bool,
@@ -210,6 +215,8 @@ pub struct AgentView {
     /// The ephemeral action toasts (the top-right auto-dismiss overlay;
     /// a sanctioned divergence from TS — see `toast`).
     pub toasts: crate::toast::Toasts,
+    /// The inline render mode's state (`view/inline.rs`): `None` on the fullscreen surface.
+    inline: Option<Box<inline::InlineState>>,
 }
 
 /// Clip the editor selection to one rendered chunk (the chunk of `source_line` starting at
@@ -248,7 +255,7 @@ impl AgentView {
             entry,
             ChatEntry::Tool(_)
                 | ChatEntry::AgentMessage(_)
-                | ChatEntry::ShellCompletion(_)
+                | ChatEntry::Background(_)
                 | ChatEntry::BashExecution(_)
         )
     }
@@ -258,6 +265,10 @@ impl AgentView {
     /// it, and the bare dock's editor takes it when nothing is open.
     /// Returns whether an overlay took or consumed the paste.
     pub fn route_paste(&mut self, text: &str) -> bool {
+        if let Some(overlay) = self.transcript_overlay.as_mut() {
+            overlay.paste(text);
+            return true;
+        }
         if let Some(picker) = self.model_picker.as_mut() {
             picker.paste(text);
             return true;
@@ -347,6 +358,7 @@ impl AgentView {
             side_pane: None,
             settings_menu: None,
             info_panel: None,
+            transcript_overlay: None,
             show_images: true,
             show_hardware_cursor: false,
             splash_suppressed: false,
@@ -384,6 +396,7 @@ impl AgentView {
             handoff_seeds: 0,
             entry_work: std::cell::Cell::new(0),
             click: click::ClickSurface::default(),
+            inline: None,
         }
     }
 
@@ -426,6 +439,7 @@ impl AgentView {
         self.entry_heights.pop();
         self.entry_layout.pop();
         let popped = self.chat.pop();
+        self.inline_note_truncate();
         // The popped entry may have been its turn's brief message.
         self.refresh_brief_hidden();
         popped
@@ -623,6 +637,7 @@ impl AgentView {
             range.clone(),
             std::iter::repeat_n([None, None, None], inserted),
         );
+        self.inline_note_splice(range.clone(), inserted);
         self.chat.splice(range, entries);
     }
 
@@ -646,6 +661,7 @@ impl AgentView {
         self.brief_hidden.clear();
         self.sparse_window = None;
         self.chat.clear();
+        self.inline_note_clear();
         self.entry_layout.clear();
         self.entry_heights.clear();
         self.md_caches.borrow_mut().clear();
@@ -683,7 +699,7 @@ impl AgentView {
         for (offset, entry) in self.chat.iter().enumerate().skip(index + 1) {
             if matches!(
                 entry,
-                ChatEntry::AgentMessage(_) | ChatEntry::ShellCompletion(_) | ChatEntry::Tool(_)
+                ChatEntry::AgentMessage(_) | ChatEntry::Background(_) | ChatEntry::Tool(_)
             ) {
                 if let Some(slot) = self.entry_layout.get_mut(offset) {
                     *slot = [None, None, None];

@@ -1095,6 +1095,12 @@ impl SessionUi {
     /// settle, and the client's turn span closes. Only the run's end clears the busy state: a
     /// model call's `turn_end` inside the run keeps it.
     fn end_run(&mut self, view: &mut AgentView) {
+        if self.turn_active {
+            crate::notifications::notify(&crate::notifications::summary(
+                "Turn complete",
+                super::last_assistant_text_of(&view.chat).as_deref(),
+            ));
+        }
         self.turn_ends_seen += 1;
         self.turn_active = false;
         view.working = None;

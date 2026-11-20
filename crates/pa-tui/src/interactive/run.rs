@@ -364,6 +364,10 @@ fn startup_view(options: &InteractiveOptions) -> AgentView {
         view.detail = crate::chat::Detail::from_wire_name(&settings.chat_detail());
     }
     apply_startup_chrome(&mut view, options);
+    // The opt-in inline render mode (`terminal.inlineMode`, `PRIME_AGENT_TUI_INLINE`).
+    if crate::inline_mode::enabled(options.client_settings.as_deref()) {
+        view.enable_inline(crate::inline_mode::scrollback_owned());
+    }
     view
 }
 
@@ -512,7 +516,9 @@ async fn run_interactive_surface(
         ui,
         ui_tx,
         exit_guard.clone(),
-        options.fullscreen_mouse,
+        // Inline, the wheel scrolls the terminal's own scrollback: no mouse tracking.
+        options.fullscreen_mouse && !view.is_inline(),
+        view.is_inline(),
         &surface_mounted,
     )?;
     let mut opening = OpeningPhase::new(&options, headless);

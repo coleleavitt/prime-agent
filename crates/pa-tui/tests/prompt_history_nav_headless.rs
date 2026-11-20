@@ -255,3 +255,58 @@ fn alt_a_arrows_and_enter_still_open_the_dock_group_view_and_recall_survives_it(
         "the recall works right after the dock round trip: {last:?}"
     );
 }
+
+/// Ctrl+R searches the prompts sent earlier: typing narrows to a match (the
+/// header shows the search), Ctrl+R steps to an older one, and Enter keeps the
+/// match in the editor without sending it.
+#[test]
+fn ctrl_r_finds_an_earlier_prompt_and_keeps_it() {
+    let mut steps = Vec::new();
+    steps.extend(submit("deploy the staging cluster"));
+    steps.extend(submit("check the logs"));
+    steps.extend(submit("deploy the prod cluster"));
+    steps.push(HeadlessStep::Key(KeyEvent::new(
+        KeyCode::Char('r'),
+        KeyModifiers::CONTROL,
+    )));
+    steps.push(HeadlessStep::Type("deploy".to_string()));
+    steps.push(wait_render("history search: deploy"));
+    steps.push(wait_render("deploy the prod cluster"));
+    steps.push(HeadlessStep::Key(KeyEvent::new(
+        KeyCode::Char('r'),
+        KeyModifiers::CONTROL,
+    )));
+    steps.push(wait_render("deploy the staging cluster"));
+    steps.push(HeadlessStep::Key(enter()));
+    steps.push(wait_gone("history search"));
+    let frames = run_plan(steps);
+    assert_no_barrier_timeouts(&frames);
+    let last = frames.last().expect("the plan rendered frames");
+    assert!(
+        last.contains("deploy the staging cluster"),
+        "Enter kept the match: {last:?}"
+    );
+}
+
+/// Esc closes the search and puts the draft back.
+#[test]
+fn escape_in_a_history_search_restores_the_draft() {
+    let mut steps = Vec::new();
+    steps.extend(submit("deploy the staging cluster"));
+    steps.push(HeadlessStep::Type("half typed".to_string()));
+    steps.push(HeadlessStep::Key(KeyEvent::new(
+        KeyCode::Char('r'),
+        KeyModifiers::CONTROL,
+    )));
+    steps.push(HeadlessStep::Type("deploy".to_string()));
+    steps.push(wait_render("deploy the staging cluster"));
+    steps.push(HeadlessStep::Key(escape()));
+    steps.push(wait_gone("history search"));
+    let frames = run_plan(steps);
+    assert_no_barrier_timeouts(&frames);
+    let last = frames.last().expect("the plan rendered frames");
+    assert!(
+        last.contains("half typed") && !last.contains("deploy the staging"),
+        "{last:?}"
+    );
+}

@@ -5,8 +5,10 @@
 //! daemon with the `rewind` capability the gesture opens `/rewind` (Claude
 //! Code's Esc Esc) instead of the tree.
 #![cfg(unix)]
-// The mock supervisor's request loop is one arm per wire command; splitting adds indirection.
-#![allow(clippy::too_many_lines)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "the mock supervisor's request loop is one arm per wire command; splitting adds indirection"
+)]
 
 mod support;
 

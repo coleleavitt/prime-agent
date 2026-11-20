@@ -32,6 +32,18 @@ pub(crate) enum ClickAction {
     OpenAgentsView,
 }
 
+/// `0`/`off`/`false` turns right-click copy of a message off.
+pub(crate) const CLICK_COPY_ENV: &str = "PRIME_AGENT_TUI_CLICK_COPY";
+
+fn click_copy_enabled() -> bool {
+    !std::env::var(CLICK_COPY_ENV).is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
 /// One chat entry's visible span within the last transcript window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WindowSection {
@@ -159,6 +171,53 @@ impl ClickSurface {
 }
 
 impl AgentView {
+    /// A message's source text: a user prompt as typed, an assistant reply's
+    /// text blocks (not its thinking) joined by blank lines; `None` when empty.
+    pub(crate) fn message_source(&self, entry: usize) -> Option<String> {
+        let text = match self.chat.get(entry)? {
+            ChatEntry::User { text } => text.trim().to_string(),
+            ChatEntry::Assistant(message) => message
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    crate::chat::MessageBlock::Text(text) => Some(text.trim()),
+                    crate::chat::MessageBlock::Thinking(_) => None,
+                })
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            _ => return None,
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The message (a user prompt or an assistant reply with text) whose rows
+    /// cover a screen cell of the last frame's transcript window: what a
+    /// right-click copies as its source text (opencode's message "Copy").
+    pub(crate) fn message_at(&self, screen_row: usize) -> Option<usize> {
+        let click = &self.click;
+        let window_row = screen_row.checked_sub(click.window_screen_start)?;
+        if window_row >= self.window_rows
+            || click
+                .masked_rows
+                .iter()
+                .any(|(from, to)| screen_row >= *from && screen_row < *to)
+            || !click_copy_enabled()
+        {
+            return None;
+        }
+        let section = click
+            .window_sections
+            .iter()
+            .find(|section| window_row >= section.from && window_row < section.to)?;
+        matches!(
+            self.chat.get(section.entry)?,
+            ChatEntry::User { .. } | ChatEntry::Assistant(_)
+        )
+        .then_some(section.entry)
+        .filter(|entry| self.message_source(*entry).is_some())
+    }
+
     /// The click target covering one screen cell of the last composed frame: `None` when not
     /// clickable; no transcript geometry is resolved here.
     pub(crate) fn click_target_at(
@@ -285,7 +344,7 @@ impl AgentView {
             ChatEntry::Tool(_)
                 | ChatEntry::BashExecution(_)
                 | ChatEntry::AgentMessage(_)
-                | ChatEntry::ShellCompletion(_)
+                | ChatEntry::Background(_)
                 | ChatEntry::CompactionSummary { .. }
                 | ChatEntry::RefinementOutcome(_)
                 | ChatEntry::SkillInvocation(_)

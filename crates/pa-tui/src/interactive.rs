@@ -451,9 +451,10 @@ pub struct InteractiveOptions {
     pub client_settings: Option<std::sync::Arc<dyn crate::client_settings::ClientSettings>>,
 }
 
-// The opaque service handles have no Debug surface; the launch-config rows above are the debug
-// surface.
-#[allow(clippy::missing_fields_in_debug)]
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the opaque service handles have no Debug surface; the launch-config rows above are the debug surface"
+)]
 impl std::fmt::Debug for InteractiveOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InteractiveOptions")

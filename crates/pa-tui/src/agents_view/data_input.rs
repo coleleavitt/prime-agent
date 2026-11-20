@@ -48,7 +48,7 @@ impl AgentsViewMode {
                 .collect::<Vec<Value>>();
             &with_external
         };
-        let in_scope = |row: &&Value| match self.saved_scope {
+        let in_project = |row: &Value| match self.saved_scope {
             SavedScope::AllProjects => true,
             SavedScope::CurrentProject => {
                 row.get("cwd").and_then(Value::as_str).is_some_and(|cwd| {
@@ -86,12 +86,25 @@ impl AgentsViewMode {
         }
         let kept: Vec<Value> = saved
             .iter()
-            .filter(in_scope)
+            .filter(|row| in_project(row))
             .filter(on_branch)
             .filter(linked)
             .cloned()
             .collect();
-        reconcile_unified_sessions(roster, &kept, scope_root_session)
+        // The project scope narrows the live rows too (the resume picker lists only this
+        // project's agents); a scoped view's root stays, it anchors the subtree.
+        let live: Vec<Value> = roster
+            .iter()
+            .filter(|entry| {
+                let summary = entry.get("summary").unwrap_or(&Value::Null);
+                in_project(summary)
+                    || scope_root_session.is_some_and(|root| {
+                        summary.get("sessionId").and_then(Value::as_str) == Some(root)
+                    })
+            })
+            .cloned()
+            .collect();
+        reconcile_unified_sessions(&live, &kept, scope_root_session)
     }
 
     /// The active branch filter's repository and branch (`None` when the filter is off or the

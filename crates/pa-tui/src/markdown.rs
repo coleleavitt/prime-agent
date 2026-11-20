@@ -4,9 +4,13 @@
 //! strings.
 
 mod geometry;
+mod html;
 pub(crate) use geometry::{markdown_row_count, markdown_row_count_tagged};
+pub(crate) use html::markdown_to_html;
 mod inline;
 mod mermaid_blocks;
+mod streaming;
+pub(crate) use streaming::streaming_source;
 #[cfg(test)]
 mod mermaid_blocks_tests;
 /// The recorded diagram layouts the markdown and plain-text diagram tests share.

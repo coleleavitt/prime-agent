@@ -1,6 +1,6 @@
 //! Count custom rows using the same headers and body geometry as rendering.
-use super::{AgentMessageRow, CustomPanelRow, ShellCompletionRow};
-use crate::branch::{branch_block_count, branch_markdown_count};
+use super::{AgentMessageRow, CustomPanelRow};
+use crate::branch::branch_markdown_count;
 use crate::chat::Detail;
 use crate::theme::{Theme, ThemeColor};
 use crate::width::{wrapped_line_count, wrapped_text_count};
@@ -54,21 +54,6 @@ pub(crate) fn agent_message_row_count(
         + wrapped_line_count(&header, width.saturating_sub(2).max(1))
         + if detail.tool_output_expanded() {
             agent_message_body_count(&row.message, theme, width, mermaid)
-        } else {
-            0
-        }
-}
-
-pub(crate) fn shell_completion_row_count(
-    row: &ShellCompletionRow,
-    detail: Detail,
-    width: usize,
-    leading: bool,
-) -> usize {
-    usize::from(leading)
-        + 1
-        + if detail.tool_output_expanded() {
-            branch_block_count(&row.content, width)
         } else {
             0
         }

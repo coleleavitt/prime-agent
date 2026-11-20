@@ -30,6 +30,7 @@
 //! notices still drive their turn (the daemon's `followUp` notice action is
 //! unchanged); only the transcript row's class moves.
 
+pub mod background;
 pub mod brief_message;
 pub(crate) mod geometry;
 pub(crate) use geometry::agent_message_body_count;
@@ -38,6 +39,7 @@ pub(crate) mod refinement;
 pub(crate) mod render;
 pub mod skill_invocation;
 
+pub use background::{BackgroundKind, BackgroundOutcome, BackgroundRow};
 pub use brief_message::{BriefAttachment, BriefMessageRow, USER_MESSAGE_CUSTOM_TYPE};
 use injected_prompt::injected_prompt_row;
 pub use injected_prompt::{InjectedPromptKind, InjectedPromptRow};
@@ -61,6 +63,10 @@ pub const LOOP_PROMPT_CUSTOM_TYPE: &str = "loop_prompt";
 pub const RLM_CHILD_FAILURE_CUSTOM_TYPE: &str = "rlm_child_failure";
 pub const RLM_CHILD_TERMINAL_NOTICE_CUSTOM_TYPE: &str = "rlm_child_terminal_notice";
 pub const ASYNC_BASH_COMPLETION_CUSTOM_TYPE: &str = "async_bash_completion";
+/// Wire twins of `pa_core::session_engine::messages::{BACKGROUND_CELL_CUSTOM_TYPE,
+/// MONITOR_EVENT_CUSTOM_TYPE}`: a background cell's end and a monitor's batch.
+pub const BACKGROUND_CELL_CUSTOM_TYPE: &str = "background_cell_completed";
+pub const MONITOR_EVENT_CUSTOM_TYPE: &str = "monitor_event";
 /// Wire twin of `pa_core::session_engine::messages::FACTORY_RUN_NOTICE_CUSTOM_TYPE`.
 pub const FACTORY_RUN_NOTICE_CUSTOM_TYPE: &str = "factory_run_notice";
 pub const COMPACTION_OUTCOME_CUSTOM_TYPE: &str = "compaction_outcome";
@@ -117,16 +123,6 @@ pub struct AgentMessageRow {
     /// `details.message` (the body shown expanded; never a collapsed
     /// preview).
     pub message: String,
-}
-
-/// One background-shell completion row, standalone form (the TS live path attaches
-/// the completion to a tool card, which the Rust engine never emits).
-#[derive(Debug, Clone, PartialEq)]
-pub struct ShellCompletionRow {
-    pub pid: Option<i64>,
-    pub exit_code: Option<i64>,
-    /// Raw content (`[bash-done pid:N exit:M] ...`).
-    pub content: String,
 }
 
 /// One refinement outcome row (TS `RefinementOutcomeMessageComponent`).
@@ -273,8 +269,15 @@ pub fn custom_message_entries(message: &Value) -> Vec<ChatEntry> {
             || vec![generic_panel_entry(custom_type, message)],
             |entry| vec![entry],
         ),
-        ASYNC_BASH_COMPLETION_CUSTOM_TYPE => vec![ChatEntry::ShellCompletion(Box::new(
-            shell_completion_row(message, details),
+        // Background work that reports back shares one row (`background`).
+        ASYNC_BASH_COMPLETION_CUSTOM_TYPE => vec![ChatEntry::Background(Box::new(
+            background::bash_row(&content, details),
+        ))],
+        BACKGROUND_CELL_CUSTOM_TYPE => vec![ChatEntry::Background(Box::new(background::cell_row(
+            &content, details,
+        )))],
+        MONITOR_EVENT_CUSTOM_TYPE => vec![ChatEntry::Background(Box::new(
+            background::monitor_row(&content, details),
         ))],
         HEARTBEAT_PROMPT_CUSTOM_TYPE
         | GOAL_CONTEXT_CUSTOM_TYPE
@@ -570,37 +573,6 @@ fn rlm_child_session_name(details: &Value, content: &str) -> String {
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "unknown".to_string())
-}
-
-/// TS `readShellCompletion` + `ShellCompletionComponent.render`: a valid
-/// completion needs an object details block with a positive-integer `pid`,
-/// a string `command`, and an integer `exitCode`; anything else renders the
-/// default finished row (the expanded raw text follows the same validity).
-fn shell_completion_row(message: &Value, details: &Value) -> ShellCompletionRow {
-    let pid = details.get("pid").and_then(Value::as_i64);
-    let command = details.get("command").and_then(Value::as_str);
-    let exit_code = details.get("exitCode").and_then(Value::as_i64);
-    let valid = details.is_object()
-        && pid.is_some_and(|pid| pid > 0)
-        && command.is_some()
-        && exit_code.is_some();
-    if valid {
-        ShellCompletionRow {
-            pid,
-            exit_code,
-            content: custom_content_text(message),
-        }
-    } else {
-        ShellCompletionRow {
-            pid: None,
-            exit_code: None,
-            content: match message.get("content") {
-                Some(Value::String(_)) => custom_content_text(message),
-                Some(value) => serde_json::to_string(value).unwrap_or_default(),
-                None => String::new(),
-            },
-        }
-    }
 }
 
 /// TS `readCustomText`: content string or blocks joined with newlines
@@ -1004,34 +976,64 @@ mod tests {
         ));
     }
 
+    /// A shell job, a background cell and a monitor batch all decode to the
+    /// one background row.
     #[test]
-    fn shell_completion_decodes_details() {
-        let entries = decoded(&json!({
+    fn background_notices_share_one_row() {
+        let row = |custom_type: &str, details: Value| match decoded(&json!({
             "role": "custom",
-            "customType": ASYNC_BASH_COMPLETION_CUSTOM_TYPE,
-            "content": "[bash-done pid:4371 exit:0]\n\nCommand: \"ls\"",
+            "customType": custom_type,
+            "content": "[x]\n\nbody",
             "display": true,
-            "details": { "pid": 4371, "command": "ls", "exitCode": 0 },
-        }));
-        assert!(matches!(
-            entries.as_slice(),
-            [ChatEntry::ShellCompletion(row)]
-                if row.pid == Some(4371) && row.exit_code == Some(0)
-        ));
-        // An invalid details block keeps the default finished row and the JSON
-        // content fallback.
-        let entries = decoded(&json!({
-            "role": "custom",
-            "customType": ASYNC_BASH_COMPLETION_CUSTOM_TYPE,
-            "content": [{ "type": "text", "text": "[bash-done]" }],
-            "display": true,
-            "details": { "pid": -1, "exitCode": 3 },
-        }));
-        assert!(matches!(
-            entries.as_slice(),
-            [ChatEntry::ShellCompletion(row)]
-                if row.pid.is_none() && row.exit_code.is_none()
-        ));
+            "details": details,
+        }))
+        .as_slice()
+        {
+            [ChatEntry::Background(row)] => (row.kind, row.outcome, row.label.clone()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            row(
+                ASYNC_BASH_COMPLETION_CUSTOM_TYPE,
+                json!({ "pid": 4371, "command": "ls", "exitCode": 0 })
+            ),
+            (
+                BackgroundKind::Bash,
+                BackgroundOutcome::Done,
+                "ls".to_string()
+            )
+        );
+        assert_eq!(
+            row(
+                BACKGROUND_CELL_CUSTOM_TYPE,
+                json!({ "cellId": "c1", "status": "error", "code": "await x()" })
+            ),
+            (
+                BackgroundKind::Python,
+                BackgroundOutcome::Failed,
+                "await x()".to_string()
+            )
+        );
+        assert_eq!(
+            row(
+                MONITOR_EVENT_CUSTOM_TYPE,
+                json!({ "description": "log", "lines": ["a"] })
+            ),
+            (
+                BackgroundKind::Monitor,
+                BackgroundOutcome::Update,
+                "log".to_string()
+            )
+        );
+        // Details without a command still render a row.
+        assert_eq!(
+            row(
+                ASYNC_BASH_COMPLETION_CUSTOM_TYPE,
+                json!({ "pid": -1, "exitCode": 3 })
+            )
+            .2,
+            "background command"
+        );
     }
 
     #[test]
@@ -1179,11 +1181,7 @@ mod tests {
             },
             body: Some(body.clone()),
         };
-        let shell = ShellCompletionRow {
-            pid: None,
-            exit_code: Some(0),
-            content: body.clone(),
-        };
+        let shell = background::bash_row(&body, &json!({"command": "ls", "exitCode": 0}));
         let panel = CustomPanelRow {
             custom_type: "notice".to_string(),
             content: body.clone(),
@@ -1217,11 +1215,11 @@ mod tests {
             ),
             (
                 Some((
-                    render::render_shell_completion(&shell, Detail::Overview, &theme, 60, false),
-                    vec![" \u{2713} Background shell command finished"],
+                    background::render(&shell, Detail::Overview, &theme, 60, false),
+                    vec![" \u{2713} bash \u{b7} ls"],
                 )),
-                render::render_shell_completion(&shell, Detail::All, &theme, 60, false),
-                vec![" \u{2713} Background shell command finished"],
+                background::render(&shell, Detail::All, &theme, 60, false),
+                vec![" \u{2713} bash \u{b7} ls"],
             ),
             (
                 None,

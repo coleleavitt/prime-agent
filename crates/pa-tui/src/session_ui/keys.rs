@@ -133,6 +133,13 @@ impl SessionUi {
         if !crate::mouse_tracking::active() {
             return;
         }
+        // The full-transcript overlay owns the frame: the wheel scrolls it, other reports drop.
+        if view.transcript_overlay.is_some() {
+            if let Some(delta) = crate::mouse::wheel_scroll_delta(&event) {
+                self.transcript_overlay_wheel(delta.signum(), view);
+            }
+            return;
+        }
         let overlay_focused = view.model_picker.is_some()
             || view.choice_picker.is_some()
             || matches!(
@@ -165,6 +172,23 @@ impl SessionUi {
             if !overlay_focused {
                 let delta = self.wheel_acceleration.step(delta.signum(), Instant::now());
                 self.window.scroll(delta, view);
+                self.dirty = true;
+            }
+            return;
+        }
+        // A right-click on a message copies it as written (its markdown: a quote
+        // keeps its `> `, nothing is cut where the screen wrapped it).
+        if event.button == crate::mouse::BUTTON_RIGHT
+            && !event.press
+            && !event.motion
+            && !overlay_focused
+        {
+            if let Some(text) = view
+                .message_at(row)
+                .and_then(|entry| view.message_source(entry))
+            {
+                self.track_click("message");
+                self.copy_markdown(&text, "message", view);
                 self.dirty = true;
             }
             return;
@@ -293,16 +317,39 @@ impl SessionUi {
     /// Only a local platform-tool write confirms delivery; a terminal
     /// request is reported as unconfirmed.
     pub(super) fn copy_selection(&mut self, text: &str, view: &mut AgentView) {
+        self.copy_text(text, "selection", view);
+    }
+
+    /// Copy `text` (a selection) through the same chain, naming `what` in the toast.
+    pub(crate) fn copy_text(&mut self, text: &str, what: &str, view: &mut AgentView) {
+        self.copy_text_as(text, crate::clipboard::CopyFormat::Plain, what, view);
+    }
+
+    /// Copy Markdown source (a clicked message, the exported transcript): the plain-text
+    /// payload is the source itself, and a helper that can publish both types also offers
+    /// the rendered HTML (`clipboard::copy_to_clipboard_as`).
+    pub(crate) fn copy_markdown(&mut self, text: &str, what: &str, view: &mut AgentView) {
+        self.copy_text_as(text, crate::clipboard::CopyFormat::Markdown, what, view);
+    }
+
+    fn copy_text_as(
+        &mut self,
+        text: &str,
+        format: crate::clipboard::CopyFormat,
+        what: &str,
+        view: &mut AgentView,
+    ) {
         let lines = text.lines().count().max(1);
         self.copies.push(text.to_string());
         self.track_selection(lines);
+        let done = format!("Copied {what} to clipboard");
         if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-            self.toast("Copied selection to clipboard", view);
+            self.toast(&done, view);
             return;
         }
-        match crate::clipboard::copy_to_clipboard(text, &mut self.osc_sink) {
+        match crate::clipboard::copy_to_clipboard_as(text, format, &mut self.osc_sink) {
             Ok(crate::clipboard::CopyOutcome::Confirmed) => {
-                self.toast("Copied selection to clipboard", view);
+                self.toast(&done, view);
             }
             Ok(crate::clipboard::CopyOutcome::Requested) => {
                 self.toast(crate::clipboard::CLIPBOARD_REQUESTED, view);
@@ -433,10 +480,23 @@ impl SessionUi {
         if let Some(id) = &id {
             self.exit_guard.note_key_handled(id);
         }
+        // An open Ctrl+R history search takes its keys (Esc, Enter, arrows) before the chat
+        // surface; a key it does not use closes it and runs as usual.
+        if view.editor.is_history_search_active()
+            && let Some(id) = &id
+            && view.editor.handle_history_search_key(id)
+        {
+            self.dirty = true;
+            return Ok(());
+        }
         // Any non-Escape key re-arms the double-Esc tree shortcut (one shot per input chain);
         // Escape itself never resets, so repeated Escape converges to the inert empty state.
         if id.is_some_and(|id| id != "escape") {
             self.escape_tree_shortcut_spent = false;
+        }
+        // The full-transcript overlay covers the whole frame: every key is its own.
+        if view.transcript_overlay.is_some() {
+            return self.handle_transcript_overlay_key(key, view);
         }
         // The `/model` picker owns the frame while open: its keys go before the
         // editor, viewport keys, and Ctrl+C.

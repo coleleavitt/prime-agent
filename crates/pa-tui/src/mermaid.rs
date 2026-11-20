@@ -7,18 +7,17 @@
 //! custom messages, `/btw` answers) and [`crate::diagram::text_segments`] (agent messages)
 //! paint it.
 
-// Pedantic-gate exceptions: the port keeps the package's JS-number arithmetic in `i64` and
-// narrows structurally bounded values (canvas coordinates under `MAX_CANVAS_CELLS`, label
-// widths, row counts); guarded conversions would add panic paths the bounds guarantee away.
-#![allow(
+#![expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    clippy::cast_precision_loss,
+    reason = "pedantic-gate exceptions: the port keeps the package's JS-number arithmetic in `i64` and narrows structurally bounded values (canvas coordinates under `MAX_CANVAS_CELLS`, label widths, row counts); guarded conversions would add panic paths the bounds guarantee away"
 )]
-// The layout and parse routines follow the package's functions one for one; splitting them
-// would break the line-by-line correspondence the parity review reads against.
-#![allow(clippy::too_many_lines)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "the layout and parse routines follow the package's functions one for one; splitting them would break the line-by-line correspondence the parity review reads against"
+)]
 
 mod policy;
 mod render;

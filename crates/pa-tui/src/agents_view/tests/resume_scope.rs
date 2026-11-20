@@ -1,5 +1,5 @@
 //! Claude Code's resume-picker scoping: the picker opens on the current project (the repository's
-//! worktree holding the launch directory), `Ctrl+A` shows every project, `Ctrl+W` every worktree
+//! worktree holding the launch directory; live and saved rows alike), `Ctrl+A` shows every project, `Ctrl+W` every worktree
 //! of the repository, an empty project says so instead of widening, and `--from-pr` keeps the
 //! sessions linked to a pull request.
 
@@ -89,6 +89,24 @@ fn the_resume_picker_opens_on_the_current_project_and_the_plain_view_on_every_pr
 }
 
 #[test]
+fn the_current_project_scope_narrows_live_rows_too() {
+    let live_in = |id: &str, cwd: &str| {
+        let mut summary = parent_summary(id);
+        summary["cwd"] = serde_json::json!(cwd);
+        roster_entry(&format!("agent-{id}"), "idle", &summary)
+    };
+    let mut mode = picker("/work/here", true, None);
+    mode.roster = vec![
+        live_in("here", "/work/here"),
+        live_in("there", "/work/there"),
+    ];
+    mode.rebuild_rows();
+    assert_eq!(listed(&mode), vec!["here"]);
+    mode.handle_key("ctrl+a");
+    assert_eq!(listed(&mode), vec!["here", "there"]);
+}
+
+#[test]
 fn ctrl_a_shows_every_project_and_ctrl_f_stays_an_alias() {
     let mut mode = picker("/work/here", true, None);
     mode.saved = vec![row_in("here", "/work/here"), row_in("there", "/work/there")];
@@ -160,17 +178,6 @@ fn an_empty_project_says_so_and_offers_every_project() {
     );
     mode.handle_key("ctrl+a");
     assert_eq!(listed(&mode), vec!["there"]);
-}
-
-#[test]
-fn live_rows_are_never_scoped() {
-    let mut mode = picker("/work/empty", true, None);
-    let mut summary = parent_summary("live");
-    summary["cwd"] = serde_json::json!("/work/there");
-    mode.roster = vec![roster_entry("live", "idle", &summary)];
-    mode.saved = vec![row_in("saved", "/work/there")];
-    mode.rebuild_rows();
-    assert_eq!(listed(&mode), vec!["live"]);
 }
 
 #[test]

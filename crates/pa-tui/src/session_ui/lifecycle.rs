@@ -54,7 +54,10 @@ pub(crate) struct ContextStatsUpdate {
 
 impl SessionUi {
     /// Create/attach per the session selection and return the live state.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "opening a session takes the client, the selection and each launch option the CLI resolved"
+    )]
     pub(crate) async fn open(
         client: DaemonClient,
         options: &InteractiveOptions,

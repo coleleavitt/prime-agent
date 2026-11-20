@@ -1,7 +1,7 @@
 //! Shared plumbing for the pa-tui headless integration tests: each test binary includes it with
 //! `mod support;` and serves its scenario-specific daemon answers on top of it.
 
-#![allow(
+#![expect(
     dead_code,
     reason = "every test binary compiles this module but uses only the helpers its scenarios need"
 )]

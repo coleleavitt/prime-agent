@@ -12,7 +12,6 @@ use anyhow::Result;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeybindingDefinition {
     pub default_keys: &'static [&'static str],
-    #[allow(dead_code)]
     pub description: &'static str,
     pub default_key_scope: Option<&'static str>,
 }
@@ -127,6 +126,7 @@ pub const KEYBINDING_NAME_MIGRATIONS: &[(&str, &str)] = &[
     ("yank", "tui.editor.yank"),
     ("yankPop", "tui.editor.yankPop"),
     ("undo", "tui.editor.undo"),
+    ("historySearch", "tui.editor.historySearch"),
     ("newLine", "tui.input.newLine"),
     ("submit", "tui.input.submit"),
     ("tab", "tui.input.tab"),

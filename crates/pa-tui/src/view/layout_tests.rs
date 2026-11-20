@@ -1048,3 +1048,158 @@ fn an_assistant_growth_folds_at_its_own_slot() {
         "the paused selection keeps its content while the answer streams"
     );
 }
+
+/// A width change while following (Codex `resize_reflow_cap`'s concern: a resize must not
+/// re-wrap a long session on the paint path) re-renders and measures only the window's
+/// entries: the width-keyed caches drop, and the tail-anchored sparse walk rebuilds just the
+/// rows it shows.
+#[test]
+fn a_following_resize_rewraps_only_the_window_for_100k_entries() {
+    let mut view = view();
+    for index in 0..100_000 {
+        view.push_entry(ChatEntry::Assistant(Box::new(AssistantMessage {
+            blocks: vec![MessageBlock::Text(format!(
+                "message {index} {}",
+                "word ".repeat(index % 13)
+            ))],
+            has_tool_calls: false,
+            streaming: false,
+            error: None,
+            aborted: false,
+        })));
+    }
+    view.render_frame(80, 24);
+    for width in [79, 41, 120, 80] {
+        ENTRY_RENDERS.with(|count| count.set(0));
+        ENTRY_VISITS.with(|count| count.set(0));
+        let frame = view.render_frame(width, 24);
+        assert_eq!(frame.len(), 24);
+        assert!(
+            ENTRY_RENDERS.with(std::cell::Cell::get) < 30,
+            "width {width}"
+        );
+        assert!(
+            ENTRY_VISITS.with(std::cell::Cell::get) < 60,
+            "width {width}"
+        );
+    }
+}
+
+fn numbered_assistant(index: usize) -> ChatEntry {
+    ChatEntry::Assistant(Box::new(AssistantMessage {
+        blocks: vec![MessageBlock::Text(format!(
+            "message {index} {}",
+            "word ".repeat(index % 13)
+        ))],
+        has_tool_calls: false,
+        streaming: false,
+        error: None,
+        aborted: false,
+    }))
+}
+
+fn frame_text(frame: &[crate::Line]) -> Vec<String> {
+    frame
+        .iter()
+        .map(|line| {
+            line.iter()
+                .map(|span| span.content.as_str())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+/// While scrolled up, a width change keeps the top visible entry (the reader's place) and
+/// re-wraps only the window: no transcript-wide re-measure on the paint path.
+#[test]
+fn a_scrolled_resize_keeps_the_top_entry_and_rewraps_only_the_window_for_100k_entries() {
+    let mut view = view();
+    for index in 0..100_000 {
+        view.push_entry(numbered_assistant(index));
+    }
+    view.render_frame(80, 24);
+    view.scroll_by(-40_000);
+    view.render_frame(80, 24);
+    let (entry, _) = view
+        .reader_position()
+        .expect("a paused window has a top entry");
+    for width in [79, 41, 120, 80] {
+        ENTRY_RENDERS.with(|count| count.set(0));
+        ENTRY_VISITS.with(|count| count.set(0));
+        let frame = view.render_frame(width, 24);
+        assert_eq!(frame.len(), 24);
+        assert!(!view.is_following(), "width {width}");
+        assert_eq!(
+            view.reader_position().map(|(top, _)| top),
+            Some(entry),
+            "width {width}"
+        );
+        assert!(
+            frame_text(&frame)
+                .iter()
+                .any(|row| row.contains(&format!("message {entry} "))),
+            "width {width}: the kept entry is on screen"
+        );
+        assert!(
+            ENTRY_RENDERS.with(std::cell::Cell::get) < 30,
+            "width {width}"
+        );
+        assert!(
+            ENTRY_VISITS.with(std::cell::Cell::get) < 60,
+            "width {width}"
+        );
+    }
+    // Scrolling after the resize stays bounded too.
+    ENTRY_VISITS.with(|count| count.set(0));
+    view.scroll_by(-30);
+    view.render_frame(80, 24);
+    assert!(ENTRY_VISITS.with(std::cell::Cell::get) < 60);
+}
+
+/// After a scrolled resize, the consumers of absolute rows — the scroll position, `/search`
+/// and the transcript overlay's jump — resolve exact geometry at the new width.
+#[test]
+fn a_scrolled_resize_keeps_scroll_position_search_and_jump_rows_exact() {
+    let mut view = view();
+    let mut oracle = self::view();
+    for index in 0..2_000 {
+        view.push_entry(numbered_assistant(index));
+        oracle.push_entry(numbered_assistant(index));
+    }
+    view.render_frame(80, 24);
+    view.scroll_by(-900);
+    view.render_frame(80, 24);
+    let (entry, _) = view.reader_position().expect("paused");
+    view.render_frame(50, 24);
+    let (kept, row) = view.reader_position().expect("still paused");
+    assert_eq!(kept, entry);
+
+    // The scroll position: the exact row of the kept entry at width 50.
+    oracle.render_frame(50, 24);
+    let reference = oracle.layout_pass(50);
+    let info = view.scroll_info();
+    assert!(!info.following);
+    assert_eq!(info.lines_above, reference.entry_start(kept) + row);
+    // Resolving moved nothing on screen.
+    view.render_frame(50, 24);
+    assert_eq!(view.reader_position(), Some((kept, row)));
+
+    // `/search`: the match row addresses the match at the new width.
+    let matches = view.search_transcript("message 1234");
+    assert_eq!(matches.len(), 1);
+    assert!(
+        (reference.entry_start(1234)..reference.entry_start(1235)).contains(&matches[0]),
+        "the match row lies inside entry 1234's rows at width 50"
+    );
+    view.reveal_search_match(matches[0], "message 1234");
+    let frame = frame_text(&view.render_frame(50, 24));
+    assert!(frame.iter().any(|text| text.contains("message 1234 ")));
+
+    // The transcript overlay's jump.
+    view.scroll_by(-500);
+    view.render_frame(50, 24);
+    view.render_frame(64, 24);
+    view.reveal_entry(1_500, None);
+    let frame = frame_text(&view.render_frame(64, 24));
+    assert!(frame.iter().any(|text| text.contains("message 1500 ")));
+}

@@ -347,6 +347,8 @@ pub(crate) fn enable(out: &mut Stdout) -> Result<()> {
     EXIT_RELEASE.store(false, Ordering::SeqCst);
     if !BRACKETED_PASTE_ACTIVE.swap(true, Ordering::SeqCst) {
         write_all(out, ENABLE_BRACKETED_PASTE)?;
+        // Focus reports gate the desktop notifications (`notifications`).
+        write_all(out, crate::notifications::ENABLE_FOCUS_REPORTING)?;
     }
     write_all(out, MODIFY_OTHER_KEYS_RESET)?;
     // A late flags reply that landed while no reader took it (a drain, a
@@ -356,8 +358,9 @@ pub(crate) fn enable(out: &mut Stdout) -> Result<()> {
         record_kitty_supported();
     }
     // Ghostty keeps keyboard flags per screen. The first draw enables Kitty once
-    // the alternate screen is painted; bracketed paste is already safe to enable.
-    if !crate::altscreen::active() {
+    // the alternate screen is painted (an inline surface owns the primary screen from its
+    // setup); bracketed paste is already safe to enable.
+    if !crate::altscreen::active() && !crate::inline_mode::surface_active() {
         return Ok(());
     }
     match kitty_action(
@@ -421,6 +424,7 @@ pub(crate) fn disable(out: &mut Stdout) -> Result<()> {
     let _modes = lock_modes();
     if BRACKETED_PASTE_ACTIVE.swap(false, Ordering::SeqCst) {
         write_all(out, DISABLE_BRACKETED_PASTE)?;
+        write_all(out, crate::notifications::DISABLE_FOCUS_REPORTING)?;
     }
     if KITTY_ACTIVE.swap(false, Ordering::SeqCst) {
         write_all(out, POP_KITTY_FLAGS)?;

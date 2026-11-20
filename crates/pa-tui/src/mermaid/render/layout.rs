@@ -476,7 +476,10 @@ fn entry_label_w(e: &Edge) -> i64 {
 
 /// Spread a node's top entries — the merged forward cluster plus each skip — across its
 /// box top, and decide which labels flip left of their arrowhead.
-#[allow(clippy::too_many_arguments)] // The plan's per-edge outputs ride as slices.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the plan's per-edge outputs ride as slices"
+)]
 fn spread_top_entries(
     graph: &Graph,
     centers: &[i64],

@@ -224,6 +224,15 @@ impl Editor {
                 return;
             }
         }
+        if self.handle_history_search_key(input) {
+            return;
+        }
+        if self.kb_matches(input, super::history_search::HISTORY_SEARCH_BINDING)
+            && self.autocomplete.is_none()
+        {
+            self.start_history_search();
+            return;
+        }
         if self.run_key(SELECTION_KEYS, input) || self.handle_autocomplete_key(input) {
             return;
         }

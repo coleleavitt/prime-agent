@@ -2,13 +2,6 @@
 //! fence renders as the diagram (TS `components/mermaid.ts`, default `streaming` mode),
 //! falls back to the fence with a note when the terminal is too narrow for it, and stays a
 //! fence with the setting off.
-// Casts: structurally bounded terminal-layout arithmetic; guarded conversions add panic paths.
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
 
 use pa_tui::markdown::MermaidMode;
 use pa_tui::session::{JsonlSessionStream, SessionStream, parse_jsonl};

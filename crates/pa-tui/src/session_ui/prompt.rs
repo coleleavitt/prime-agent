@@ -807,7 +807,10 @@ impl SessionUi {
     /// one-rebind budget: the first attempt may re-attach and replay on
     /// the unknown-session refusal, a replay may not rebind again (the
     /// replay is the second and last attempt).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "ordering a prompt request takes the prompt, its routing and the replay state as separate inputs"
+    )]
     fn order_prompt_request(
         &mut self,
         text: String,

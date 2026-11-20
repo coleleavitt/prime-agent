@@ -8,7 +8,7 @@ description = "Terminal UI for Prime Agent."
 [dependencies]
 tracing.workspace = true
 pa-types = { path = "../pa-types" }
-ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_28", "scrolling-regions"] }
 crossterm = { version = "0.28", features = ["event-stream"] }
 unicode-width = "0.2"
 unicode-properties = "0.1"
@@ -42,6 +42,14 @@ clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "process"] }
 tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# A rich Markdown copy on Wayland: the TUI owns one data-control selection offering
+# `text/html` plus the plain-text types (`wl-copy` offers one type per run). Already
+# in the lock through pa-computer-use; `staging` adds `ext_data_control_v1`.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [[bin]]
 name = "pa-tui-replay"

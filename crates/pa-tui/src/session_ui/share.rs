@@ -438,7 +438,11 @@ impl SessionUi {
             self.error_row("No agent messages to copy yet.", view);
             return Ok(());
         };
-        match crate::clipboard::copy_to_clipboard(&text, &mut self.osc_sink) {
+        match crate::clipboard::copy_to_clipboard_as(
+            &text,
+            crate::clipboard::CopyFormat::Markdown,
+            &mut self.osc_sink,
+        ) {
             Ok(crate::clipboard::CopyOutcome::Confirmed) => {
                 self.toast("Copied last agent message to clipboard", view);
             }
@@ -465,6 +469,34 @@ impl SessionUi {
             format!("/export {}", resolved.args)
         };
         let output_path = export_share::path_command_argument(&command_text, "/export");
+        // Markdown and plain text come from the transcript here; `clipboard` copies the
+        // Markdown (Claude Code's export offers the clipboard too).
+        if output_path.as_deref().is_some_and(|arg| {
+            arg.eq_ignore_ascii_case("clipboard") || arg.eq_ignore_ascii_case("copy")
+        }) {
+            let text = crate::transcript_export::render(
+                &view.chat,
+                crate::transcript_export::Format::Markdown,
+            );
+            self.copy_markdown(&text, "transcript", view);
+            return Ok(());
+        }
+        if let Some((path, format)) = output_path.as_deref().and_then(|path| {
+            crate::transcript_export::Format::of_path(path).map(|format| (path, format))
+        }) {
+            let text = crate::transcript_export::render(&view.chat, format);
+            let target = std::path::Path::new(path);
+            let target = if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                std::env::current_dir().unwrap_or_default().join(target)
+            };
+            match std::fs::write(&target, text) {
+                Ok(()) => self.note(&format!("Session exported to: {}", target.display()), view),
+                Err(error) => self.error_row(&format!("Failed to export session: {error}"), view),
+            }
+            return Ok(());
+        }
         let request = if output_path.as_deref().is_some_and(|path| {
             std::path::Path::new(path)
                 .extension()

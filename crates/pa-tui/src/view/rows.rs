@@ -275,15 +275,13 @@ impl AgentView {
                     width,
                 )
             }
-            ChatEntry::ShellCompletion(row) => {
-                crate::custom_message::render::render_shell_completion(
-                    row,
-                    detail,
-                    &self.theme,
-                    width,
-                    self.conversation_leading(index, detail.tool_output_expanded()),
-                )
-            }
+            ChatEntry::Background(row) => crate::custom_message::background::render(
+                row,
+                detail,
+                &self.theme,
+                width,
+                self.conversation_leading(index, detail.tool_output_expanded()),
+            ),
             ChatEntry::RefinementOutcome(row) => {
                 crate::custom_message::refinement::render_refinement_outcome(
                     row,

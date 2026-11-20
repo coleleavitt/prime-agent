@@ -103,8 +103,10 @@ fn digest(source: &str) -> u64 {
 /// Claim `digest`'s slot: `true` the first time it is seen this run, `false` after (and
 /// when the table is full).
 fn first_sight(digest: u64) -> bool {
-    // The modulus is below `SEEN_SLOTS`, so the narrowing is lossless.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the modulus is below `SEEN_SLOTS`, so the narrowing is lossless"
+    )]
     let start = (digest % SEEN_SLOTS as u64) as usize;
     for probe in 0..SEEN_SLOTS {
         let slot = &SEEN[(start + probe) % SEEN_SLOTS];

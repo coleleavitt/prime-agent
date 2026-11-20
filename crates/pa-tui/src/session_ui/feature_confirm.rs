@@ -160,9 +160,14 @@ impl SessionUi {
             choices.push(remember_choice(rule));
         }
         choices.push(DENY_CHOICE.to_string());
+        let text = message(question);
+        crate::notifications::notify(&crate::notifications::summary(
+            "Approval needed",
+            Some(&text),
+        ));
         view.confirm = Some(crate::confirm::ConfirmPanel::choices_defaulting_to_last(
             "Allow this action?",
-            &message(question),
+            &text,
             choices,
         ));
         self.pending_confirm = Some(PendingConfirm::FeatureQuestion {
