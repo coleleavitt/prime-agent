@@ -123,8 +123,8 @@ callable surface; a unit test pins its protocol number to `REPL_PROTOCOL_VERSION
 - Resume follows Claude Code's picker: `--resume <selector>` / `/resume <selector>` resolve in `pa-cli`
   (`resume_selector`): a file, a saved id (exact, prefix or the 12-character display suffix), then a saved title
   (exact, case-insensitive, this directory first); several matches open the agents view searching for the selector,
-  no match attaches a running session and that miss opens the same search. `-c` with nothing to continue says so in
-  the agents view. The catalog records each session's git branch (`gitBranch`: the newest `git_state`, else the
+  no match attaches a running session and that miss opens the same search. `-c` opens the newest saved session for
+  the cwd directly (a fresh session when there is none); the bare `-r` picker scopes live and saved rows to the project. The catalog records each session's git branch (`gitBranch`: the newest `git_state`, else the
   header; `SESSION_ROW_VERSION` 2, sidecar 3); the agents view shows a Branch column, filters to this repository's
   branch (`Ctrl+B`), previews a session's conversation from its file tail (`Ctrl+V`), and searches the branch, the
   whole first message and the transcript corpus below the name/id/cwd tiers (`agents_view_search`). Directory
@@ -269,7 +269,11 @@ a historian folding old history into decaying compartments, `ctx.expand`; on the
 `pa-permissions`, `pa-observer`, `pa-advisor`, `pa-lsp` and `pa-cc-import` (all in pa-cli's default features;
 observer and advisor stay inert until their `experimental` settings name a model). Mermaid rendering (the fork's lovely-mermaid 0.3.3 port and its wide-diagram policy, formerly `pa-mermaid`) is built into `pa-tui/src/mermaid/`, so the native build draws diagrams too. On-disk
 formats are byte-compatible with the TS fork, proven by node-generated goldens in each crate's `tests/`. Static bug
-rules for this repo's hazard classes: `codegraph-rules/` (`codegraph analyze rules`).
+rules for this repo's hazard classes: `.prime/rules/*.yaml`, run by `prime-agent rules check` (`pa-rules`,
+`docs/rules-design.md`). Code structure (callers, callees, every path, def-use, references): the `codeflow` skill's
+`codeflow.cfg` in the kernel; Claude Code reaches the same tool through `codeflow mcp` (user-scope MCP server
+`codeflow`: `codeflow_cfg`, `codeflow_callers`, `codeflow_callees`) or the `codeflow` CLI, and the `bash-guard` hook
+names them.
 
 Fork-only (no TS counterpart; upstream removed its TypeScript extension API in #3189): `pa-hooks` (Claude
 Code-compatible command hooks from the `hooks` settings key; the kernel's `bash()` is the `Bash` tool, `PostToolUse`
@@ -339,9 +343,9 @@ Open:
 ## Validation
 
 ```sh
-S=/tmp/pa-gate; mkdir -p $S/home $S/clippy   # any scratch dir
+S=/tmp/pa-gate; mkdir -p $S/home   # any scratch dir; CLIPPY_CONF_DIR below names the repo's clippy.toml (never ~/.clippy.toml)
 export HOME=$S/home PATH=/home/cole/.cargo/bin:$PATH CARGO_HOME=/home/cole/.cargo RUSTUP_HOME=/home/cole/.rustup \
-       CLIPPY_CONF_DIR=$S/clippy UV_CACHE_DIR=/home/cole/.cache/uv UV_PYTHON_INSTALL_DIR=/home/cole/.local/share/uv/python
+       CLIPPY_CONF_DIR=$PWD UV_CACHE_DIR=/home/cole/.cache/uv UV_PYTHON_INSTALL_DIR=/home/cole/.local/share/uv/python
 unset PA_TS_BINARY PRIME_AGENT_KERNEL_VENV PRIME_AGENT_KERNEL_PYTHON PA_CORE_KERNEL_PYTHON PA_E2E_KERNEL_PYTHON
 
 cargo +rustc-rdr-main fmt --all -- --check --config-path /home/cole/.rustfmt.toml   # HEAD's style (HOME is the sandbox here)

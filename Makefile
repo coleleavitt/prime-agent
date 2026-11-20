@@ -1,10 +1,28 @@
-# Merge gate (AGENTS.md): fmt + clippy + test + release build must pass before every merge.
-# There is no CI: these targets are the gates.
+# Merge gate (AGENTS.md): fmt + clippy + test + release build + the project rules must pass
+# before every merge. There is no CI: these targets are the gates.
+#
+# The gate list (the same steps CLAUDE.md -> Validation runs on +rustc-rdr-main):
+#   cargo fmt --all --check
+#   cargo clippy --workspace --all-targets --locked -- -D warnings
+#   cargo test --workspace --locked
+#   cargo build --release --workspace
+#   $T/debug/prime-agent rules check      (T = cargo's target directory; `make rules`)
+#   cargo deny --all-features --workspace check advisories licenses   (`make deny`)
 check:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo test --workspace
 	cargo build --release --workspace
+	$(MAKE) rules
+
+# The project rules (.prime/rules/*.yaml, crates/pa-rules): every rule's own bad/good
+# self-test, then the rules over the tree; findings listed in .prime/rules/baselines/ or
+# overridden in place with `pa: allow-rule <id> -- <reason>` pass, any other refusing
+# finding fails. Built from this checkout (cargo's target directory may be shared).
+RULES_TARGET_DIR = $(shell cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+rules:
+	cargo build --locked -p pa-cli --bin prime-agent
+	$(RULES_TARGET_DIR)/debug/prime-agent rules check
 
 
 # Supply-chain gate. It fails loudly when the tool is missing instead of
@@ -191,7 +209,7 @@ lifecycle-checks:
 	done; \
 	exit $$status
 
-.PHONY: check deny windows-cross windows-msvc-cross glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates lifecycle-checks perf
+.PHONY: check rules deny windows-cross windows-msvc-cross glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates lifecycle-checks perf
 
 # Offline packaging contract tests for updaters shipped since Prime Agent 0.6.
 legacy-upgrade-gates:
@@ -199,3 +217,21 @@ legacy-upgrade-gates:
 	python3 scripts/release/test_npm_bridge.py
 
 .PHONY: legacy-upgrade-gates
+
+# TLA+ models of the supervisor/worker/session lifecycle (specs/tla, docs/tla-lifecycle.md).
+# Not part of `check`: needs Java; run.sh downloads the pinned tla2tools.jar on first use.
+tla:
+	specs/tla/run.sh
+
+.PHONY: tla
+
+# File-size gate (scripts/file_size_gate.py): no non-test, non-generated
+# crates/*/src file grows past 2,000 lines; the files already over it are
+# allowlisted at their current size and may only shrink. A prerequisite of
+# `check`, declared on its own line so the check recipe stays untouched.
+file-size-gate:
+	python3 scripts/file_size_gate.py
+
+check: file-size-gate
+
+.PHONY: file-size-gate

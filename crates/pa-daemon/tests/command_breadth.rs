@@ -1,11 +1,14 @@
 //! Daemon command-type breadth coverage: every wire fixture below must parse,
-//! keep its wire `type`, and route by selector.
+//! keep its wire `type`, and route by selector; property tests below draw from the same
+//! fixtures to check the documented lossless round trip.
 
 use pa_daemon::protocol::{
     command_active_session_id,
     command_type_name,
     parse_daemon_command_line,
 };
+use proptest::prelude::*;
+use serde_json::{Value, json};
 
 /// Minimal wire fixture per command type: the fields the `DaemonCommand` union
 /// requires on the wire (everything else is optional or in the lossless `rest`
@@ -493,4 +496,70 @@ fn unknown_type_keeps_the_ts_error_string() {
         "Invalid daemon command: malformed kill command"
     );
     assert!(!error.is_unknown_command());
+}
+
+/// A small JSON value for an unknown field: scalars, and shallow arrays/objects.
+fn json_value() -> impl Strategy<Value = Value> {
+    let leaf = prop_oneof![
+        Just(Value::Null),
+        any::<bool>().prop_map(Value::Bool),
+        any::<i32>().prop_map(|n| json!(n)),
+        "[a-zA-Z0-9 ]{0,8}".prop_map(Value::String),
+    ];
+    leaf.prop_recursive(2, 8, 3, |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..3).prop_map(Value::Array),
+            prop::collection::btree_map("[a-z]{1,5}", inner, 0..3)
+                .prop_map(|map| Value::Object(map.into_iter().collect())),
+        ]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// `DaemonCommand`'s contract: every variant keeps a catch-all for unknown fields, "so
+    /// round-trips stay lossless". Any fixture, widened with fields no variant defines and
+    /// wrapped in an envelope with or without a client id, parses; serializing the command back
+    /// keeps every input field with its value; and parsing that output gives the same command.
+    #[test]
+    fn commands_round_trip_losslessly_with_unknown_fields(
+        fixture in prop::sample::select(WIRE_FIXTURES),
+        extras in prop::collection::btree_map("zz[A-Z][a-z]{1,5}", json_value(), 0..4),
+        envelope_id in "[a-z0-9]{1,8}",
+        client_id in prop::option::of("[a-z0-9]{1,8}"),
+    ) {
+        let (type_name, wire) = fixture;
+        let mut command: Value = serde_json::from_str(wire).unwrap();
+        for (key, value) in extras {
+            command[key] = value;
+        }
+        let mut envelope = json!({
+            "type": "command",
+            "id": envelope_id,
+            "protocol": {"name": "prime-agent.daemon", "version": 7},
+            "command": command,
+        });
+        if let Some(client_id) = &client_id {
+            envelope["clientId"] = json!(client_id);
+        }
+        let parsed = parse_daemon_command_line(&envelope.to_string())
+            .unwrap_or_else(|e| panic!("{type_name} with unknown fields must parse: {e}"));
+        prop_assert_eq!(&parsed.id, &envelope_id);
+        prop_assert_eq!(&parsed.client_id, &client_id);
+        let written = serde_json::to_value(&parsed.command).unwrap();
+        for (key, value) in envelope["command"].as_object().unwrap() {
+            prop_assert_eq!(
+                &written[key], value,
+                "{}: command field {} did not survive the round trip", type_name, key
+            );
+        }
+        envelope["command"] = written;
+        let reparsed = parse_daemon_command_line(&envelope.to_string()).unwrap();
+        prop_assert_eq!(reparsed.command, parsed.command);
+    }
 }

@@ -29,9 +29,10 @@ Every contributor (human or agent) must read this before working on this repo.
   no god-modules. The dependency direction is pinned in the Crates table below; each crate's
   README.md states its scope, non-goals, and public API surface.
 - Prefer private modules with an explicitly exported public crate API. Internals are `pub(crate)`.
-- Aim for files under 2,000 lines, tests included. The 2,000-2,100 range is a soft review
-  signal, not a merge limit: when adding to an already-large file, consider splitting by
-  responsibility rather than growing it further. Move related tests and docs with extracted code.
+- Keep files under 2,000 lines. Non-test source files under `crates/*/src` are held to it by
+  `scripts/file_size_gate.py` (part of `make check`); test files are a soft review signal. When
+  adding to a large file, split by responsibility rather than growing it. Move related tests and
+  docs with extracted code.
 - Name modules for what they own, not `utils` or `common`. Follow existing structure: in
   `crates/pa-core/src/kernel/manager/`, `mod.rs` connects `execution.rs`, `requests.rs`, and
   `teardown.rs`; put a new kernel-manager concern beside them. In
@@ -127,8 +128,8 @@ launch path must keep that test red-first.
 
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace` must pass before every merge. Run `make check`: there is no CI, so
-  the local run is the gate. File growth past 2,000 lines is review guidance; it never blocks a
-  merge.
+  the local run is the gate. `make check` also runs the file-size gate (non-test source past
+  2,000 lines), `prime-agent rules check` (`.prime/rules/`) and the crate-graph test.
 - PRs must state ownership compliance (crate README scope/non-goals/public API, dependency
   direction) and classify the change: internals, new `pub` surface, or a new
   dependency/cross-crate re-export. The latter two are architectural changes — an innocent-looking

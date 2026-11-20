@@ -1,0 +1,23 @@
+# Workspace clippy configuration: AGENTS.md rules that map onto a method or
+# macro path. Clippy reads this file for every workspace member (it walks up
+# from each crate's manifest directory), so `make check` and the CLAUDE.md
+# gate pick it up as long as CLIPPY_CONF_DIR is unset or names this
+# directory. Each entry's reason names the fix.
+
+disallowed-methods = [
+  # AGENTS.md "Performance and the critical path": telemetry is
+  # fire-and-forget from user-facing code; pa-telemetry's background worker
+  # owns delivery, and no startup, session create, tab open or first-render
+  # path may hold a flush (the #3288 regression: an awaited startup flush put
+  # a ~157 ms HTTPS round-trip before the first frame). `shutdown` (flush
+  # once, stop the worker) is the process-exit drain and stays allowed.
+  # `allow-invalid`: inside pa-telemetry itself the path does not resolve
+  # (the crate is `crate` there), and the owning crate may drain its worker.
+  { path = "pa_telemetry::TelemetryClient::flush", allow-invalid = true, reason = "telemetry is fire-and-forget: let the background worker deliver; a session-end or test drain states why with #[expect(clippy::disallowed_methods, reason = ...)]" },
+]
+
+disallowed-macros = [
+  # AGENTS.md "Reliability model": no stubs, no `todo!()`.
+  { path = "std::todo", reason = "no stubs: implement the path, or return an error the caller can surface" },
+  { path = "std::unimplemented", reason = "no stubs: implement the path, or return an error the caller can surface" },
+]
