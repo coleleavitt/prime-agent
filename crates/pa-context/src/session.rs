@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pa_agent::types::AgentMessage;
+use pa_agent::types::{AgentMessage, Message};
 use pa_core::features::SessionFeatureContext;
 use pa_core::session_engine::side_model::{SideBill, SideModel, SideRequest};
 
@@ -56,6 +56,15 @@ pub(crate) struct ContextSession {
     pub(crate) session_id: String,
     state_path: Option<PathBuf>,
     pub(crate) window: usize,
+    /// The session model's `provider/id`, logged beside the window.
+    pub(crate) model_id: String,
+    /// The model the window was last measured for (logged when it changes).
+    measured_model: Mutex<String>,
+    /// Where the model registry lives (`agent dir`, `cwd`), to look up the
+    /// window of a model the session switched to; `None` keeps the session's.
+    registry_dirs: Option<(PathBuf, PathBuf)>,
+    /// Windows already looked up, by `provider/id` (0: unknown).
+    windows: Mutex<std::collections::HashMap<String, usize>>,
     pub(crate) state: Mutex<ContextState>,
     pub(crate) last: Mutex<Option<Snapshot>>,
     last_request_ms: AtomicU64,
@@ -89,12 +98,22 @@ impl ContextSession {
                     selector,
                 )
             });
-        Self::with(
+        let mut session = Self::with(
             context.session_id.clone(),
             state_path,
             usize::try_from(context.model.context_window).unwrap_or(usize::MAX),
             model,
-        )
+        );
+        session.model_id = format!("{}/{}", context.model.provider, context.model.id);
+        session.registry_dirs = Some((context.agent_dir.clone(), context.cwd.clone()));
+        tracing::info!(
+            target: "pa_context",
+            session = %session.session_id,
+            model = %session.model_id,
+            window = session.window,
+            "context manager attached"
+        );
+        session
     }
 
     /// A session with everything injected (tests, embedders).
@@ -109,6 +128,10 @@ impl ContextSession {
             session_id,
             state_path,
             window,
+            model_id: String::new(),
+            measured_model: Mutex::new(String::new()),
+            registry_dirs: None,
+            windows: Mutex::new(std::collections::HashMap::new()),
             state: Mutex::new(state),
             last: Mutex::new(None),
             last_request_ms: AtomicU64::new(0),
@@ -135,6 +158,63 @@ impl ContextSession {
         result
     }
 
+    /// The window to measure `messages` against, and its model: the model
+    /// that answered the newest reply (a live model switch changes the window:
+    /// the 2026-11-20 session started on a 200k model, switched to a 1M one,
+    /// and kept rewriting history as if 165k tokens were 82% full), else the
+    /// session's own.
+    fn current_window(&self, messages: &[AgentMessage]) -> (usize, String) {
+        let latest = messages.iter().rev().find_map(|message| match message {
+            AgentMessage::Standard(Message::Assistant(reply)) => Some(reply),
+            _ => None,
+        });
+        if let Some(reply) = latest {
+            let id = format!("{}/{}", reply.provider, reply.model);
+            if id != self.model_id {
+                let window = self.window_of(&reply.provider, &reply.model, &id);
+                if window > 0 {
+                    return (window, id);
+                }
+            }
+        }
+        (self.window, self.model_id.clone())
+    }
+
+    /// A model's window from the session's model registry (models.json and
+    /// the provider catalog, what `prime-agent model list` shows), looked up
+    /// once per model; 0 when it is unknown.
+    fn window_of(&self, provider: &str, model: &str, id: &str) -> usize {
+        if let Some(window) = self
+            .windows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+        {
+            return *window;
+        }
+        let window = self
+            .registry_dirs
+            .as_ref()
+            .and_then(|(agent_dir, cwd)| {
+                pa_core::models::ModelRegistry::for_session(agent_dir, cwd.clone())
+                    .get_all()
+                    .iter()
+                    .find(|candidate| candidate.provider == provider && candidate.id == model)
+                    .map(|candidate| candidate.context_window)
+            })
+            .or_else(|| {
+                pa_ai::models_generated::get_model(provider, model)
+                    .map(|model| model.context_window)
+            })
+            .and_then(|window| usize::try_from(window).ok())
+            .unwrap_or(0);
+        self.windows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_string(), window);
+        window
+    }
+
     /// One request's messages.
     pub(crate) fn transform(self: &Arc<Self>, messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
         let now = now_ms();
@@ -142,23 +222,64 @@ impl ContextSession {
         let lifetime =
             pa_ai::conversation_cache::lifetime_ms(&self.session_id).unwrap_or(CACHE_IDLE_MS);
         let cold = previous == 0 || now.saturating_sub(previous) >= lifetime;
+        let (window, model_id) = self.current_window(&messages);
+        {
+            let mut measured = self
+                .measured_model
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *measured != model_id {
+                if !measured.is_empty() {
+                    tracing::info!(
+                        target: "pa_context",
+                        session = %self.session_id,
+                        model = %model_id,
+                        window,
+                        "context window follows a model change"
+                    );
+                }
+                measured.clone_from(&model_id);
+            }
+        }
         let raw = Arc::new(messages);
         let (out, report) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let before = state.clone();
-            let result = transform::run(
-                &raw,
-                &mut state,
-                &Inputs {
-                    window: self.window,
-                    cold,
-                },
-            );
+            let result = transform::run(&raw, &mut state, &Inputs { window, cold });
             if *state != before {
                 self.save(&state);
             }
             result
         };
+        // A rewrite on a warm cache costs the provider's cache after the first
+        // changed message: each one is logged with what it dropped and how
+        // full the window was.
+        if report.permitted && !cold {
+            tracing::info!(
+                target: "pa_context",
+                session = %self.session_id,
+                model = %model_id,
+                window,
+                usage = report.usage,
+                full_pct = (report.share() * 100.0).round(),
+                emergency_dropped = report.emergency_dropped.len(),
+                pressure_dropped = report.pressure_dropped.len(),
+                superseded = report.superseded.len(),
+                freed_tokens = report.freed_tokens,
+                "context rewrite on a warm cache"
+            );
+        } else if !report.emergency_dropped.is_empty() {
+            tracing::info!(
+                target: "pa_context",
+                session = %self.session_id,
+                model = %model_id,
+                window,
+                usage = report.usage,
+                dropped = report.emergency_dropped.len(),
+                freed_tokens = report.freed_tokens,
+                "emergency drop"
+            );
+        }
         if !report.superseded.is_empty() {
             tracing::info!(
                 target: "pa_context",
@@ -285,5 +406,58 @@ impl ContextSession {
                 state.historian.last_error = Some(message.chars().take(300).collect());
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::tests::assistant;
+
+    fn session(model_id: &str, window: usize) -> ContextSession {
+        let mut session = ContextSession::with("s".to_string(), None, window, None);
+        session.model_id = model_id.to_string();
+        session
+    }
+
+    #[test]
+    fn the_window_follows_a_switch_to_a_model_the_registry_knows() {
+        // Started on a 200k model; the newest reply came from `test/m`.
+        let session = session("old/start", 200_000);
+        session
+            .windows
+            .lock()
+            .unwrap()
+            .insert("test/m".to_string(), 1_000_000);
+        let messages = [assistant("hi", None, 1)];
+        assert_eq!(
+            session.current_window(&messages),
+            (1_000_000, "test/m".to_string())
+        );
+    }
+
+    #[test]
+    fn an_unknown_model_keeps_the_sessions_window() {
+        let session = session("old/start", 200_000);
+        let messages = [assistant("hi", None, 1)];
+        assert_eq!(
+            session.current_window(&messages),
+            (200_000, "old/start".to_string())
+        );
+        assert_eq!(
+            session.current_window(&[]),
+            (200_000, "old/start".to_string())
+        );
+    }
+
+    #[test]
+    fn the_sessions_own_model_needs_no_lookup() {
+        let session = session("test/m", 200_000);
+        let messages = [assistant("hi", None, 1)];
+        assert_eq!(
+            session.current_window(&messages),
+            (200_000, "test/m".to_string())
+        );
+        assert!(session.windows.lock().unwrap().is_empty());
     }
 }

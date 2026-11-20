@@ -215,8 +215,10 @@ pub fn stream_anthropic(
     reader
 }
 
-// Long by design: mirrors the provider's stream shape.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "long by design: mirrors the provider's stream shape"
+)]
 async fn run_stream(
     model: &Model,
     context: &Context,
@@ -278,11 +280,13 @@ async fn run_stream(
     {
         crate::conversation_cache::record(session, cache_retention);
     }
-    // The conversation's requests are watched for cache breaks.
+    // The conversation's requests are watched for cache breaks. A side call
+    // (no origin, or a helper) is its own conversation per system prompt, so
+    // a title or recap call never reads as a break of another side call.
     let watch_key = base_options
         .session_id
         .as_deref()
-        .map(|session| format!("{session}:{:?}", base_options.origin));
+        .map(|session| watch_key(session, base_options.origin, context));
     let mut sent_fingerprint: Option<cache_watch::Fingerprint> = None;
     let uses_anthropic_cache_pricing = has_standard_anthropic_cache_pricing(model);
     let mut cache_write_cost: Option<f64> = match (&cache_control, uses_anthropic_cache_pricing) {
@@ -879,6 +883,7 @@ async fn run_stream(
     if let (Some(key), Some(sent)) = (watch_key, sent_fingerprint) {
         report_cache(
             &key,
+            model,
             sent,
             cache_decision,
             cache_watch::CacheUsage {
@@ -897,6 +902,7 @@ async fn run_stream(
 /// it read clearly less than the previous request (`cache_watch`).
 fn report_cache(
     key: &str,
+    model: &Model,
     sent: cache_watch::Fingerprint,
     decision: cache_policy::CacheDecision,
     usage: cache_watch::CacheUsage,
@@ -907,6 +913,11 @@ fn report_cache(
         CacheRetention::Short => "5m",
         CacheRetention::None => "off",
     };
+    // The model and its window ride every line, so a break reads against the
+    // window it happened in (how full the conversation was) without guessing.
+    let prompt = usage.input + usage.cache_read + usage.cache_write;
+    let window = model.context_window;
+    let full_pct = (window > 0).then(|| prompt.saturating_mul(100) / window);
     let Some(found) = cache_watch::observe(
         key,
         sent,
@@ -915,6 +926,9 @@ fn report_cache(
     ) else {
         tracing::debug!(
             conversation = key,
+            model = model.id,
+            window,
+            full_pct,
             ttl,
             ttl_reason = decision.reason,
             input = usage.input,
@@ -926,6 +940,9 @@ fn report_cache(
     };
     tracing::info!(
         conversation = key,
+        model = model.id,
+        window,
+        full_pct,
         request_id,
         ttl,
         ttl_reason = decision.reason,
@@ -943,6 +960,32 @@ fn report_cache(
         gap_s = found.gap_ms / 1_000,
         "[PROMPT CACHE] break"
     );
+}
+
+/// The break watcher's conversation key: the session and the request's
+/// role; a side call (a helper, or no stated origin) adds its system prompt's
+/// hash, since different side calls of one session are different prompts.
+fn watch_key(
+    session: &str,
+    origin: Option<pa_types::ai::RequestOrigin>,
+    context: &Context,
+) -> String {
+    match origin {
+        Some(pa_types::ai::RequestOrigin::MainThread) => format!("{session}:main"),
+        Some(pa_types::ai::RequestOrigin::Subagent) => format!("{session}:subagent"),
+        Some(pa_types::ai::RequestOrigin::Helper) | None => {
+            // FNV-1a: a stable, dependency-free label, not a security hash.
+            let hash = context
+                .system_prompt
+                .as_deref()
+                .unwrap_or_default()
+                .bytes()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+            format!("{session}:helper:{:08x}", hash >> 32)
+        }
+    }
 }
 
 /// The hooks' admission of a request about to be built, asked on the

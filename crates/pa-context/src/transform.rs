@@ -18,6 +18,15 @@ pub(crate) const EXECUTE: f64 = 0.65;
 pub(crate) const FORCE: f64 = 0.85;
 /// The usage the emergency drop aims below.
 const EMERGENCY_TARGET: f64 = 0.75;
+/// The usage a pressure rewrite (a warm cache, usage at or above
+/// [`EXECUTE`]) aims below. Every such rewrite costs the provider's cache
+/// for everything after the first changed message, so one rewrite drops
+/// enough old tool outputs to leave real headroom under [`EXECUTE`]: the
+/// next one waits until the conversation has grown back by that margin,
+/// not until the next historian fold a few minutes later (the 2026-11-20
+/// trace: a session parked at 0.78-0.85 rewrote, and broke a 150k-token
+/// cache, every three to five minutes).
+const PRESSURE_TARGET: f64 = 0.5;
 /// Usage at or above which the historian folds older history (execute
 /// minus 2 points, so a fold is ready when queued work applies).
 pub(crate) const HISTORIAN_TRIGGER: f64 = 0.63;
@@ -80,6 +89,10 @@ pub(crate) struct Report {
     pub(crate) outputs: Vec<Output>,
     /// Tags the emergency drop added.
     pub(crate) emergency_dropped: Vec<u32>,
+    /// Tags a pressure rewrite dropped to make room under [`EXECUTE`].
+    pub(crate) pressure_dropped: Vec<u32>,
+    /// Estimated tokens the emergency and pressure drops freed.
+    pub(crate) freed_tokens: usize,
     /// Tags dropped on this request because a later run of the same call
     /// superseded them.
     pub(crate) superseded: Vec<u32>,
@@ -150,18 +163,20 @@ fn inside(cut: Option<(usize, usize)>, index: usize) -> bool {
     cut.is_some_and(|(start, end)| (start..=end).contains(&index))
 }
 
-/// At the force band with nothing queued: drop the oldest tool outputs
-/// outside the history and the protected tail until the estimate is under
-/// the emergency target.
-fn emergency_drop(
+/// Drop the oldest tool outputs outside the history and the protected tail
+/// until the estimate (the request's usage less what this request already
+/// freed) is under `share` of the window; the tags it dropped, oldest first.
+fn drop_oldest(
     messages: &[AgentMessage],
     tokens: &[usize],
     tags: &[Option<u32>],
     cut: Option<(usize, usize)>,
     state: &mut ContextState,
     report: &mut Report,
-) {
-    let target = scaled(report.window, EMERGENCY_TARGET);
+    share: f64,
+) -> Vec<u32> {
+    let target = scaled(report.window, share);
+    let mut dropped = Vec::new();
     let protected = scaled(report.window, 0.08).max(8_000);
     let mut tail = 0;
     let protected_from = (0..messages.len())
@@ -171,7 +186,7 @@ fn emergency_drop(
             tail >= protected
         })
         .unwrap_or(0);
-    let mut estimate = report.usage;
+    let mut estimate = report.usage.saturating_sub(report.freed_tokens);
     for index in 0..protected_from {
         if estimate <= target {
             break;
@@ -183,9 +198,11 @@ fn emergency_drop(
             && state.dropped.insert(tag)
         {
             estimate = estimate.saturating_sub(tokens[index]);
-            report.emergency_dropped.push(tag);
+            report.freed_tokens += tokens[index];
+            dropped.push(tag);
         }
     }
+    dropped
 }
 
 /// The history message text of the applied compartments: the frozen
@@ -266,7 +283,31 @@ pub(crate) fn run(
 
     let cut = cut(&keys, state);
     if share >= FORCE && state.queued.is_empty() {
-        emergency_drop(messages, &tokens, &tags, cut, state, &mut report);
+        let dropped = drop_oldest(
+            messages,
+            &tokens,
+            &tags,
+            cut,
+            state,
+            &mut report,
+            EMERGENCY_TARGET,
+        );
+        report.emergency_dropped = dropped;
+    }
+    // A rewrite that pressure forced on a warm cache goes deep enough to
+    // leave headroom (a cold cache rewrites for free, so it drops nothing
+    // extra).
+    if report.permitted && !inputs.cold && share >= EXECUTE {
+        let dropped = drop_oldest(
+            messages,
+            &tokens,
+            &tags,
+            cut,
+            state,
+            &mut report,
+            PRESSURE_TARGET,
+        );
+        report.pressure_dropped = dropped;
     }
     let history = cut.map(|_| history_text(state, inputs, report.permitted));
 
@@ -456,6 +497,20 @@ mod tests {
         messages
     }
 
+    /// `messages` with the last assistant reply measuring `prompt` input
+    /// tokens (what the provider reported for the request it answered).
+    fn with_measured_usage(messages: &[AgentMessage], prompt: usize) -> Vec<AgentMessage> {
+        let mut messages = messages.to_vec();
+        let last = messages
+            .iter()
+            .rposition(|m| matches!(m, AgentMessage::Standard(Message::Assistant(_))))
+            .unwrap();
+        if let AgentMessage::Standard(Message::Assistant(assistant)) = &mut messages[last] {
+            assistant.usage.input = u64::try_from(prompt).unwrap();
+        }
+        messages
+    }
+
     fn warm(window: usize) -> Inputs {
         Inputs {
             window,
@@ -537,6 +592,49 @@ mod tests {
             !message::text(last_output).contains("[dropped"),
             "the tail is protected"
         );
+    }
+
+    #[test]
+    fn a_warm_pressure_rewrite_leaves_headroom_so_the_next_request_keeps_the_bytes() {
+        let mut state = ContextState::default();
+        // 20 outputs of ~2,500 tokens (~51k) in a 70k window: ~0.73, past
+        // execute, short of the force band.
+        let messages = conversation(20, 10_000);
+        let (first, report) = run(&messages, &mut state, &warm(70_000));
+        assert!(report.permitted);
+        assert!(report.emergency_dropped.is_empty());
+        assert!(!report.pressure_dropped.is_empty());
+        assert_eq!(report.pressure_dropped[0], 2, "oldest first");
+        assert!(
+            report.usage - report.freed_tokens <= 35_000,
+            "down to half the window: {report:?}"
+        );
+        // The next request measures the smaller prompt: under execute, so
+        // it is not permitted and replays the same bytes.
+        let measured = with_measured_usage(&messages, report.usage - report.freed_tokens);
+        let (second, next) = run(&measured, &mut state, &warm(70_000));
+        assert!(!next.permitted, "{next:?}");
+        assert!(next.pressure_dropped.is_empty());
+        assert_eq!(
+            first.iter().map(message::text).collect::<Vec<_>>(),
+            second.iter().map(message::text).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_cold_rewrite_drops_nothing_extra() {
+        let mut state = ContextState::default();
+        let messages = conversation(20, 10_000);
+        let (_, report) = run(
+            &messages,
+            &mut state,
+            &Inputs {
+                window: 70_000,
+                cold: true,
+            },
+        );
+        assert!(report.permitted);
+        assert!(report.pressure_dropped.is_empty());
     }
 
     #[test]
