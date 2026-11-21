@@ -136,6 +136,70 @@ fn openai_reasoning_signatures_are_recognized() {
     assert!(!is_openai_reasoning_signature(None));
 }
 
+/// anthropic-auth #815: thinking is replayed only under the signature of
+/// the model it goes to; nothing else becomes assistant text. The live
+/// 2026-11-21 session had 49 GLM-5 `reasoning_content` blocks (85k
+/// characters) going to Claude as its own text on every request.
+#[test]
+fn only_the_target_model_s_signed_thinking_is_replayed() {
+    let turn = |provider: &str, api: &str, model: &str, signature: Option<&str>| {
+        let mut thinking = serde_json::json!({ "type": "thinking", "thinking": "I reason." });
+        if let Some(signature) = signature {
+            thinking["thinkingSignature"] = signature.into();
+        }
+        serde_json::from_value::<Message>(serde_json::json!({
+            "role": "assistant",
+            "content": [thinking, { "type": "text", "text": "Answer." }],
+            "api": api, "provider": provider, "model": model,
+            "usage": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                       "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 } },
+            "stopReason": "stop", "timestamp": 0
+        }))
+        .expect("an assistant message")
+    };
+    let target = "claude-opus-5-5";
+    let blocks = |message: Message| {
+        convert_messages(&[message], target)[0]["content"]
+            .as_array()
+            .expect("content blocks")
+            .clone()
+    };
+    let answer_only = vec![serde_json::json!({ "type": "text", "text": "Answer." })];
+
+    let own = blocks(turn(
+        "anthropic",
+        "anthropic-messages",
+        target,
+        Some("EqQB"),
+    ));
+    assert_eq!(
+        own[0],
+        serde_json::json!({ "type": "thinking", "thinking": "I reason.", "signature": "EqQB" })
+    );
+    for (provider, api, model, signature) in [
+        (
+            "glm5",
+            "openai-completions",
+            "glm-5",
+            Some("reasoning_content"),
+        ),
+        (
+            "anthropic",
+            "anthropic-messages",
+            "claude-opus-4-6",
+            Some("EqQB"),
+        ),
+        ("anthropic", "anthropic-messages", target, None),
+        ("anthropic", "anthropic-messages", target, Some("gAAAAB")),
+    ] {
+        assert_eq!(
+            blocks(turn(provider, api, model, signature)),
+            answer_only,
+            "{provider}/{model} {signature:?}"
+        );
+    }
+}
+
 /// Every `cache_control` object in `value`.
 fn markers(value: &Value) -> Vec<Value> {
     match value {

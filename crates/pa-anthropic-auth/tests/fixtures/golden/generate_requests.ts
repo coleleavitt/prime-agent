@@ -27,7 +27,15 @@
 //     OPENCODE_ANTHROPIC_AUTH_DISABLE_VERSION_CHECK=1 \
 //     bun generate_requests.ts > pi_requests.json
 // Generated from anthropic-auth 7f5d88a ("pi: replay thinking signatures
-// only from Anthropic-origin messages") on linux x64.
+// only from Anthropic-origin messages") on linux x64. Hand edits since:
+// the `thinking-blocks` body drops its three reasoning blocks (unsigned,
+// a foreign API's, a signature from another model), and
+// `fallback-markers-dropped-off-a-fallback-model` drops the marker another
+// provider's turn carried (it went out as a word-joiner text block), as anthropic-auth
+// 0009c9d1 (#815, "Pi: never send earlier reasoning back as plain text")
+// sends it. Rerunning this generator against that commit fails before any
+// case: the plugin there requires an account-store migration this harness
+// does not perform.
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {

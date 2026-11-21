@@ -273,22 +273,38 @@ fn convert_text_and_images(content: &[UserOrToolContent]) -> Value {
     Value::Array(blocks)
 }
 
-/// `anthropicThinkingSignature`: a signature Anthropic issued, else none.
-fn anthropic_signature<'a>(
+/// The signature to replay `message`'s thinking with when it goes to
+/// `target_model`: one Anthropic issued for that same model, else none.
+///
+/// anthropic-auth #815 (`signatureBelongsToTarget`): reasoning is replayed
+/// only under its own signature to the model that wrote it. Anything else
+/// (unsigned thinking from an interrupted stream, another provider's
+/// reasoning such as GLM's `reasoning_content`, a different Claude model's
+/// signature after a model switch) is dropped: Anthropic refuses reasoning
+/// replayed as ordinary assistant text, which is what this used to send.
+///
+/// The server-fallback marker is not reasoning: it passes whole, and
+/// `fallback::rewrite_stored_markers` restores or drops it.
+fn replay_signature<'a>(
     message: &AssistantMessage,
+    thinking: &str,
     signature: Option<&'a str>,
+    target_model: &str,
 ) -> Option<&'a str> {
-    let signature = signature.filter(|signature| !signature.is_empty())?;
-    if is_openai_reasoning_signature(Some(signature)) {
-        return None;
+    let signature = signature.filter(|signature| !signature.trim().is_empty())?;
+    if thinking == super::fallback::MARKER_TEXT
+        && signature.starts_with(super::fallback::SIGNATURE_PREFIX)
+    {
+        return Some(signature);
     }
-    if !ANTHROPIC_SIGNATURE_APIS.contains(&message.api.as_str()) {
-        return None;
-    }
-    Some(signature)
+    let belongs = message.provider == "anthropic"
+        && ANTHROPIC_SIGNATURE_APIS.contains(&message.api.as_str())
+        && message.model == target_model
+        && !is_openai_reasoning_signature(Some(signature));
+    belongs.then_some(signature)
 }
 
-fn convert_assistant(message: &AssistantMessage) -> Vec<Value> {
+fn convert_assistant(message: &AssistantMessage, target_model: &str) -> Vec<Value> {
     let mut blocks = Vec::new();
     for block in &message.content {
         match block {
@@ -297,16 +313,14 @@ fn convert_assistant(message: &AssistantMessage) -> Vec<Value> {
             }
             AssistantContent::Thinking(thinking) if !js_blank(&thinking.thinking) => {
                 let signature = thinking.thinking_signature.as_deref();
-                if is_openai_reasoning_signature(signature) {
-                    continue;
-                }
-                match anthropic_signature(message, signature) {
-                    Some(signature) => blocks.push(json!({
+                if let Some(signature) =
+                    replay_signature(message, &thinking.thinking, signature, target_model)
+                {
+                    blocks.push(json!({
                         "type": "thinking",
                         "thinking": thinking.thinking,
                         "signature": signature,
-                    })),
-                    None => blocks.push(json!({ "type": "text", "text": thinking.thinking })),
+                    }));
                 }
             }
             AssistantContent::ToolCall(call) => blocks.push(json!({
@@ -340,7 +354,7 @@ fn tool_result_block(result: &ToolResultMessage, tool_use_id: &str) -> Value {
 }
 
 /// pi's `convertMessages`.
-pub(crate) fn convert_messages(messages: &[Message]) -> Vec<Value> {
+pub(crate) fn convert_messages(messages: &[Message], target_model: &str) -> Vec<Value> {
     let mut result = Vec::new();
     let mut index = 0;
     while index < messages.len() {
@@ -360,7 +374,7 @@ pub(crate) fn convert_messages(messages: &[Message]) -> Vec<Value> {
             Message::Assistant(assistant) => {
                 let has_calls = !tool_call_ids(messages.get(index)).is_empty();
                 if !has_calls || calls_have_immediate_results(messages, index) {
-                    let blocks = convert_assistant(assistant);
+                    let blocks = convert_assistant(assistant, target_model);
                     if !blocks.is_empty() {
                         result.push(json!({ "role": "assistant", "content": blocks }));
                     }
@@ -740,7 +754,7 @@ pub(crate) fn build_request(
     disable_adaptive_flag: Option<&str>,
 ) -> BuiltRequest {
     let context = source.context;
-    let mut messages = convert_messages(&context.messages);
+    let mut messages = convert_messages(&context.messages, model);
     while messages
         .last()
         .is_some_and(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
