@@ -358,6 +358,61 @@ async fn not_modified_keeps_snapshot_and_updates_fetched_at() {
     assert_eq!(stored["etag"], "\"e1\"", "etag reused after 304");
 }
 
+/// A `304` leaves the payload file alone (it rewrote 455 KB every hour to
+/// move a timestamp) and records the check in a marker, so a fresh process
+/// does not refetch inside the hour.
+#[tokio::test]
+async fn not_modified_does_not_rewrite_the_payload_and_a_fresh_process_sees_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = common::MockServer::start(vec![
+        common::ok_json(catalog_json(&["model-a"]), Some("\"e1\"")),
+        common::not_modified(),
+    ])
+    .await;
+    let path = dir.path().join("provider-model-catalog.v1.json");
+    let cache = models_cache(dir.path(), server.url("/catalog"));
+    let forced = || RefreshOptions {
+        force: true,
+        ..Default::default()
+    };
+    cache
+        .refresh(PUBLIC_SCOPE, forced())
+        .await
+        .expect("first refresh");
+    // Back-date the stored fetch so only the marker can make it recent.
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old["fetchedAt"] = Value::from(1_u64);
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let bytes_before_304 = std::fs::read(&path).unwrap();
+    let mtime_before_304 = std::fs::metadata(&path).unwrap().modified().unwrap();
+    cache
+        .refresh(PUBLIC_SCOPE, forced())
+        .await
+        .expect("304 keeps snapshot");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        bytes_before_304,
+        "payload untouched"
+    );
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        mtime_before_304
+    );
+    // A fresh process: the gate holds (no third request; the server has
+    // none scripted).
+    let fresh = models_cache(dir.path(), server.url("/catalog"));
+    let from_disk = fresh
+        .refresh(PUBLIC_SCOPE, RefreshOptions::default())
+        .await
+        .expect("served from disk");
+    assert!(from_disk.iter().any(|m| m.id == "model-a"));
+    assert_eq!(
+        server.request_count(),
+        2,
+        "the marker gated the fresh process"
+    );
+}
+
 #[tokio::test]
 async fn prime_inference_cache_is_scope_keyed_and_isolated() {
     let dir = tempfile::tempdir().unwrap();

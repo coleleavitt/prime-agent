@@ -282,10 +282,14 @@ impl<T: Clone + Send + Sync + 'static> CatalogCache<T> {
                 if !self.is_current(scope, generation, opts) {
                     return None;
                 }
+                // Not modified: the payload on disk is current, so only the
+                // check time moves (in memory, and in a small marker beside
+                // the cache a fresh process reads). Rewriting the 455 KB
+                // payload for a timestamp churned the file every hour.
                 let mut snapshot = previous?;
                 snapshot.fetched_at = now_ms();
                 let models = snapshot.models.clone();
-                self.store_snapshot(scope, &snapshot);
+                self.note_checked(scope, &snapshot);
                 Some(models)
             }
             Ok(FetchOutcome::Fresh { body, etag }) => {
@@ -334,6 +338,34 @@ impl<T: Clone + Send + Sync + 'static> CatalogCache<T> {
             .map(|snapshot| snapshot.models.clone())
     }
 
+    /// A `304` for `snapshot`: its new check time in memory and in the
+    /// marker file; the payload file is left as it is.
+    fn note_checked(&self, scope: &str, snapshot: &Snapshot<T>) {
+        {
+            let mut state = self.state.lock_or_recover();
+            if state.scope.as_deref() != Some(scope) {
+                return;
+            }
+            if let Some(current) = state.snapshot.as_mut() {
+                current.fetched_at = snapshot.fetched_at;
+            }
+        }
+        if let Some(path) = &self.cache_path {
+            let marker = CheckedMarker {
+                url: self.url.to_string(),
+                scope: scope.to_string(),
+                etag: snapshot.etag.clone(),
+                checked_at: snapshot.fetched_at,
+            };
+            let Ok(bytes) = serde_json::to_vec(&marker) else {
+                return;
+            };
+            if let Err(error) = write_atomic(&checked_path(path), &bytes) {
+                tracing::debug!(path = %path.display(), %error, "catalog check marker write failed");
+            }
+        }
+    }
+
     fn store_snapshot(&self, scope: &str, snapshot: &Snapshot<T>) {
         {
             let mut state = self.state.lock_or_recover();
@@ -363,6 +395,8 @@ impl<T: Clone + Send + Sync + 'static> CatalogCache<T> {
                 // Keep the validated in-memory snapshot if persistence fails.
                 tracing::debug!(path = %path.display(), %error, "catalog cache write failed");
             }
+            // A new payload carries its own fetch time.
+            let _ = std::fs::remove_file(checked_path(path));
         }
     }
 
@@ -376,9 +410,20 @@ impl<T: Clone + Send + Sync + 'static> CatalogCache<T> {
             return Err("catalog cache belongs to another source or scope".into());
         }
         let models = (self.parse)(&stored.payload, scope)?;
+        // A later 304 for this same payload (url, scope and etag) moved its
+        // check time.
+        let checked = std::fs::read(checked_path(path))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<CheckedMarker>(&bytes).ok())
+            .filter(|marker| {
+                marker.url == stored.url
+                    && marker.scope == stored.scope
+                    && marker.etag == stored.etag
+            })
+            .map_or(0, |marker| marker.checked_at);
         Ok(Snapshot {
             scope: stored.scope,
-            fetched_at: stored.fetched_at,
+            fetched_at: stored.fetched_at.max(checked),
             etag: stored.etag,
             payload: stored.payload,
             models,
@@ -428,6 +473,23 @@ async fn await_inflight<T: Clone>(inflight: Arc<InFlight<T>>) -> Option<T> {
             return result.clone();
         }
     }
+}
+
+/// The check-time marker of a `304` beside the cache at `path`.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckedMarker {
+    url: String,
+    scope: String,
+    etag: Option<String>,
+    checked_at: u64,
+}
+
+/// Where the marker of the cache at `path` lives.
+fn checked_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".checked");
+    path.with_file_name(name)
 }
 
 /// Atomic snapshot write: temp file + rename at mode 0600. The temp file
