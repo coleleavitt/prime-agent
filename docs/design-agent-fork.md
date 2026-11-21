@@ -236,21 +236,37 @@ tags and drops) can make `M` differ; a parent mid-compaction copies its pre-comp
 ## 4. Commits and tests
 
 1. `docs: design for rlm.spawn(agent="fork")` (this file).
-2. `pa-core: rlm.spawn(agent="fork") forks the parent's conversation`: `session_engine::rlm_fork`
-   (seed, directive, inheritance), `fork_from` with depth and dropped entries, the engine's
-   inherited prompt and lifetime, the bridge admission and refusals, the resident host's fork, the
-   inline and daemon hosts' refusal. Tests:
+2. `pa-core: rlm.spawn(agent="fork") forks the parent's conversation`:
+   `session_engine::rlm_fork` (seed, directive, inheritance), `fork_from_with` (depth and dropped
+   entries), the engine's inherited prompt and lifetime, the daemon worker reading the inheritance
+   from its file, the bridge admission and refusals, the resident host's fork, the inline host's
+   refusal, and a temporary refusal in the daemon's child host. Tests:
    - `rlm_in_process::tests::a_fork_child_starts_from_the_parents_request`: a parent turn on a
-     scripted provider, a fork through the real `rlm.run` handler path; the child's first provider
-     context has the parent's system prompt and tools, starts with the parent's last request's
-     messages plus the parent's reply, and ends with the directive. A re-fork from the child is
-     refused with Claude Code's text. Fails without the change (`agent "fork" not found`).
-   - `rlm_fork::tests`: a dangling tool call in the copied branch is answered, the goal state is
-     dropped, the header depth is the child's, and the inheritance reads back from the file.
-3. `pa-daemon: fork children through the supervisor`: the seed and `sessionPath` create, the
-   worker reading the inheritance. Test: a fork spawn on the supervisor test double sends a
-   `Create` whose `sessionPath` file carries the parent's rows and the `rlm_fork` entry.
-4. `prime-agent-runtime, pa-core: document agent="fork"`: `rlm.FORK_AGENT`, the `spawn` docstring,
+     scripted provider, then a fork through `RlmHostBridge::spawn_from_payload` (the `rlm.run`
+     handler's path) with a `model=` that is ignored; the child's first provider context has the
+     parent's system prompt and tools, starts with the parent's last request's messages plus the
+     parent's reply (compared without the local `timestamp` field, which no provider receives:
+     a row rebuilt from the file carries its persist time), and ends with the directive. A
+     re-fork from the child is refused with Claude Code's text. Without the change the spawn
+     fails with `agent "fork" not found`.
+   - `rlm_fork::tests::the_seed_answers_the_pending_cell_and_records_the_inheritance`: a dangling
+     `python_repl` call in the copied branch is answered, the goal state is dropped, the header
+     carries the child's depth and the parent edge, and the inheritance reads back from the file.
+3. `pa-daemon: fork children through the supervisor`: the seed (named after the child, since the
+   worker reopens the file and keeps its name) and a `Create` with `sessionPath`, `agentType:
+   "fork"`, and the directive as the kickoff. Test:
+   `spawn_name_reservation_tests::a_fork_child_is_created_over_a_copy_of_the_parents_conversation`:
+   on the gated supervisor double, the fork's `Create` names a file that holds the parent's rows,
+   the child's name and the `rlm_fork` entry; without the change the spawn ends before any create.
+4. `pa-core, prime-agent-runtime: document agent="fork"`: `rlm.FORK_AGENT`, the `spawn` docstring,
    `core.md`'s `rlm.spawn` line, the ready probe, the golden system prompt regenerated through its
-   test. Gates: `prompt_guards`, `golden_system_prompt`, the probe's unit tests, ruff and the
-   runtime unittests.
+   test. Gates: `prompt_guards`, `golden_system_prompt`, ruff and the runtime unittests.
+
+## 5. Not in this change
+
+- Claude Code's worktree fork (`isolation="worktree"` with a path-translation message) and the
+  `bubble` permission routing.
+- The print runtime's inline host.
+- A live check of the cache hit against the Anthropic API: the tests prove the request prefix
+  (system prompt, tools, messages) on the provider seam; the hit itself shows in the fork's first
+  response `cacheRead` usage.
