@@ -362,6 +362,7 @@ pub fn kernel_provisioner(
     sandbox: Option<crate::os_sandbox::SessionSandbox>,
     settings_env: Vec<(String, String)>,
     ready_gate: Option<crate::kernel::provisioner::KernelReadyGate>,
+    bash_edit_diff: BashEditDiffSwitch,
 ) -> Arc<KernelProvisioner> {
     let mut env = kernel_base_env(agent_dir, settings_env);
     env.extend(kernel_harness_env(
@@ -380,6 +381,17 @@ pub fn kernel_provisioner(
     // directory the host's job table persists `bash()` output in.
     env.extend(scratch.kernel_env());
     env.extend(websearch_env);
+    // The snapshots' private directories sit beside the tasks directory in
+    // the session's scratch root (never the model's scratchpad).
+    let bash_edit_diff =
+        scratch
+            .tasks
+            .parent()
+            .map(|root| crate::kernel::shared::BashEditDiffOptions {
+                dir: root.join(BASH_EDIT_DIFF_DIR),
+                explicit: bash_edit_diff.explicit,
+                on_outcome: bash_edit_diff.on_outcome,
+            });
     Arc::new(KernelProvisioner::new(
         cwd,
         IpythonKernelProvisionerOptions {
@@ -404,8 +416,21 @@ pub fn kernel_provisioner(
             environment,
             plan_mode: Some(plan_mode),
             sandbox,
+            bash_edit_diff,
         },
     ))
+}
+
+/// The scratch root's directory for the bash edit diff's snapshots.
+pub(crate) const BASH_EDIT_DIFF_DIR: &str = "bash-edit-diff";
+
+/// The session's bash edit diff choice and its telemetry seam.
+#[derive(Default)]
+pub struct BashEditDiffSwitch {
+    /// The setting's or environment's explicit choice (`None`: the
+    /// permission mode decides per command).
+    pub explicit: Option<bool>,
+    pub on_outcome: Option<crate::kernel::shared::BashEditDiffOutcomeCallback>,
 }
 
 /// The harness stores the kernel's `rlm.harness` resolves (TS
@@ -644,6 +669,7 @@ fn convert_execute_result(
             })
             .collect(),
         diffs: result.diffs.unwrap_or_default(),
+        bash_edit_diffs: result.bash_edit_diffs,
         sent_agent_messages: result.sent_agent_messages.unwrap_or_default(),
         bash_commands: result.bash_commands,
         executed_bash_commands: result.executed_bash_commands,

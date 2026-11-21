@@ -610,6 +610,8 @@ pub struct ClaudeLayer {
     pub model: bool,
     /// `cleanupPeriodDays` as a `sessionArchiveMaxAgeDays` value.
     pub cleanup_period_days: Option<Value>,
+    /// `bashEditDiffEnabled`, when this agent's settings leave it unset.
+    pub bash_edit_diff: Option<bool>,
     /// Values that were not taken, and why.
     pub notes: Vec<String>,
 }
@@ -657,6 +659,14 @@ impl ClaudeLayer {
                     scope.label()
                 )),
             }
+        }
+        if !own
+            .extra
+            .contains_key(super::bash_edit_diff::BASH_EDIT_DIFF_KEY)
+        {
+            layer.bash_edit_diff = claude
+                .get(super::bash_edit_diff::BASH_EDIT_DIFF_KEY)
+                .and_then(|(_, value)| super::bash_edit_diff::switch_value(value));
         }
         if own.session_archive_max_age_days.is_none() {
             let cleanup = claude.applying().find_map(|(scope, document)| {

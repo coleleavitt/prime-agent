@@ -115,7 +115,7 @@ impl Inner {
     /// With a session gate set, the gate reviews the request first, the
     /// handler is resolved only once it allows it, and the gate observes the
     /// outcome before the reply is sent.
-    fn host_request_future(&self, data: &Value) -> HostHandlerFuture {
+    fn host_request_future(self: &Arc<Self>, data: &Value) -> HostHandlerFuture {
         let handlers = &self.options.host_handlers;
         let request_type = data
             .get("type")
@@ -144,13 +144,28 @@ impl Inner {
                 Ok(json!({ "endedTurn": true }))
             });
         }
+        // The edit diff's fields are the host's to set: whatever the kernel
+        // sent is replaced.
+        let prepared = self.with_edit_diff_fields(data);
+        let data = prepared.as_ref().unwrap_or(data);
         let (Some(gate), Some(request_type)) = (handlers.gate().cloned(), request_type) else {
-            return dispatch_host_request(&self.bash_jobs, handlers, data);
+            let dispatched = dispatch_host_request(&self.bash_jobs, handlers, data);
+            if !answers_edit_diffs(data) {
+                return dispatched;
+            }
+            let inner = Arc::clone(self);
+            let data = data.clone();
+            return Box::pin(async move {
+                let outcome = dispatched.await;
+                inner.attach_bash_edit_diff(&data, &outcome);
+                outcome
+            });
         };
         let review = gate.review_updating(request_type, data);
         let request_type = request_type.to_string();
         let bash_jobs = Arc::clone(&self.bash_jobs);
         let handlers = handlers.clone();
+        let inner = Arc::clone(self);
         let mut data = data.clone();
         Box::pin(async move {
             // A review may wait on the user; a `host_cancel` (the cell was
@@ -171,10 +186,16 @@ impl Inner {
                 Ok(Some(Value::Object(mut updated))) => {
                     updated.insert("type".to_string(), Value::String(request_type.clone()));
                     data = Value::Object(updated);
+                    if let Some(prepared) = inner.with_edit_diff_fields(&data) {
+                        data = prepared;
+                    }
                 }
                 Ok(Some(_) | None) => {}
             }
             let outcome = dispatch_host_request(&bash_jobs, &handlers, &data).await;
+            if answers_edit_diffs(&data) {
+                inner.attach_bash_edit_diff(&data, &outcome);
+            }
             let error = outcome
                 .as_ref()
                 .err()
@@ -187,6 +208,137 @@ impl Inner {
             gate.after(&request_type, &data, observed).await;
             outcome
         })
+    }
+}
+
+/// A `bash.run` or `bash.follow`: the requests whose reply can report a
+/// command's reap, and so its edit diff.
+fn answers_edit_diffs(data: &Value) -> bool {
+    matches!(
+        data.get("type").and_then(Value::as_str),
+        Some("bash.run" | "bash.follow")
+    )
+}
+
+/// `data` (a `bash.run`) with the edit diff fields the host decides:
+/// `editDiff: true` and the snapshot directory when `options` is set and
+/// on for the session, neither otherwise (a kernel-sent value never
+/// survives). `None` for any other request.
+pub(crate) fn edit_diff_request(
+    options: Option<&crate::kernel::shared::BashEditDiffOptions>,
+    session_id: Option<&str>,
+    data: &Value,
+) -> Option<Value> {
+    if data.get("type").and_then(Value::as_str) != Some("bash.run") {
+        return None;
+    }
+    let mut data = data.clone();
+    let fields = data.as_object_mut()?;
+    fields.remove("editDiff");
+    fields.remove("editDiffDir");
+    if let Some(options) = options
+        && crate::kernel::shared::bash_edit_diff_enabled(options.explicit, session_id)
+    {
+        fields.insert("editDiff".to_string(), Value::Bool(true));
+        fields.insert(
+            "editDiffDir".to_string(),
+            Value::String(options.dir.to_string_lossy().into_owned()),
+        );
+    }
+    Some(data)
+}
+
+impl Inner {
+    fn with_edit_diff_fields(&self, data: &Value) -> Option<Value> {
+        edit_diff_request(
+            self.options.bash_edit_diff.as_ref(),
+            self.options.session_id.as_deref(),
+            data,
+        )
+    }
+
+    /// A `bash.run`/`bash.follow` reply that reports a reap with an
+    /// `editDiff`: take the command's diff from the job table and add it to
+    /// the running cell's display. A reply with no unsettled cell to take
+    /// it (a command reaped after its cell) drops it, as Claude Code shows
+    /// none for a backgrounded command.
+    fn attach_bash_edit_diff(&self, data: &Value, outcome: &anyhow::Result<Value>) {
+        use crate::kernel::shared::BashEditDiffOutcome;
+        let Some(options) = &self.options.bash_edit_diff else {
+            return;
+        };
+        let Ok(answer) = outcome else {
+            return;
+        };
+        let Some(summary) = answer.get("editDiff") else {
+            return;
+        };
+        let report = |outcome: BashEditDiffOutcome| {
+            if let Some(callback) = &options.on_outcome {
+                callback(outcome);
+            }
+        };
+        let snapshot_ms = summary
+            .get("snapshotMs")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        if summary.get("skipped").and_then(Value::as_bool) == Some(true) {
+            let reason = match summary.get("skipReason").and_then(Value::as_str) {
+                Some("git_operation") => "git_operation",
+                Some("not_a_repo") => "not_a_repo",
+                Some("given_up") => "given_up",
+                Some("sandbox") => "sandbox",
+                Some(_) | None => "interrupted",
+            };
+            report(BashEditDiffOutcome {
+                outcome: "skipped",
+                skip_reason: Some(reason),
+                files_changed: 0,
+                snapshot_ms,
+            });
+            return;
+        }
+        let id = match data.get("type").and_then(Value::as_str) {
+            Some("bash.run") => answer.get("job").and_then(|job| job.get("id")),
+            _ => data.get("id"),
+        };
+        let Some(diff) = id
+            .and_then(Value::as_str)
+            .and_then(|id| self.bash_jobs.take_edit_diff(id))
+        else {
+            return;
+        };
+        let files_changed = u64::try_from(diff.changed_files.len()).unwrap_or(u64::MAX);
+        let outcome = match (diff.unavailable, diff.shared, diff.changed_files.is_empty()) {
+            (true, _, _) => "unavailable",
+            (false, true, _) => "shared",
+            (false, false, true) => "empty",
+            (false, false, false) => "shown",
+        };
+        let execution = lock(&self.guarded).active_execution.clone();
+        let attached = execution.is_some_and(|execution| {
+            let mut buffers = lock(&execution.buffers);
+            if buffers.settled {
+                return false;
+            }
+            buffers.bash_edit_diffs.push(diff);
+            true
+        });
+        report(if attached {
+            BashEditDiffOutcome {
+                outcome,
+                skip_reason: None,
+                files_changed,
+                snapshot_ms,
+            }
+        } else {
+            BashEditDiffOutcome {
+                outcome: "skipped",
+                skip_reason: Some("background"),
+                files_changed,
+                snapshot_ms,
+            }
+        });
     }
 }
 
@@ -330,5 +482,152 @@ mod tests {
         });
 
         assert!(withdrawn.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_bash_edit_diff_setting_off_sends_no_edit_diff_request_field() {
+        use crate::kernel::shared::BashEditDiffOptions;
+
+        let options = |explicit| BashEditDiffOptions {
+            dir: std::path::PathBuf::from("/state/bash-edit-diff"),
+            explicit,
+            on_outcome: None,
+        };
+        // A kernel-sent value never survives: the host decides.
+        let sent = json!({
+            "type": "bash.run",
+            "command": "true",
+            "editDiff": true,
+            "editDiffDir": "/elsewhere",
+        });
+        let off = edit_diff_request(Some(&options(Some(false))), None, &sent).expect("a run");
+        assert_eq!(off, json!({"type": "bash.run", "command": "true"}));
+        let absent = edit_diff_request(None, None, &sent).expect("a run");
+        assert_eq!(absent, json!({"type": "bash.run", "command": "true"}));
+        let on = edit_diff_request(Some(&options(Some(true))), None, &sent).expect("a run");
+        assert_eq!(
+            on,
+            json!({
+                "type": "bash.run",
+                "command": "true",
+                "editDiff": true,
+                "editDiffDir": "/state/bash-edit-diff",
+            })
+        );
+        // Other requests pass through untouched.
+        assert_eq!(
+            edit_diff_request(
+                Some(&options(Some(true))),
+                None,
+                &json!({"type": "bash.follow"})
+            ),
+            None
+        );
+    }
+
+    /// With no explicit choice the permission mode decides: off only where
+    /// the permissions feature asks before commands and the mode asks too.
+    #[test]
+    fn the_bash_edit_diff_default_follows_the_permission_mode() {
+        use crate::kernel::shared::bash_edit_diff_enabled;
+
+        let session = "bash-edit-diff-default";
+        assert!(bash_edit_diff_enabled(None, Some(session)));
+        crate::features::set_session_permission_mode(session, "default");
+        assert!(bash_edit_diff_enabled(None, Some(session)));
+        crate::features::set_session_permission_prompts(session, true);
+        assert!(!bash_edit_diff_enabled(None, Some(session)));
+        crate::features::set_session_permission_mode(session, "acceptEdits");
+        assert!(!bash_edit_diff_enabled(None, Some(session)));
+        crate::features::set_session_permission_mode(session, "bypassPermissions");
+        assert!(bash_edit_diff_enabled(None, Some(session)));
+        crate::features::set_session_permission_mode(session, "default");
+        assert!(bash_edit_diff_enabled(Some(true), Some(session)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_reaped_after_its_cell_settled_adds_no_diff() {
+        use std::sync::Mutex;
+
+        use crate::kernel::manager::{ActiveExecution, ExecBuffers, ReplKernelManager};
+        use crate::kernel::shared::{
+            BashEditDiffOptions,
+            BashEditDiffOutcome,
+            ExecuteOptions,
+            KernelManagerOptions,
+        };
+
+        let temp = tempfile::tempdir().expect("temp dir");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        crate::git_env::run_fixture_git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a\n").expect("seed");
+        crate::git_env::run_fixture_git(&repo, &["add", "-A"]);
+        crate::git_env::run_fixture_git(&repo, &["commit", "-q", "-m", "seed"]);
+        let outcomes: Arc<Mutex<Vec<BashEditDiffOutcome>>> = Arc::default();
+        let seen = Arc::clone(&outcomes);
+        let manager = ReplKernelManager::new(KernelManagerOptions {
+            bash_edit_diff: Some(BashEditDiffOptions {
+                dir: temp.path().join("bash-edit-diff"),
+                explicit: Some(true),
+                on_outcome: Some(Arc::new(move |outcome| {
+                    lock(&seen).push(outcome);
+                })),
+            }),
+            ..KernelManagerOptions::default()
+        });
+        let execution = Arc::new(ActiveExecution {
+            request_id: "cell-1".to_string(),
+            request_type: "execute",
+            started: std::time::Instant::now(),
+            max_chars: 1_000,
+            opts: ExecuteOptions::default(),
+            namespace_code: true,
+            restores_namespace: false,
+            buffers: Mutex::new(ExecBuffers::default()),
+            result_tx: Mutex::new(None),
+        });
+        lock(&manager.inner.guarded).active_execution = Some(Arc::clone(&execution));
+        let run = |command: &str| {
+            json!({
+                "type": "bash.run",
+                "command": command,
+                "script": command,
+                "cwd": repo,
+                "env": {"PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null"},
+                "allow": [],
+                "waitMs": 10_000,
+            })
+        };
+
+        let reply = manager
+            .inner
+            .host_request_future(&run("echo b > a.txt"))
+            .await
+            .expect("a reply");
+        assert_eq!(reply["done"], true, "{reply}");
+        {
+            let buffers = lock(&execution.buffers);
+            assert_eq!(buffers.bash_edit_diffs.len(), 1);
+            assert_eq!(buffers.bash_edit_diffs[0].files[0].after, "b\n");
+        }
+
+        // The cell settled: a later reap's diff is dropped, not attached.
+        lock(&execution.buffers).settled = true;
+        manager
+            .inner
+            .host_request_future(&run("echo c > a.txt"))
+            .await
+            .expect("a reply");
+        assert_eq!(lock(&execution.buffers).bash_edit_diffs.len(), 1);
+        let outcomes: Vec<(&str, Option<&str>)> = lock(&outcomes)
+            .iter()
+            .map(|outcome| (outcome.outcome, outcome.skip_reason))
+            .collect();
+        assert_eq!(
+            outcomes,
+            vec![("shown", None), ("skipped", Some("background"))]
+        );
     }
 }

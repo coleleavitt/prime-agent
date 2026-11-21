@@ -35,6 +35,7 @@ fn fake_kernel(dir: &Path, env: HashMap<String, String>) -> ReplKernelManager {
         environment: KernelEnvironment::default(),
         plan_guard: None,
         sandbox: None,
+        bash_edit_diff: None,
     })
 }
 

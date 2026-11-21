@@ -129,6 +129,8 @@ struct ExecBuffers {
     stderr: HeadTailBuffer,
     result: Option<String>,
     diffs: Vec<KernelDiffDisplay>,
+    /// The working-tree changes of `bash()` commands reaped during the cell.
+    bash_edit_diffs: Vec<pa_bash::EditDiff>,
     attachments: Vec<KernelAttachment>,
     attachment_oversized: bool,
     sent_agent_messages: Vec<KernelSentAgentMessage>,
@@ -183,6 +185,7 @@ impl InternalExecuteResult {
                 stderr: String::new(),
                 result: None,
                 diffs: None,
+                bash_edit_diffs: Vec::new(),
                 attachments: None,
                 sent_agent_messages: None,
                 bash_commands: None,

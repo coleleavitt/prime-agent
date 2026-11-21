@@ -48,6 +48,7 @@ async fn result_clipping_counts_characters_and_preserves_follow_up_cells() {
         sandbox: None,
         environment: pa_core::kernel::shared::KernelEnvironment::Inherit,
         plan_guard: None,
+        bash_edit_diff: None,
     });
     tokio::time::timeout(
         Duration::from_secs(10),

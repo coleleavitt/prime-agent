@@ -301,6 +301,131 @@ async fn ipython_details_carry_the_cell_edit_diffs() {
     );
 }
 
+/// The cell's mock tool options executing `result` once.
+fn options_returning(result: ExecuteResult) -> IpythonToolOptions {
+    IpythonToolOptions {
+        provisioner: Arc::new(MockProvisioner {
+            kernel: Arc::new(MockKernel {
+                executions: Mutex::new(vec![MockOutcome::Ok(Box::new(result))]),
+                exec_calls: AtomicUsize::new(0),
+                next_index: AtomicUsize::new(0),
+            }),
+            ensure_calls: AtomicUsize::new(0),
+            kill_calls: AtomicUsize::new(0),
+        }),
+        cell_timeout_ms: None,
+        auto_background_ms: None,
+        on_late_sent_agent_message: None,
+    }
+}
+
+fn bash_change(name: &str, before: &str, after: &str) -> pa_bash::FileChange {
+    pa_bash::FileChange {
+        path: std::path::PathBuf::from("/repo").join(name),
+        status: pa_bash::ChangeStatus::Modified,
+        before: before.to_string(),
+        after: after.to_string(),
+    }
+}
+
+/// A `bash()` command's changes reach the details after the cell's own
+/// edits, as numbered rows marked `source: "bash"` (paths relative to the
+/// repository), and their absolute paths become the `bashFileWrites` fact.
+#[tokio::test]
+async fn bash_diffs_reach_the_cell_details_as_numbered_rows() {
+    let result = ExecuteResult {
+        diffs: vec![crate::kernel::shared::KernelDiffDisplay {
+            path: "src/app.py".to_string(),
+            old_str: "x = 1".to_string(),
+            new_str: "x = 2".to_string(),
+            start_line: None,
+        }],
+        bash_edit_diffs: vec![pa_bash::EditDiff {
+            repo_root: std::path::PathBuf::from("/repo"),
+            files: vec![bash_change("notes.txt", "one\ntwo\n", "one\nTWO\n")],
+            more_files: 0,
+            changed_files: vec![std::path::PathBuf::from("/repo/notes.txt")],
+            unavailable: false,
+            shared: false,
+        }],
+        ..ExecuteResult::default()
+    };
+    let result = ipython::execute_ipython(
+        &options_returning(result),
+        "bash('fmt')",
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("cell executes");
+    assert_eq!(
+        result.details.expect("details")["diffs"],
+        serde_json::json!([
+            { "path": "src/app.py", "diff": "-1 x = 1\n+1 x = 2" },
+            { "path": "notes.txt", "diff": " 1 one\n-2 two\n+2 TWO", "source": "bash" },
+        ])
+    );
+    assert_eq!(
+        result.host_facts["bashFileWrites"],
+        serde_json::json!(["/repo/notes.txt"])
+    );
+    assert!(result.host_facts.get("fileWrites").is_none());
+}
+
+/// Past five files, or a file whose diff is longer than 400 rows, the
+/// changes are counted in one `moreFiles` entry with the command's own
+/// unshown files.
+#[tokio::test]
+async fn bash_diffs_past_the_caps_collapse_to_a_more_files_entry() {
+    let long_before = "a\n".repeat(500);
+    let long_after = "b\n".repeat(500);
+    let mut files: Vec<pa_bash::FileChange> = (0..5)
+        .map(|n| bash_change(&format!("f{n}.txt"), "old\n", "new\n"))
+        .collect();
+    files.insert(0, bash_change("long.txt", &long_before, &long_after));
+    let result = ExecuteResult {
+        bash_edit_diffs: vec![pa_bash::EditDiff {
+            repo_root: std::path::PathBuf::from("/repo"),
+            changed_files: files.iter().map(|file| file.path.clone()).collect(),
+            files,
+            more_files: 3,
+            unavailable: false,
+            shared: false,
+        }],
+        ..ExecuteResult::default()
+    };
+    let result = ipython::execute_ipython(
+        &options_returning(result),
+        "bash('gen')",
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("cell executes");
+    let row = |n: usize| {
+        serde_json::json!({
+            "path": format!("f{n}.txt"),
+            "diff": "-1 old\n+1 new",
+            "source": "bash",
+        })
+    };
+    assert_eq!(
+        result.details.expect("details")["diffs"],
+        serde_json::json!([
+            row(0),
+            row(1),
+            row(2),
+            row(3),
+            row(4),
+            { "source": "bash", "moreFiles": 4 },
+        ])
+    );
+}
+
 #[test]
 fn golden_schema_group_matches_ts() {
     let corpus = corpus("schema");

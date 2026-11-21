@@ -193,6 +193,8 @@ impl Inner {
         // this when it owned them); an undelivered kill keeps the journal
         // record active for the reaper.
         self.bash_jobs.kill_all();
+        // The snapshots' private directories go with the kernel.
+        self.bash_jobs.clear_edit_diffs();
         self.reject_active_execution("Kernel has been shut down");
         *lock(&self.stderr_log) = None;
         let child = lock(&self.child).take();

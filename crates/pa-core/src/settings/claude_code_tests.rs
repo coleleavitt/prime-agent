@@ -271,3 +271,15 @@ fn env_is_the_layered_claude_code_environment() {
         ]
     );
 }
+
+#[test]
+fn bash_edit_diff_enabled_comes_from_claude_code_when_the_agent_leaves_it_unset() {
+    let tree = Tree::new();
+    tree.own(&json!({ "claudeCodeSettings": true }));
+    tree.claude(ClaudeScope::User, &json!({ "bashEditDiffEnabled": false }));
+    assert_eq!(tree.manager().bash_edit_diff_setting(), Some(false));
+    tree.own(&json!({ "claudeCodeSettings": true, "bashEditDiffEnabled": true }));
+    assert_eq!(tree.manager().bash_edit_diff_setting(), Some(true));
+    tree.own(&json!({}));
+    assert_eq!(tree.manager().bash_edit_diff_setting(), None);
+}

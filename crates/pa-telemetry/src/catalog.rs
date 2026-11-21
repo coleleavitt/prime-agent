@@ -24,7 +24,8 @@
 //! `monitor_started`); schema version 8 retires `workflow_durable_request`
 //! (v4-7) with the dormant Workflow V2 host, and the removed RLM
 //! delegation token budget's `rlm_token_budget` (`agent started`) and
-//! `rlm_token_budget_refusal_count` (`agent session ended`) properties: new
+//! `rlm_token_budget_refusal_count` (`agent session ended`) properties;
+//! schema version 9 adds `bash_edit_diff`: new
 //! or retired event vocabulary bumps the version, additive property changes
 //! do not.
 //!
@@ -49,6 +50,7 @@ use self::feature_events::{
     ACP_SESSION_LOAD,
     ADVISOR_ASK,
     ANTHROPIC_SHARED_AUTH,
+    BASH_EDIT_DIFF,
     BASH_SLEEP_REFUSED,
     BASH_TIMEOUT_BACKGROUNDED,
     CLI_COMMAND_USED,
@@ -106,10 +108,11 @@ use self::tui_events::{TUI_EXIT, TUI_IMAGE_FALLBACK, TUI_IPYTHON_BASH_RENDERED};
 /// `advisor_ask`) landed, to 6 when `lsp_session` landed, and to 7 when
 /// the wait-handling events (`bash_sleep_refused`,
 /// `bash_timeout_backgrounded`, `monitor_started`) landed, and to 8 when
-/// `workflow_durable_request` was retired — new or retired event
+/// `workflow_durable_request` was retired, and to 9 when `bash_edit_diff`
+/// landed — new or retired event
 /// vocabulary bumps the version (the #2117 precedent); additive property
 /// changes alone do not.
-pub const SCHEMA_VERSION: u64 = 8;
+pub const SCHEMA_VERSION: u64 = 9;
 
 // ---------------------------------------------------------------------------
 // Rule kinds
@@ -669,6 +672,7 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &BASH_SLEEP_REFUSED,
         &BASH_TIMEOUT_BACKGROUNDED,
         &MONITOR_STARTED,
+        &BASH_EDIT_DIFF,
         &PLAN_MODE_TOGGLED,
         &WORKFLOW_RUN_AGENT,
         &OBSERVABILITY_COMMAND_USED,

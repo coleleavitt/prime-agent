@@ -46,6 +46,7 @@ fn test_options(snapshot_dir: Option<&Path>) -> Option<KernelManagerOptions> {
         bootstrap_code: Some(build_rlm_bootstrap_code(&[])),
         stderr_log_path: None,
         on_background_work_settled: None,
+        bash_edit_diff: None,
     })
 }
 

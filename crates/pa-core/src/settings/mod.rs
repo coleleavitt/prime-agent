@@ -1,6 +1,7 @@
 //! Settings subsystem: typed settings documents, global/project storage,
 //! legacy migrations, and the manager.
 
+pub mod bash_edit_diff;
 pub mod claude_code;
 pub mod experimental;
 pub(crate) mod interactive_settings;

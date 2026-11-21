@@ -99,6 +99,21 @@ impl Default for PermissionsFeature {
     }
 }
 
+/// Publish what other features read about the session's permissions: the
+/// mode (hooks' `permission_mode`) and whether something asks before a
+/// command runs (an `ask` rule or the `ask` fallback; the bash edit diff's
+/// default is off then in the `default` and `acceptEdits` modes).
+fn record_session_facts(session_id: &str, state: &SessionState) {
+    pa_core::features::set_session_permission_mode(session_id, state.mode().as_str());
+    let prompts = state.settings.fallback == crate::settings::Fallback::Ask
+        || state
+            .settings
+            .rules
+            .iter()
+            .any(|rule| rule.behavior == RuleBehavior::Ask);
+    pa_core::features::set_session_permission_prompts(session_id, prompts);
+}
+
 impl PermissionsFeature {
     #[must_use]
     pub fn new() -> Self {
@@ -128,10 +143,7 @@ impl PermissionsFeature {
                     for problem in &state.settings.problems {
                         tracing::warn!(target: "pa_permissions", "{problem}");
                     }
-                    pa_core::features::set_session_permission_mode(
-                        &context.session_id,
-                        state.mode().as_str(),
-                    );
+                    record_session_facts(&context.session_id, &state);
                     Arc::new(Mutex::new(state))
                 }),
         )
@@ -140,7 +152,7 @@ impl PermissionsFeature {
     /// Publish the session's mode status.
     fn publish(context: &SessionFeatureContext, state: &SessionState) {
         // Hooks and other features read the mode as `permission_mode`.
-        pa_core::features::set_session_permission_mode(&context.session_id, state.mode().as_str());
+        record_session_facts(&context.session_id, state);
         publish_feature_status(&context.session_id, state.status());
     }
 

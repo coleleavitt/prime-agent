@@ -70,6 +70,9 @@ pub struct ExecuteResult {
     pub attachments: Vec<KernelAttachment>,
     /// File edits displayed by this cell, in order.
     pub diffs: Vec<crate::kernel::shared::KernelDiffDisplay>,
+    /// The working-tree changes of the cell's `bash()` commands, in reap
+    /// order (display and observers only, never the model).
+    pub bash_edit_diffs: Vec<pa_bash::EditDiff>,
     /// Agent messages sent from this cell, in order (TS
     /// `sentAgentMessages` on the tool-result details).
     pub sent_agent_messages: Vec<crate::kernel::shared::KernelSentAgentMessage>,
@@ -691,22 +694,23 @@ pub async fn execute_ipython(
         });
         details["errorEname"] = json!(error.ename);
     }
-    if !r.diffs.is_empty() {
-        details["diffs"] =
-            json!(r
-            .diffs
-            .iter()
-            .map(|diff| {
-                let start_line = diff
-                    .start_line
-                    .and_then(|line| usize::try_from(line).ok())
-                    .unwrap_or(1);
-                json!({
-                    "path": diff.path,
-                    "diff": generate_diff_string(&diff.old_str, &diff.new_str, 4, start_line),
-                })
+    let mut diffs: Vec<serde_json::Value> = r
+        .diffs
+        .iter()
+        .map(|diff| {
+            let start_line = diff
+                .start_line
+                .and_then(|line| usize::try_from(line).ok())
+                .unwrap_or(1);
+            json!({
+                "path": diff.path,
+                "diff": generate_diff_string(&diff.old_str, &diff.new_str, 4, start_line),
             })
-            .collect::<Vec<_>>());
+        })
+        .collect();
+    diffs.extend(bash_diff_entries(&r.bash_edit_diffs));
+    if !diffs.is_empty() {
+        details["diffs"] = json!(diffs);
     }
     if !r.sent_agent_messages.is_empty() {
         details["sentAgentMessages"] = json!(
@@ -733,6 +737,48 @@ pub async fn execute_ipython(
     })
 }
 
+/// Files of a cell's bash diffs shown with their rows (Claude Code's
+/// `G9e`); the rest are counted.
+const BASH_DIFF_MAX_FILES: usize = 5;
+/// The longest bash diff shown, in rows and characters (`cqt`, `SWi`).
+const BASH_DIFF_MAX_LINES: usize = 400;
+const BASH_DIFF_MAX_CHARS: usize = 64_000;
+
+/// The `details.diffs` entries of a cell's bash diffs: `{"path", "diff",
+/// "source": "bash"}` for the first files whose diff fits the caps (the path
+/// relative to the repository), then one `{"source": "bash", "moreFiles":
+/// N}` counting every other changed file.
+fn bash_diff_entries(diffs: &[pa_bash::EditDiff]) -> Vec<serde_json::Value> {
+    let mut entries = Vec::new();
+    let mut more = 0usize;
+    for diff in diffs {
+        more += diff.more_files;
+        for file in &diff.files {
+            let text = generate_diff_string(&file.before, &file.after, 4, 1);
+            let fits = !text.is_empty()
+                && text.lines().count() <= BASH_DIFF_MAX_LINES
+                && text.chars().count() <= BASH_DIFF_MAX_CHARS;
+            if !fits || entries.len() == BASH_DIFF_MAX_FILES {
+                more += 1;
+                continue;
+            }
+            let path = file
+                .path
+                .strip_prefix(&diff.repo_root)
+                .unwrap_or(&file.path);
+            entries.push(json!({
+                "path": path.display().to_string(),
+                "diff": text,
+                "source": "bash",
+            }));
+        }
+    }
+    if more > 0 {
+        entries.push(json!({"source": "bash", "moreFiles": more}));
+    }
+    entries
+}
+
 /// The host facts of a finished cell: `bashCommands` (the finished
 /// `bash()` commands with exit codes) and `fileWrites` (the files it opened
 /// for writing), each only when non-empty; `Null` when neither is.
@@ -751,6 +797,21 @@ fn cell_host_facts(r: &ExecuteResult) -> serde_json::Value {
     }
     if !r.written_paths.is_empty() {
         facts.insert("fileWrites".to_string(), json!(r.written_paths));
+    }
+    // The files the cell's `bash()` commands changed (absolute), apart from
+    // `fileWrites`: a formatter's or generator's output is not the model's
+    // writing, so only the observers that ask for it read it.
+    let mut bash_writes: Vec<String> = Vec::new();
+    for diff in &r.bash_edit_diffs {
+        for path in &diff.changed_files {
+            let path = path.display().to_string();
+            if !bash_writes.contains(&path) {
+                bash_writes.push(path);
+            }
+        }
+    }
+    if !bash_writes.is_empty() {
+        facts.insert("bashFileWrites".to_string(), json!(bash_writes));
     }
     if facts.is_empty() {
         serde_json::Value::Null

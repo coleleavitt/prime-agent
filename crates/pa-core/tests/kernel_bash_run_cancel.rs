@@ -84,6 +84,7 @@ async fn a_cancelled_run_kills_its_command_and_settles() {
         bootstrap_code: None,
         stderr_log_path: None,
         on_background_work_settled: None,
+        bash_edit_diff: None,
     });
     manager
         .start(KernelStartOptions::default())

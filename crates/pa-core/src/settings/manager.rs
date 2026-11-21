@@ -1155,6 +1155,12 @@ impl SettingsManager {
         }
     }
 
+    /// Claude Code's `bashEditDiffEnabled`, when its settings are read and
+    /// this agent's leave the key unset.
+    pub(crate) fn claude_bash_edit_diff(&self) -> Option<bool> {
+        self.claude_layer.bash_edit_diff
+    }
+
     /// Resolved session-archiving policy: both rules are independent — a session is
     /// archived when EITHER fires; `None` on a field disables that rule.
     #[must_use]

@@ -16,6 +16,9 @@ const MAX_SESSIONS: usize = 256;
 struct Facts {
     transcript_path: Option<PathBuf>,
     permission_mode: Option<String>,
+    /// The permissions feature asks before some commands run (an `ask`
+    /// rule, or the `ask` fallback).
+    permission_prompts: bool,
     /// The `hooks` blocks the session's model-visible Claude Code skills
     /// declared, as `(skill name, hooks value)`; empty when none did.
     skill_hooks: Vec<(String, serde_json::Value)>,
@@ -80,6 +83,23 @@ pub fn session_permission_mode(session_id: &str) -> String {
         .get(session_id)
         .and_then(|facts| facts.permission_mode.clone())
         .unwrap_or_else(|| "default".to_string())
+}
+
+/// Record whether session `session_id`'s permissions ask before some
+/// commands run (an `ask` rule or the `ask` fallback); the bash edit diff's
+/// default reads it.
+pub fn set_session_permission_prompts(session_id: &str, prompts: bool) {
+    update(session_id, |facts| facts.permission_prompts = prompts);
+}
+
+/// Whether session `session_id`'s permissions ask before some commands
+/// run; `false` when nothing recorded it (no permissions feature).
+#[must_use]
+pub fn session_permission_prompts(session_id: &str) -> bool {
+    registry()
+        .facts
+        .get(session_id)
+        .is_some_and(|facts| facts.permission_prompts)
 }
 
 /// Record the `hooks` blocks declared by session `session_id`'s model-visible

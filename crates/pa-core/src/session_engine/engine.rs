@@ -396,6 +396,12 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // Captured before `settings` moves into the resource loader: the
     // default cell time limit (default 60s, `0` disables).
     let python_cell_timeout_ms = settings.get_python_cell_timeout_ms();
+    // The bash edit diff's explicit choice: the environment's, else the
+    // setting's (`None`: the permission mode decides per command).
+    let bash_edit_diff_explicit =
+        crate::settings::bash_edit_diff::resolve(settings.bash_edit_diff_setting(), |name| {
+            std::env::var(name).ok()
+        });
     let web_search_provider = settings.get_web_search_provider();
     let (mcp_skill_overrides, mcp_generic_servers, built_manager) =
         mcp_gating(&settings, &cwd, config.agent_dir.clone()).await?;
@@ -963,6 +969,13 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         sandbox.clone(),
         claude_code_env,
         config.kernel_ready_gate.clone(),
+        super::runtime_wiring::BashEditDiffSwitch {
+            explicit: bash_edit_diff_explicit,
+            on_outcome: config
+                .telemetry
+                .as_ref()
+                .map(super::telemetry::TelemetryWiring::bash_edit_diff_callback),
+        },
     );
     wiring.factory_python.bind(&provisioner);
     let mut tools = config.tools.clone();

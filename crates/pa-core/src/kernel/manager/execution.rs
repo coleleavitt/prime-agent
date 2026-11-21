@@ -265,6 +265,7 @@ impl Inner {
                 stderr,
                 result,
                 diffs: (!buffers.diffs.is_empty()).then(|| std::mem::take(&mut buffers.diffs)),
+                bash_edit_diffs: std::mem::take(&mut buffers.bash_edit_diffs),
                 attachments: (!buffers.attachments.is_empty())
                     .then(|| std::mem::take(&mut buffers.attachments)),
                 sent_agent_messages: (!buffers.sent_agent_messages.is_empty())

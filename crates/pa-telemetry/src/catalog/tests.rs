@@ -8,8 +8,10 @@ fn the_catalog_is_the_low_frequency_set() {
     // vocabulary landed at v2, the kernel telemetry bridge's skill
     // events at v3, the feature crates' adoption events at v4, the
     // Claude Code parity features' events at v5, the round-two ones at v6,
-    // the wait-handling ones at v7; v8 retired `workflow_durable_request`.
-    assert_eq!(SCHEMA_VERSION, 8);
+    // the wait-handling ones at v7; v8 retired `workflow_durable_request`;
+    // v9 added `bash_edit_diff`.
+    assert_eq!(SCHEMA_VERSION, 9);
+    assert_eq!(lookup("bash_edit_diff").map(|rule| rule.since), Some(9));
     for name in [
         "bash_sleep_refused",
         "bash_timeout_backgrounded",

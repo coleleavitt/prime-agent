@@ -151,6 +151,37 @@ impl TelemetryWiring {
     }
 }
 
+impl TelemetryWiring {
+    /// The kernel manager's `bash_edit_diff` seam: each diffed or skipped
+    /// `bash()` command becomes one event, while the opt-out switch reads
+    /// on. Counts and closed vocabularies only (never a path).
+    #[must_use]
+    pub fn bash_edit_diff_callback(&self) -> crate::kernel::shared::BashEditDiffOutcomeCallback {
+        let client = self.client.clone();
+        let execution_mode = self
+            .execution_mode
+            .clone()
+            .unwrap_or_else(|| EXECUTION_MODE_UNKNOWN.to_string());
+        let telemetry_enabled = self.telemetry_enabled.clone();
+        Arc::new(move |outcome| {
+            if !telemetry_enabled
+                .as_ref()
+                .is_none_or(|switch| (switch.enabled)())
+            {
+                return;
+            }
+            let mut properties = base_properties(&execution_mode);
+            properties.set("outcome", Value::from(outcome.outcome));
+            if let Some(reason) = outcome.skip_reason {
+                properties.set("skip_reason", Value::from(reason));
+            }
+            properties.set("files_changed", Value::from(outcome.files_changed));
+            properties.set("snapshot_ms", Value::from(outcome.snapshot_ms));
+            client.track("bash_edit_diff", properties);
+        })
+    }
+}
+
 /// What one `/context-limit` run did (the token count never reports).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextLimitAction {

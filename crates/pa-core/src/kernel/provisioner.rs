@@ -153,6 +153,8 @@ pub struct IpythonKernelProvisionerOptions {
     /// The session's OS sandbox (`sandbox` setting); `None` spawns the
     /// kernel unconfined.
     pub sandbox: Option<crate::os_sandbox::SessionSandbox>,
+    /// The bash edit diff's switch and snapshot directory (`None`: off).
+    pub bash_edit_diff: Option<crate::kernel::shared::BashEditDiffOptions>,
 }
 
 /// Why and how long one startup failed, published through the shared startup
@@ -1356,6 +1358,7 @@ async fn start_kernel_impl(
                 state_dirs: snapshot_dir.iter().cloned().chain(global_harness).collect(),
             }
         }),
+        bash_edit_diff: options.bash_edit_diff.clone(),
     });
 
     emit_startup_progress(inner, on_progress, memo, "Starting Python kernel...");

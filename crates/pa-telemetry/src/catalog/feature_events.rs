@@ -488,6 +488,49 @@ pub(super) const BASH_TIMEOUT_BACKGROUNDED: EventRule = EventRule {
     properties: &[("timeout_seconds", required(count()))],
 };
 
+/// `bash_edit_diff` (v9): one `bash()` command whose working-tree changes
+/// were diffed for display, or skipped, from the kernel manager's seam.
+/// Counts, a millisecond figure and closed vocabularies only — never a
+/// path, the command or file content.
+pub(super) const BASH_EDIT_DIFF: EventRule = EventRule {
+    name: "bash_edit_diff",
+    since: 9,
+    properties: &[
+        (
+            "outcome",
+            required(enum_rule(
+                &[
+                    "shown",
+                    "empty",
+                    "unavailable",
+                    "shared",
+                    "skipped",
+                    "unknown",
+                ],
+                "unknown",
+            )),
+        ),
+        (
+            "skip_reason",
+            optional(enum_rule(
+                &[
+                    "off",
+                    "git_operation",
+                    "not_a_repo",
+                    "given_up",
+                    "sandbox",
+                    "background",
+                    "interrupted",
+                    "unknown",
+                ],
+                "unknown",
+            )),
+        ),
+        ("files_changed", required(count())),
+        ("snapshot_ms", required(count())),
+    ],
+};
+
 /// `monitor_started` (v7): one `rlm.monitor` armed, sent through the
 /// `telemetry.emit` kernel bridge. What it follows and whether it has no
 /// timeout — never the command, the URL, the pattern or the description.

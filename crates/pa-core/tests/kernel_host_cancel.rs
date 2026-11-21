@@ -114,6 +114,7 @@ fn manager(dir: &tempfile::TempDir, host_handlers: HostRequestHandlers) -> ReplK
         bootstrap_code: None,
         stderr_log_path: None,
         on_background_work_settled: None,
+        bash_edit_diff: None,
     })
 }
 

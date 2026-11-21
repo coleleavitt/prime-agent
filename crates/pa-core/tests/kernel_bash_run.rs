@@ -40,6 +40,7 @@ async fn kernel(workspace: &std::path::Path) -> Option<ReplKernelManager> {
         snapshot: None,
         bootstrap_code: Some(build_rlm_bootstrap_code(&[])),
         stderr_log_path: None,
+        bash_edit_diff: None,
     });
     manager.start(KernelStartOptions::default()).await.unwrap();
     Some(manager)

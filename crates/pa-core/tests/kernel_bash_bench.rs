@@ -92,6 +92,7 @@ async fn kernel_bash_latency() {
         snapshot: None,
         bootstrap_code: Some(build_rlm_bootstrap_code(&[])),
         stderr_log_path: None,
+        bash_edit_diff: None,
     });
     manager.start(KernelStartOptions::default()).await.unwrap();
     // `PA_BASH_BENCH_CODE` names a file whose cell runs instead (ad-hoc probes).

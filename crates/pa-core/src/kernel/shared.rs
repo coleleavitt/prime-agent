@@ -367,6 +367,9 @@ pub struct ExecuteResult {
     pub result: Option<String>,
     /// Diffs emitted via display events, in order.
     pub diffs: Option<Vec<KernelDiffDisplay>>,
+    /// The working-tree changes of the `bash()` commands reaped while the
+    /// cell ran, in order (display only, never the model's).
+    pub bash_edit_diffs: Vec<pa_bash::EditDiff>,
     /// Media attachments emitted via display events, in order.
     pub attachments: Option<Vec<KernelAttachment>>,
     /// Agent messages sent from this cell, in order.
@@ -742,6 +745,64 @@ pub struct KernelManagerOptions {
     /// The OS sandbox the kernel process (and so everything it spawns) runs
     /// under (`sandbox` setting). `None` spawns it unconfined, as before.
     pub sandbox: Option<KernelSandbox>,
+    /// Diffs of the working-tree changes `bash()` commands make, for the
+    /// cell's display (`None`: never asked for).
+    pub bash_edit_diff: Option<BashEditDiffOptions>,
+}
+
+/// What one diffed (or skipped) `bash()` command reports to telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BashEditDiffOutcome {
+    /// `shown`, `empty`, `unavailable`, `shared` or `skipped`.
+    pub outcome: &'static str,
+    /// Why a skipped command got no diff (`git_operation`, `not_a_repo`,
+    /// `given_up`, `sandbox`, `background`, `interrupted`).
+    pub skip_reason: Option<&'static str>,
+    pub files_changed: u64,
+    pub snapshot_ms: u64,
+}
+
+/// Receives each [`BashEditDiffOutcome`] (the session's telemetry).
+pub type BashEditDiffOutcomeCallback = Arc<dyn Fn(BashEditDiffOutcome) + Send + Sync>;
+
+/// The bash edit diff's switch and state directory
+/// (`docs/design-bash-edit-diffs.md`).
+#[derive(Clone)]
+pub struct BashEditDiffOptions {
+    /// Where the private snapshot directories live (the session's scratch
+    /// root's `bash-edit-diff/`, never the model's scratchpad).
+    pub dir: std::path::PathBuf,
+    /// The setting's or the environment's explicit choice; `None` follows
+    /// the session's permission mode ([`bash_edit_diff_enabled`]).
+    pub explicit: Option<bool>,
+    pub on_outcome: Option<BashEditDiffOutcomeCallback>,
+}
+
+impl std::fmt::Debug for BashEditDiffOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BashEditDiffOptions")
+            .field("dir", &self.dir)
+            .field("explicit", &self.explicit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether session `session_id`'s commands get diffs: the explicit choice
+/// when there is one; otherwise on, except where the permissions feature
+/// asks before commands run and the mode is `default` or `acceptEdits`
+/// (Claude Code limits its default to the modes where commands run
+/// unasked: there the diff is the user's only view of what changed).
+#[must_use]
+pub fn bash_edit_diff_enabled(explicit: Option<bool>, session_id: Option<&str>) -> bool {
+    if let Some(explicit) = explicit {
+        return explicit;
+    }
+    let Some(session_id) = session_id else {
+        return true;
+    };
+    let asks = crate::features::session_permission_prompts(session_id);
+    let mode = crate::features::session_permission_mode(session_id);
+    !(asks && matches!(mode.as_str(), "default" | "acceptEdits"))
 }
 
 /// A kernel's OS sandbox: the session's policy plus the kernel's own state
