@@ -192,7 +192,7 @@ impl Fixture {
     fn assert_catalogued(&self) {
         for (name, properties) in self.events.lock().unwrap().iter() {
             let rule = pa_telemetry::lookup(name).unwrap_or_else(|| panic!("{name} is catalogued"));
-            assert_eq!(rule.since, 10, "{name}");
+            assert_eq!(rule.since, 11, "{name}");
             let mut normalized = pa_telemetry::Properties::new();
             for (key, value) in properties.as_object().unwrap() {
                 normalized.set(key, value.clone());
