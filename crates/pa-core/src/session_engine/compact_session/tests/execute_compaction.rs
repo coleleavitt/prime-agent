@@ -766,3 +766,106 @@ async fn durable_compaction_row_carries_the_ts_record() {
         .expect("compaction entry persisted");
     assert_eq!(persisted, run.entry);
 }
+
+/// A history larger than the summarizer model's window is summarized in
+/// chunks that each fit, every call after the first carrying the summary so
+/// far (the 2026-11-21 overflow compaction sent 423k tokens to a 200k model
+/// in one request and failed).
+#[tokio::test]
+async fn a_history_over_the_summarizer_window_is_summarized_in_chunks() {
+    let registration =
+        pa_ai::faux::register_faux_provider(pa_ai::faux::RegisterFauxProviderOptions {
+            models: Some(vec![pa_ai::faux::FauxModelDefinition {
+                id: "compact-60k".to_string(),
+                name: Some("Compact 60k".to_string()),
+                reasoning: Some(false),
+                input: Some(vec![pa_types::ai::ModelInput::Text]),
+                cost: None,
+                context_window: Some(60_000),
+                max_tokens: Some(4_096),
+            }]),
+            ..Default::default()
+        });
+    let model = registration.get_model();
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+    let step = {
+        let seen = seen.clone();
+        pa_ai::faux::FauxResponseStep::Factory(std::sync::Arc::new(
+            move |context: &pa_types::ai::Context,
+                  _options: Option<&pa_ai::types::StreamOptions>,
+                  _call: u64,
+                  _model: &pa_types::ai::Model| {
+                let pa_types::ai::Message::User(user) = &context.messages[0] else {
+                    panic!("expected a user request");
+                };
+                let mut seen = seen.lock().unwrap();
+                seen.push(user.content.text());
+                Ok(pa_ai::faux::faux_assistant_text_message(
+                    &format!("summary {}", seen.len()),
+                    pa_ai::faux::FauxAssistantMessageOptions::default(),
+                ))
+            },
+        ))
+    };
+    registration.set_responses(vec![step]);
+    registration.set_repeat_last_response(true);
+    let tmp = tempfile::tempdir().unwrap();
+    let mut session = SessionManager::in_memory(tmp.path());
+    // 14 turns of ~5k estimated tokens: ~70k, over the 45k a 60k window
+    // allows one request.
+    for turn in 0..14 {
+        session
+            .append_message(AgentMessage::User(pa_types::ai::UserMessage {
+                content: UserContent::Text(format!("turn {turn} {}", "w".repeat(20_000))),
+                timestamp: 0,
+                rest: Map::default(),
+            }))
+            .unwrap();
+    }
+    let outcome = execute_compaction(
+        &mut session,
+        CompactOptions {
+            model,
+            api_key: None,
+            custom_instructions: None,
+            settings: super::super::compaction::CompactionSettings {
+                keep_recent_tokens: 20,
+                reserve_tokens: 4_000,
+                max_context_tokens: None,
+                ..Default::default()
+            },
+            abort: None,
+            harness_digest: None,
+            auxiliary: None,
+            semantic_edges: None,
+            cache_prefix: None,
+            summary_delta: None,
+        },
+    )
+    .await
+    .unwrap();
+    let CompactOutcome::Ran(run) = outcome else {
+        panic!("expected the compaction to run");
+    };
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.len() >= 2, "chunked into {} calls", seen.len());
+    for (index, request) in seen.iter().enumerate() {
+        assert!(
+            (request.chars().count() as u64).div_ceil(4) <= 45_000,
+            "call {index} fits the window"
+        );
+        if index > 0 {
+            assert!(
+                request.contains(&format!("<previous-summary>\nsummary {index}\n")),
+                "call {index} carries the summary so far"
+            );
+        }
+    }
+    assert!(seen[0].contains("turn 0 ") && seen.last().unwrap().contains("turn 12 "));
+    assert!(
+        run.result
+            .summary
+            .contains(&format!("summary {}", seen.len()))
+    );
+    registration.unregister();
+}

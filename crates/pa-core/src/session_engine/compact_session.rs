@@ -34,6 +34,7 @@ use summarization::{
     turn_prefix_summary_completion_budget,
 };
 
+mod chunked;
 mod recent_state_anchor;
 
 // The re-exports keep every `compact_session::` path stable.
@@ -376,6 +377,104 @@ async fn summary_call_with_retry(
     })
 }
 
+/// The history summary for a history too large for `model`'s window in one
+/// request: one call per chunk (see [`chunked`]), each reading its chunk
+/// and the summary so far; only the last carries the recent-state anchor
+/// and streams to the live sink. `None` when one request fits, or when the
+/// window is too small to chunk into (the single request then runs and
+/// fails as before).
+async fn summarize_history_in_chunks(
+    attempt: &CompactionAttempt,
+    options: &CompactOptions<'_>,
+    bill: &SummaryBill,
+    model: &pa_types::ai::Model,
+    api_key: Option<String>,
+    summary_headers: Option<std::collections::BTreeMap<String, String>>,
+    max_tokens: u64,
+) -> anyhow::Result<Option<SummarySlice>> {
+    let reserve = options.settings.reserve_tokens;
+    let single = estimate_summary_request_tokens(
+        &attempt.history,
+        &[],
+        false,
+        attempt.previous_summary.as_deref(),
+        attempt.recent_state_anchor.as_deref(),
+        options.custom_instructions,
+        reserve,
+    );
+    if chunked::fits(model.context_window, single) {
+        return Ok(None);
+    }
+    let chars = |text: Option<&str>| text.map_or(0, |text| text.chars().count() as u64);
+    let fixed = (chars(Some(compaction_utils::SUMMARIZATION_SYSTEM_PROMPT))
+        + chars(attempt.recent_state_anchor.as_deref())
+        + chars(options.custom_instructions))
+    .div_ceil(4);
+    let Some(budget) = chunked::chunk_budget(model.context_window, fixed, max_tokens) else {
+        return Ok(None);
+    };
+    let chunks = chunked::history_chunks(&attempt.history, budget);
+    super::compaction_trace::trace(
+        "compact.summarizer_chunked",
+        &serde_json::json!({
+            "estimate": single,
+            "window": model.context_window,
+            "chunks": chunks.len(),
+            "budget": budget,
+        }),
+    );
+    tracing::info!(
+        model = %model.id,
+        window = model.context_window,
+        estimate = single,
+        chunks = chunks.len(),
+        "compaction history exceeds the summarizer's window; summarizing in chunks"
+    );
+    let mut summary = attempt.previous_summary.clone();
+    let mut usage: Option<pa_types::ai::Usage> = None;
+    let mut truncated = false;
+    let last = chunks.len().saturating_sub(1);
+    for (index, chunk) in chunks.iter().enumerate() {
+        let final_chunk = index == last;
+        let request = build_summarization_request(
+            chunk,
+            options.custom_instructions,
+            summary.as_deref(),
+            attempt
+                .recent_state_anchor
+                .as_deref()
+                .filter(|_| final_chunk),
+            reserve,
+        );
+        let slice = summary_call_with_retry(
+            bill,
+            attempt.semantic_compaction.as_ref(),
+            summary_headers.clone(),
+            model,
+            &attempt.session_id,
+            api_key.clone(),
+            max_tokens,
+            request,
+            options.summary_delta.clone().filter(|_| final_chunk),
+            "Summarization failed",
+        )
+        .await?;
+        if let Some(slice_usage) = &slice.usage {
+            match usage.as_mut() {
+                Some(total) => add_assistant_usage(total, slice_usage),
+                None => usage = Some(*slice_usage),
+            }
+        }
+        truncated |= slice.truncated;
+        summary = Some(slice.summary);
+    }
+    Ok(Some(SummarySlice {
+        summary: summary.unwrap_or_default(),
+        usage,
+        truncated,
+    }))
+}
+
 /// SUMMARIZE: run the summarizer calls with no session lock held. Each
 /// resolved call adds to `bill`, whatever the attempt's outcome.
 pub(crate) async fn summarize_attempt(
@@ -506,6 +605,19 @@ pub(crate) async fn summarize_attempt(
                 usage: None,
                 truncated: false,
             });
+        }
+        if let Some(slice) = summarize_history_in_chunks(
+            attempt,
+            options,
+            bill,
+            &model,
+            api_key.clone(),
+            summary_headers.clone(),
+            history_max_tokens,
+        )
+        .await?
+        {
+            return Ok(slice);
         }
         let request = build_summarization_request(
             &attempt.history,
