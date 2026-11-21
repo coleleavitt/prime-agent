@@ -1372,6 +1372,36 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
+    fn sweep_rlm_children_for_stop(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = pa_core::session_engine::rlm_stop::StopSweep>
+                + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            let Some(children) = &self.children else {
+                return pa_core::session_engine::rlm_stop::StopSweep::default();
+            };
+            let sweep = children
+                .sweep_for_stop(self.resume_after_stop_enabled())
+                .await;
+            if sweep.swept > 0
+                && let Some((client, session_id)) = self.delegation_telemetry()
+            {
+                pa_core::session_engine::telemetry::track_subagent_stop_sweep(
+                    &client,
+                    &session_id,
+                    sweep.swept,
+                    sweep.resumable,
+                );
+            }
+            sweep
+        })
+    }
+
     fn delete_rlm_subagent<'a>(
         &'a self,
         child_id: &'a str,

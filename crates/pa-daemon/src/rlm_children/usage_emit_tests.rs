@@ -80,6 +80,7 @@ fn record_with_file(child_id: &str, session_file: &Path) -> Arc<Mutex<ChildRecor
         last_emitted_status: None,
         rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         worktree: None,
+        stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
     }))
 }
 
@@ -260,6 +261,7 @@ async fn reseed_lists_live_ledger_children_settled_and_bills_only_after_a_delive
             &crate::rlm_ledger::RlmSubagentDisplayEntry {
                 notified: false,
                 restart_adoptions: 0,
+                stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
                 type_tag: "rlm_subagent".to_string(),
                 child_id: child_id.to_string(),
                 session_name: child_id.to_string(),

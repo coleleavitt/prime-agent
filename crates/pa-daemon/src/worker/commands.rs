@@ -8,20 +8,23 @@ use super::{
     Lane,
     PROMPT_ABORTED_BEFORE_DELIVERY,
     QueueCheckpoint,
+    QueuePriority,
     QueuedItem,
     Result,
     SIDE_QUESTION_SETTLE_TIMEOUT,
     SessionFile,
+    TurnPolicy,
     TurnSettle,
     VecDeque,
     Worker,
     clear_withdrawn_progress_note,
+    enqueue_priority,
     json,
     persist_custom_row,
     response_failure,
     response_success,
 };
-use crate::protocol::DaemonResponse;
+use crate::protocol::{DaemonResponse, SWEEP_CHILDREN_FIELD};
 use crate::session_store::SessionMessagesQuery;
 
 impl Worker {
@@ -94,8 +97,14 @@ impl Worker {
             "prompt_and_wait" => self.handle_prompt(payload, true).await,
             "steer" => self.handle_queue(payload, Lane::Steering),
             "follow_up" => self.handle_queue(payload, Lane::FollowUp),
-            "abort" => self.handle_abort(payload),
-            "abort_and_send_queued" => self.handle_abort_and_send_queued(payload),
+            "abort" => {
+                let response = self.handle_abort(payload);
+                self.sweep_children_after_stop(payload, response).await
+            }
+            "abort_and_send_queued" => {
+                let response = self.handle_abort_and_send_queued(payload);
+                self.sweep_children_after_stop(payload, response).await
+            }
             "start_side_question" => match self.require_created(command_type) {
                 Ok(()) => self.side_questions.start(payload),
                 Err(response) => response,
@@ -122,7 +131,10 @@ impl Worker {
             "get_model_catalog" => self.handle_get_model_catalog(),
             "get_queue" => self.handle_get_queue(),
             "clear_queue" => self.handle_clear_queue(),
-            "abort_and_clear_queue" => self.handle_abort_and_clear_queue(),
+            "abort_and_clear_queue" => {
+                let response = self.handle_abort_and_clear_queue();
+                self.sweep_children_after_stop(payload, response).await
+            }
             "get_last_assistant_text" => self.handle_get_last_assistant_text(),
             "get_connection_state" => self.handle_get_connection_state(),
             "get_mcp_connections" => self.handle_get_mcp_connections().await,
@@ -454,6 +466,72 @@ impl Worker {
         self.engine.abort_in_flight_turn();
         // An idle withdrawal has no turn-end event to refresh the roster.
         self.push_roster_delta();
+    }
+
+    /// The sweeping Stop (`sweepChildren: true` on an abort command, the
+    /// `stop_sweeps_children` capability): after the abort answered, end the
+    /// session's running RLM children and queue their stop notices for the
+    /// next turn. The answer gains `sweptChildren`, the count it ended, so a
+    /// caller knows the sweep ran.
+    async fn sweep_children_after_stop(
+        &self,
+        payload: &Value,
+        mut response: DaemonResponse,
+    ) -> DaemonResponse {
+        if !response.success || payload.get(SWEEP_CHILDREN_FIELD) != Some(&Value::Bool(true)) {
+            return response;
+        }
+        let sweep = self.engine.sweep_rlm_children_for_stop().await;
+        let swept = sweep.swept;
+        self.queue_stop_notices(sweep.notices);
+        let data = response.data.get_or_insert_with(|| json!({}));
+        if let Some(data) = data.as_object_mut() {
+            data.insert("sweptChildren".to_string(), json!(swept));
+        }
+        response
+    }
+
+    /// Park the stop notices on the steering lane for the next turn: unlike
+    /// a child's terminal notice (a `steer`, which resumes the queue), they
+    /// neither lift the abort's suspension nor wake the runner, so the Stop
+    /// leaves the session idle until the user writes again; that turn folds
+    /// them in at its first boundary.
+    pub(crate) fn queue_stop_notices(&self, notices: Vec<pa_types::session::CustomMessage>) {
+        if notices.is_empty() {
+            return;
+        }
+        let snapshot = {
+            let mut core = self.core.lock_or_recover();
+            for row in notices {
+                let message = match &row.content {
+                    pa_types::ai::UserContent::Text(text) => text.clone(),
+                    pa_types::ai::UserContent::Blocks(_) => String::new(),
+                };
+                enqueue_priority(
+                    &mut core.steering,
+                    QueuedItem {
+                        priority: QueuePriority::Background,
+                        preview: None,
+                        message,
+                        custom_message: Some(crate::session_commands::custom_message_value(&row)),
+                        agent_message: None,
+                        queue_key: None,
+                        admission_id: None,
+                        images: Vec::new(),
+                        done: None,
+                        queue_visible: true,
+                        policy: TurnPolicy::Injected,
+                        forced_batch: false,
+                        traceparent: None,
+                    },
+                );
+            }
+            Self::snapshot_locked(&core)
+        };
+        self.checkpoint_queue(QueueCheckpoint::Admitted {
+            operation: "steer_queued",
+        });
+        let _ = self.emit_action_update(&snapshot);
     }
 
     fn handle_abort(&self, payload: &Value) -> DaemonResponse {

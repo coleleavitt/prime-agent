@@ -25,9 +25,9 @@
 //! (v4-7) with the dormant Workflow V2 host, and the removed RLM
 //! delegation token budget's `rlm_token_budget` (`agent started`) and
 //! `rlm_token_budget_refusal_count` (`agent session ended`) properties;
-//! schema version 9 adds `bash_edit_diff`: new
-//! or retired event vocabulary bumps the version, additive property changes
-//! do not.
+//! schema version 9 adds `bash_edit_diff`, 10 the resume-after-Stop events
+//! (`subagent_stop_sweep`, `subagent_resume_after_stop`): new or retired
+//! event vocabulary bumps the version, additive property changes do not.
 //!
 //! [`sanitize`] is the platform adjust layer: before a batch reaches any
 //! sink, every catalogued event's properties are normalized against its
@@ -73,6 +73,8 @@ use self::feature_events::{
     RAVO_GATE_DECISION,
     RAVO_RUN,
     SESSION_ARCHIVED,
+    SUBAGENT_RESUME_AFTER_STOP,
+    SUBAGENT_STOP_SWEEP,
     TOOLFORGE_PUBLISH,
     VISION_READ,
     WEB_FETCH,
@@ -108,11 +110,12 @@ use self::tui_events::{TUI_EXIT, TUI_IMAGE_FALLBACK, TUI_IPYTHON_BASH_RENDERED};
 /// `advisor_ask`) landed, to 6 when `lsp_session` landed, and to 7 when
 /// the wait-handling events (`bash_sleep_refused`,
 /// `bash_timeout_backgrounded`, `monitor_started`) landed, and to 8 when
-/// `workflow_durable_request` was retired, and to 9 when `bash_edit_diff`
-/// landed — new or retired event
+/// `workflow_durable_request` was retired, to 9 when `bash_edit_diff`
+/// landed, and to 10 when the resume-after-Stop events
+/// (`subagent_stop_sweep`, `subagent_resume_after_stop`) landed — new or retired event
 /// vocabulary bumps the version (the #2117 precedent); additive property
 /// changes alone do not.
-pub const SCHEMA_VERSION: u64 = 9;
+pub const SCHEMA_VERSION: u64 = 10;
 
 // ---------------------------------------------------------------------------
 // Rule kinds
@@ -673,6 +676,8 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &BASH_TIMEOUT_BACKGROUNDED,
         &MONITOR_STARTED,
         &BASH_EDIT_DIFF,
+        &SUBAGENT_STOP_SWEEP,
+        &SUBAGENT_RESUME_AFTER_STOP,
         &PLAN_MODE_TOGGLED,
         &WORKFLOW_RUN_AGENT,
         &OBSERVABILITY_COMMAND_USED,

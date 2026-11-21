@@ -417,6 +417,10 @@ pub fn default_server_capabilities() -> Vec<DaemonServerCapability> {
                 // the `prompt_suggestion` event, and the summaries' `aiTitle` /
                 // `blockedOn`.
                 SIDE_UX_CAPABILITY,
+                // `sweepChildren: true` on `abort`, `abort_and_send_queued`
+                // and `abort_and_clear_queue`: the Stop also ends the
+                // session's running RLM children (`/stop`).
+                STOP_SWEEPS_CHILDREN_CAPABILITY,
             ]
             .iter()
             .map(std::string::ToString::to_string),
@@ -435,6 +439,14 @@ pub fn default_server_capabilities() -> Vec<DaemonServerCapability> {
 /// `prompt_suggestion` worker event, and the summaries' `aiTitle` and
 /// `blockedOn` fields.
 pub const SIDE_UX_CAPABILITY: &str = "side_ux";
+
+/// The server capability behind the abort commands' `sweepChildren` field:
+/// a Stop that also ends the session's running RLM children.
+pub const STOP_SWEEPS_CHILDREN_CAPABILITY: &str = "stop_sweeps_children";
+
+/// The abort commands' field asking for the sweep (see
+/// [`STOP_SWEEPS_CHILDREN_CAPABILITY`]).
+pub const SWEEP_CHILDREN_FIELD: &str = "sweepChildren";
 
 /// The server capability behind `list_external_sessions` and
 /// `import_external_session`.

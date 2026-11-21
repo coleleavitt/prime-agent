@@ -82,6 +82,20 @@ impl SupervisorChildSessionsInner {
 
         let children = self.children.lock().await.clone();
         for record in &children {
+            // An explicit cancel after a sweeping Stop makes the stop final
+            // (Claude Code's `closed` set): the child is no longer resumable.
+            let closed = {
+                let mut row = record.lock().await;
+                (row.rlm_child_id == child_id && !row.run.is_running() && row.stop.swept_by_stop)
+                    .then(|| {
+                        row.stop.close();
+                        row.stop
+                    })
+            };
+            if let Some(stop) = closed {
+                self.persist_stop_marker(record, stop).await;
+                return true;
+            }
             let claim = {
                 let mut record = record.lock().await;
                 // A fruitless match keeps walking: child ids are only
@@ -103,54 +117,16 @@ impl SupervisorChildSessionsInner {
             let Some((notice_was_delivered, active_session_id)) = claim else {
                 continue;
             };
-            self.emit_child_update(record).await;
-            // Capture before the abort: the completed turns' usage (the
-            // aborted turn's partial row folds nowhere) must not die with
-            // the run.
-            self.emit_child_usage(record).await;
-            let abort = DaemonCommand::Abort {
-                id: None,
-                active_session_id: active_session_id.clone(),
-                rest: Map::default(),
-            };
-            let abort_result = self
-                .command_by(&abort, deadline, 1_000)
-                .await
-                .with_context(|| format!("abort RLM child session {active_session_id}"));
-            // The cancel line records the confirmed effect only (nano-rlm
-            // #202 records after its `terminate`): an abort that reached
-            // the child, or one whose session is already gone (a dead
-            // child is cancelled), leaves the line; a real abort failure
-            // keeps the edge absent, so a later successful cancel of the
-            // still-running child can still record it (the dedup never saw
-            // the failed attempt).
-            let cancelled_confirmed = abort_result.is_ok()
-                || abort_result
-                    .as_ref()
-                    .err()
-                    .is_some_and(|error| unknown_session(error).is_some());
-            if cancelled_confirmed {
-                self.record_child_cancelled(record, ChildCancelledReason::UserCancel)
-                    .await;
-            } else {
-                // The abort was refused for a real reason: the child never
-                // got the command, so undo the whole pre-abort claim — the
-                // row stays live, the terminal notice stays owed, and no
-                // settle hook fires (a still-running child must not open
-                // the quiescence barrier or release an owed continuation).
-                // A later confirmed cancel (a retry, a close, a delete) can
-                // then still record the parent -> child edge. The notice
-                // claim restores its PRE-cancel value: a watcher that had
-                // already claimed the terminal notice keeps the claim, and
-                // an unclaimed one stays owed exactly once.
-                let mut row = record.lock().await;
-                row.run.apply(RunEvent::CancelRefused);
-                row.notice_delivered = notice_was_delivered;
-                drop(row);
-                // The pre-abort update published `cancelled`; publish the
-                // restored live row so subscribers do not keep showing a
-                // child that is still running as cancelled.
-                self.emit_child_update(record).await;
+            let confirmed = self
+                .abort_claimed_run(
+                    record,
+                    &active_session_id,
+                    Map::default(),
+                    notice_was_delivered,
+                    deadline,
+                )
+                .await;
+            if !confirmed {
                 // The wire contract answers the confirmed effect: the
                 // child never got the command, so the cancel did not
                 // happen — the user sees `cancelled: false` and can retry.
@@ -160,6 +136,71 @@ impl SupervisorChildSessionsInner {
             self.fire_settle_hook(record).await;
             return true;
         }
+        false
+    }
+
+    /// Abort one claimed run's worker (the claim already settled the row
+    /// `cancelled` and took the notice): publish the row and capture the
+    /// usage first, then send the abort with `rest` and record the cancel
+    /// edge once it is confirmed. A refused abort is undone wholesale (see
+    /// [`Self::cancel_child_run`]) and answers `false`.
+    pub(super) async fn abort_claimed_run(
+        &self,
+        record: &Arc<Mutex<ChildRecord>>,
+        active_session_id: &str,
+        rest: Map<String, serde_json::Value>,
+        notice_was_delivered: bool,
+        deadline: Instant,
+    ) -> bool {
+        self.emit_child_update(record).await;
+        // Capture before the abort: the completed turns' usage (the
+        // aborted turn's partial row folds nowhere) must not die with
+        // the run.
+        self.emit_child_usage(record).await;
+        let abort = DaemonCommand::Abort {
+            id: None,
+            active_session_id: active_session_id.to_string(),
+            rest,
+        };
+        let abort_result = self
+            .command_by(&abort, deadline, 1_000)
+            .await
+            .with_context(|| format!("abort RLM child session {active_session_id}"));
+        // The cancel line records the confirmed effect only (nano-rlm
+        // #202 records after its `terminate`): an abort that reached
+        // the child, or one whose session is already gone (a dead
+        // child is cancelled), leaves the line; a real abort failure
+        // keeps the edge absent, so a later successful cancel of the
+        // still-running child can still record it (the dedup never saw
+        // the failed attempt).
+        let cancelled_confirmed = abort_result.is_ok()
+            || abort_result
+                .as_ref()
+                .err()
+                .is_some_and(|error| unknown_session(error).is_some());
+        if cancelled_confirmed {
+            self.record_child_cancelled(record, ChildCancelledReason::UserCancel)
+                .await;
+            return true;
+        }
+        // The abort was refused for a real reason: the child never
+        // got the command, so undo the whole pre-abort claim — the
+        // row stays live, the terminal notice stays owed, and no
+        // settle hook fires (a still-running child must not open
+        // the quiescence barrier or release an owed continuation).
+        // A later confirmed cancel (a retry, a close, a delete) can
+        // then still record the parent -> child edge. The notice
+        // claim restores its PRE-cancel value: a watcher that had
+        // already claimed the terminal notice keeps the claim, and
+        // an unclaimed one stays owed exactly once.
+        let mut row = record.lock().await;
+        row.run.apply(RunEvent::CancelRefused);
+        row.notice_delivered = notice_was_delivered;
+        drop(row);
+        // The pre-abort update published `cancelled`; publish the
+        // restored live row so subscribers do not keep showing a
+        // child that is still running as cancelled.
+        self.emit_child_update(record).await;
         false
     }
 
@@ -726,6 +767,10 @@ fn ledger_child_records(
             last_emitted_status: None,
             rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             worktree: None,
+            stop: display
+                .as_ref()
+                .map(|display| display.stop)
+                .unwrap_or_default(),
         });
     }
     records

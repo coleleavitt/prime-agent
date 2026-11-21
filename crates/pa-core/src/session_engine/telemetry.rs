@@ -50,6 +50,8 @@ pub use track::{
     track_image_delegation,
     track_model_refused,
     track_sessions_archived,
+    track_subagent_resume_after_stop,
+    track_subagent_stop_sweep,
     track_vision_read,
     track_worker_adoption,
     track_worker_children_closed,

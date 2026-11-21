@@ -3101,6 +3101,7 @@ fn an_already_settled_child_never_re_scores_as_an_unreachable_error() {
         last_emitted_status: None,
         rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         worktree: None,
+        stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
     };
     // A running child that goes unreachable is the error class.
     assert!(super::lifecycle::should_mark_error(&base()));
@@ -3688,6 +3689,7 @@ async fn the_unreachable_give_up_skips_the_exit_capture_when_a_capture_stands() 
         rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         interrupted: false,
         worktree: None,
+        stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
     }));
     let claimed = sessions
         .inner
@@ -3761,6 +3763,7 @@ async fn a_reseed_adopts_a_still_running_child_up_to_the_restart_cap_but_never_a
                 created_at: 1234,
                 restart_adoptions: adoptions,
                 notified,
+                stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
             },
         )
         .unwrap();
@@ -3899,6 +3902,7 @@ async fn a_delivered_failure_notice_marks_the_childs_display_notified() {
         created_at: 1234,
         restart_adoptions: 0,
         notified: false,
+        stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
     };
     crate::rlm_ledger::write_rlm_subagent_display(&display).unwrap();
     sessions.notify_turn_done();
@@ -3920,3 +3924,6 @@ fn a_close_takes_over_a_delete_interrupted_before_its_kill_outcome() {
     assert!(retirement.apply(RetirementEvent::BeginClose));
     assert!(retirement.closed_by_parent());
 }
+
+/// The sweeping Stop (`stop_sweep`) over this module's fake supervisor.
+mod stop_sweep_tests;

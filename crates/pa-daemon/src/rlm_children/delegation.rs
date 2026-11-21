@@ -191,6 +191,7 @@ impl SupervisorChildSessionsInner {
             last_emitted_status: None,
             answer_text: None,
             worktree: None,
+            stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
         }));
         self.children.lock().await.push(Arc::clone(&record));
         self.refresh_running().await;

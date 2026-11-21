@@ -78,6 +78,11 @@ pub struct RlmSubagentDisplayEntry {
     /// run again, so it never notifies twice.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notified: bool,
+    /// What a sweeping Stop left on the child (`stoppedByUser`,
+    /// `sweptByStop`, `userStopCount`; absent until a Stop): a restarted
+    /// parent relists a swept child as still resumable.
+    #[serde(flatten)]
+    pub stop: pa_core::session_engine::rlm_stop::StopMarker,
 }
 
 #[expect(

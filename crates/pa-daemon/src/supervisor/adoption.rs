@@ -793,6 +793,7 @@ impl Supervisor {
         let display = crate::rlm_ledger::RlmSubagentDisplayEntry {
             notified: false,
             restart_adoptions: 0,
+            stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
             type_tag: "rlm_subagent".to_string(),
             child_id,
             session_name,

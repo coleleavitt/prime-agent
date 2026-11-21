@@ -757,6 +757,7 @@ fn display_entries_round_trip_and_tombstones_stick() {
     let entry = RlmSubagentDisplayEntry {
         notified: false,
         restart_adoptions: 0,
+        stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
         type_tag: "rlm_subagent".into(),
         child_id: "sub-1".into(),
         session_name: "w".into(),
@@ -787,6 +788,7 @@ fn display_entry_file_is_owner_only() {
     let entry = RlmSubagentDisplayEntry {
         notified: false,
         restart_adoptions: 0,
+        stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
         type_tag: "rlm_subagent".into(),
         child_id: "sub-1".into(),
         session_name: "w".into(),

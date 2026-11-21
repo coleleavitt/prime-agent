@@ -549,6 +549,46 @@ pub(super) const MONITOR_STARTED: EventRule = EventRule {
     ],
 };
 
+/// `subagent_stop_sweep` (v9): one sweeping Stop (`/stop`, the ACP stop)
+/// ended the session's running RLM children. The parent session's id, how
+/// many it ended and whether `resumeAfterStop` left them resumable — never
+/// child ids, names or tasks.
+pub(super) const SUBAGENT_STOP_SWEEP: EventRule = EventRule {
+    name: "subagent_stop_sweep",
+    since: 10,
+    properties: &[
+        ("session_id", required(uuid())),
+        ("swept", required(count())),
+        ("resumable", required(boolean())),
+    ],
+};
+
+/// `subagent_resume_after_stop` (v9): the parent's model sent a message to
+/// a child a sweeping Stop ended. The parent session's id and the outcome
+/// (`resumed`, or the refusal code) only.
+pub(super) const SUBAGENT_RESUME_AFTER_STOP: EventRule = EventRule {
+    name: "subagent_resume_after_stop",
+    since: 10,
+    properties: &[
+        ("session_id", required(uuid())),
+        (
+            "outcome",
+            required(enum_rule(
+                &[
+                    "resumed",
+                    "not_main",
+                    "not_live",
+                    "not_typed",
+                    "check_failed",
+                    "not_resumable",
+                    "changed_in_set_up",
+                ],
+                "check_failed",
+            )),
+        ),
+    ],
+};
+
 /// `workflow_run_agent` (v4): one Workflow V1 `workflow.run_agent` kernel
 /// host request settled by the host (the fork's `pa-workflow` feature).
 /// Terminal classification, timing, and token totals only — never the

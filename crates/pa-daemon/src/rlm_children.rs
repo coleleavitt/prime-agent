@@ -37,6 +37,7 @@ use pa_core::session_engine::rlm_notices::{
     create_rlm_child_failure_message_with,
     create_rlm_child_terminal_notice_with,
 };
+use pa_core::session_engine::rlm_stop::StopMarker;
 use pa_core::session_engine::rlm_usage::{RlmChildUsageReport, RlmChildUsageSink};
 use pa_types::daemon::{DaemonCommand, DaemonSessionLifecycle, PromptInput};
 use pa_types::session::CustomMessage;
@@ -279,6 +280,9 @@ struct ChildRecord {
     /// The git worktree the child runs in (`isolation="worktree"`): its
     /// notices name it, and the delete removes it when it holds no work.
     worktree: Option<pa_core::worktree::Worktree>,
+    /// What sweeping Stops left on the child ([`StopMarker`]), mirrored
+    /// to its display file so a restarted parent relists it.
+    stop: StopMarker,
 }
 
 impl ChildRecord {
@@ -863,6 +867,7 @@ impl SupervisorChildSessions {
                 last_emitted_status: None,
                 answer_text: None,
                 worktree: None,
+                stop: StopMarker::default(),
             })));
     }
 
@@ -910,6 +915,7 @@ impl SupervisorChildSessions {
                 last_emitted_status: None,
                 rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
                 worktree: None,
+                stop: StopMarker::default(),
             })));
     }
 
@@ -1308,6 +1314,7 @@ mod lifecycle;
 mod registry;
 mod retirement;
 mod run_state;
+mod stop_sweep;
 mod usage;
 
 pub(crate) use delegation::{ImageDelegationOutcome, ImageDelegationRequest};

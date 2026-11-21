@@ -70,6 +70,32 @@ pub fn track_image_delegation(client: &TelemetryClient, session_id: &str, outcom
     client.track("image delegation", properties);
 }
 
+/// Track one sweeping Stop that ended RLM children (`subagent_stop_sweep`,
+/// schema v9): the parent session's id, how many children it ended and
+/// whether it left them resumable — never child ids or names.
+pub fn track_subagent_stop_sweep(
+    client: &TelemetryClient,
+    session_id: &str,
+    swept: usize,
+    resumable: bool,
+) {
+    let mut properties = base_properties("daemon");
+    properties.set("session_id", Value::from(session_id));
+    properties.set("swept", Value::from(swept));
+    properties.set("resumable", Value::from(resumable));
+    client.track("subagent_stop_sweep", properties);
+}
+
+/// Track one attempt to resume a swept RLM child
+/// (`subagent_resume_after_stop`, schema v9): the parent session's id and
+/// the outcome (`resumed` or the refusal code) only.
+pub fn track_subagent_resume_after_stop(client: &TelemetryClient, session_id: &str, outcome: &str) {
+    let mut properties = base_properties("daemon");
+    properties.set("session_id", Value::from(session_id));
+    properties.set("outcome", Value::from(outcome));
+    client.track("subagent_resume_after_stop", properties);
+}
+
 /// Track one `vision.read` request's outcome (`vision read`, schema v4):
 /// the reading parent session's id, the outcome, and the image count only —
 /// never the question, the reading, or a model id.

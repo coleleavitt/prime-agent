@@ -901,20 +901,38 @@ async fn run_cancel_stop(
     let _ = stop.done.send(true);
 }
 
-/// TS `stopSessionWork`: abort the worker's running and queued work, stop
-/// the owned admission (a prompt sent before the stop but committed after
-/// the abort), wait the idle, then cancel the RLM children.
+/// TS `stopSessionWork`: abort the worker's running and queued work with
+/// the sweeping Stop (the worker ends its running RLM children and queues
+/// their stop notices), stop the owned admission (a prompt sent before the
+/// stop but committed after the abort), wait the idle, then cancel the
+/// RLM children one by one when the worker did not sweep them (a worker
+/// older than the `sweepChildren` field).
 async fn stop_session_work(
     link: &Arc<DaemonLink>,
     daemon_session_id: &str,
     admission_id: Option<&str>,
 ) -> anyhow::Result<()> {
-    link.request_ok(DaemonCommand::AbortAndClearQueue {
-        id: None,
-        active_session_id: daemon_session_id.to_string(),
-        rest: Map::default(),
-    })
-    .await?;
+    let response = link
+        .request(DaemonCommand::AbortAndClearQueue {
+            id: None,
+            active_session_id: daemon_session_id.to_string(),
+            rest: Map::from_iter([(
+                crate::protocol::SWEEP_CHILDREN_FIELD.to_string(),
+                Value::Bool(true),
+            )]),
+        })
+        .await?;
+    if !response.success {
+        anyhow::bail!(
+            response
+                .error
+                .unwrap_or_else(|| "abort_and_clear_queue failed".to_string())
+        );
+    }
+    let swept = response
+        .data
+        .as_ref()
+        .is_some_and(|data| data.get("sweptChildren").is_some());
     if let Some(admission_id) = admission_id {
         cancel_owned_admission(link, daemon_session_id, admission_id).await;
     }
@@ -925,6 +943,9 @@ async fn stop_session_work(
         rest: Map::default(),
     })
     .await?;
+    if swept {
+        return Ok(());
+    }
     cancel_outstanding_rlm_children(link, daemon_session_id).await
 }
 

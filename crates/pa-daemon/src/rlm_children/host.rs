@@ -327,6 +327,7 @@ impl RlmSubagentHost for SupervisorChildSessions {
                     last_emitted_status: None,
                     rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
                     worktree: request.worktree.clone(),
+                    stop: pa_core::session_engine::rlm_stop::StopMarker::default(),
                 };
                 let record = Arc::new(Mutex::new(record));
                 this.children.lock().await.push(Arc::clone(&record));

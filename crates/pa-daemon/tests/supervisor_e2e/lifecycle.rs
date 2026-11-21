@@ -74,6 +74,7 @@ fn supervisor_end_to_end_scripted_session_lifecycle() {
             "rewind",
             "prompt_history",
             "side_ux",
+            "stop_sweeps_children",
         ])
     );
 

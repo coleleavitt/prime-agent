@@ -578,6 +578,22 @@ pub trait SessionEngine: Send + Sync {
         Box::pin(async { false })
     }
 
+    /// End every running RLM child for a sweeping Stop (`sweepChildren` on
+    /// an abort command): the engine reads the `resumeAfterStop` switch and
+    /// answers the stop notices for the parent's next turn. Engines without
+    /// children sweep nothing.
+    fn sweep_rlm_children_for_stop(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = pa_core::session_engine::rlm_stop::StopSweep>
+                + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async { pa_core::session_engine::rlm_stop::StopSweep::default() })
+    }
+
     /// Delete one inactive RLM child by id (TS `deleteInactiveRlmSubagent`).
     /// Outcomes are TS-verbatim (`"deleted"` | `"not_found"` | `"running"`).
     fn delete_rlm_subagent<'a>(

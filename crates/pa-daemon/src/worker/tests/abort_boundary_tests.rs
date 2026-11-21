@@ -49,6 +49,62 @@ async fn abort_suspends_plain_prompts_until_steer_resumes() {
     assert!(plain.success, "still suspended after steer: {plain:?}");
 }
 
+/// A sweeping Stop's notices wait for the user's next prompt: unlike a
+/// child's terminal notice (a `steer`, which resumes the queue and would
+/// start a turn nobody asked for), they keep the abort's suspension, and
+/// the next typed turn delivers them.
+#[tokio::test]
+async fn stop_notices_wait_for_the_next_prompt() {
+    let worker = created_dispatch_worker().await;
+    let aborted = worker.dispatch("abort", &json!({})).await;
+    assert!(aborted.success, "abort failed: {aborted:?}");
+    worker.queue_stop_notices(vec![
+        pa_core::session_engine::rlm_notices::create_rlm_child_terminal_notice(
+            &pa_core::session_engine::rlm_notices::RlmChildTerminalNotice::Stopped {
+                child_id: "sub-1".to_string(),
+                session_name: "lane".to_string(),
+                resumable: true,
+                unread_messages: false,
+            },
+            1,
+        ),
+    ]);
+    {
+        let core = worker.core.lock_or_recover();
+        assert!(core.queued_input_suspended, "the notice lifted the abort");
+        assert_eq!(core.steering.len(), 1);
+    }
+    let rejected = worker
+        .dispatch(
+            "prompt",
+            &json!({ "activeSessionId": "suspension-session", "message": "hi" }),
+        )
+        .await;
+    assert_eq!(rejected.error.as_deref(), Some(QUEUED_INPUT_SUSPENDED));
+    let typed = worker
+        .dispatch(
+            "prompt_and_wait",
+            &json!({
+                "activeSessionId": "suspension-session",
+                "message": "carry on",
+                "streamingBehavior": "steer"
+            }),
+        )
+        .await;
+    assert!(typed.success, "typed prompt not admitted: {typed:?}");
+    let idle = worker
+        .dispatch(
+            "wait_for_idle",
+            &json!({ "activeSessionId": "suspension-session" }),
+        )
+        .await;
+    assert!(idle.success, "{idle:?}");
+    assert!(
+        worker.core.lock_or_recover().steering.is_empty(),
+        "the typed turn delivers the notice"
+    );
+}
+
 #[tokio::test]
 async fn compact_suspends_and_resume_queue_clears() {
     let worker = created_dispatch_worker().await;
