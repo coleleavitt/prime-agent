@@ -332,7 +332,17 @@ pub async fn complete_forked(
     if state.model == pa_agent::types::Model::unknown() {
         anyhow::bail!("Select a model first");
     }
-    let mut messages = state.messages;
+    // The conversation as the agent loop sends it: the session's request
+    // transform (the context manager's folds and drops) applies first. Sent
+    // raw, a session the loop kept at 280k tokens reached the provider at
+    // 1.33M and every prompt suggestion and recap failed "prompt is too
+    // long" (2026-11-20).
+    let mut messages = match parent.transform_context() {
+        Some(transform) => {
+            transform(state.messages, pa_agent::abort::AbortSignal::default()).await?
+        }
+        None => state.messages,
+    };
     messages.push(pa_agent::types::AgentMessage::Standard(Message::User(
         pa_agent::types::UserMessage {
             content: pa_agent::types::UserContent::Text(prompt.to_string()),

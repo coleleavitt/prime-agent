@@ -127,6 +127,15 @@ impl Agent {
         self.inner.session_id.as_deref()
     }
 
+    /// The transform the agent loop applies to the messages before every
+    /// model request (context pruning, injection). A side call that sends
+    /// the agent's conversation applies it too, so it sends what the loop
+    /// would send.
+    #[must_use]
+    pub fn transform_context(&self) -> Option<crate::agent_loop::TransformContextFn> {
+        self.inner.transform_context.clone()
+    }
+
     pub async fn state(&self) -> AgentStateSnapshot {
         let shared = self.inner.shared.lock().await;
         AgentStateSnapshot {

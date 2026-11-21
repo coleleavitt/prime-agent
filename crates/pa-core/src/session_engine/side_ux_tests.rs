@@ -415,3 +415,48 @@ fn the_filter_matches_claude_codes_suppression_reasons() {
         assert_eq!(suggestion_rejection(suggestion), expected, "{suggestion:?}");
     }
 }
+
+/// The 2026-11-20 overflow: a forked side call sent the parent's raw
+/// messages, skipping the session's request transform (the context
+/// manager's folds and drops), so a conversation the loop kept at 280k
+/// tokens reached the provider at 1.33M and every recap and suggestion
+/// failed "prompt is too long". A forked call sends what the loop sends.
+#[tokio::test]
+async fn a_forked_side_call_sends_the_transformed_conversation() {
+    let provider = Arc::new(ScriptedProvider::new(test_model()));
+    provider.push_text_turn("<suggestion>run the tests</suggestion>");
+    // The transform keeps only the newest two messages, like a context
+    // manager that folded everything older.
+    let keep_last_two: pa_agent::agent_loop::TransformContextFn = Arc::new(|messages, _signal| {
+        Box::pin(async move {
+            let skip = messages.len().saturating_sub(2);
+            Ok(messages.into_iter().skip(skip).collect())
+        })
+    });
+    let agent = Arc::new(Agent::new(AgentOptions {
+        initial_state: AgentInitialState {
+            system_prompt: Some("the session prompt".to_string()),
+            model: Some(test_model()),
+            thinking_level: None,
+            tools: None,
+            messages: Some(vec![
+                user("an old task the context manager folded"),
+                assistant("old work", StopReason::Stop),
+                user("fix the bug and run tests"),
+                assistant("the bug is fixed", StopReason::Stop),
+            ]),
+        },
+        stream_fn: Some(provider.stream_fn()),
+        transform_context: Some(keep_last_two),
+        ..Default::default()
+    }));
+    prompt_suggestion(&agent, &provider.stream_fn(), "side-ux-transform")
+        .await
+        .unwrap();
+    let sent = &provider.calls()[0].messages;
+    // The two kept messages plus the side call's own prompt.
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    let text = format!("{sent:?}");
+    assert!(!text.contains("an old task the context manager folded"));
+    assert!(text.contains("fix the bug and run tests"));
+}
