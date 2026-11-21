@@ -646,6 +646,41 @@ fn edit_diffs_collapse_to_a_file_summary_line_in_overview() {
 }
 
 #[test]
+fn bash_diffs_show_their_source_on_the_summary_line() {
+    let card = cell_card(
+        "await bash('cargo fmt')",
+        json!({
+            "status": "ok",
+            "durationMs": 5,
+            "diffs": [
+                { "path": "src/app.py", "diff": "-10 x = 1\n+10 x = 2" },
+                { "path": "src/lib.rs", "diff": "-1 a\n+1 b\n+2 c", "source": "bash" },
+                { "source": "bash", "moreFiles": 3 },
+            ],
+        }),
+        false,
+        false,
+    );
+    let lines = render(
+        &card,
+        0,
+        Detail::Overview,
+        Detail::Overview,
+        &theme(),
+        60,
+        true,
+    );
+    assert_eq!(
+        trimmed_rows(&lines),
+        vec![
+            "    \u{2570}\u{2500} src/app.py +1 -1".to_string(),
+            "    \u{2570}\u{2500} src/lib.rs +2 -1 (bash)".to_string(),
+            "    \u{2570}\u{2500} \u{2026} and 3 more files changed".to_string(),
+        ]
+    );
+}
+
+#[test]
 fn edit_diffs_expand_to_numbered_rows_in_details() {
     let card = edit_cell_card();
     let lines = render(

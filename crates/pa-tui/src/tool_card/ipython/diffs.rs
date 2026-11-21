@@ -1,5 +1,7 @@
 //! Edit diffs in the cell card: one `╰─ <path> +N -M` summary line per edited file, always
-//! shown, and the numbered diff rows when edit diffs are expanded. Each `details.diffs` entry
+//! shown (`+N -M (bash)` for a file a `bash()` command changed, and one `… and N more files
+//! changed` row for the command's files not listed), and the numbered diff rows when edit
+//! diffs are expanded. Each `details.diffs` entry
 //! carries pa-core's edit-tool diff text, so the card only splits it into rows.
 //!
 //! Syntax colors (Codex's `diff_render`): when a highlighter knows the file's language
@@ -27,6 +29,8 @@ use crate::width::{
 
 const SUMMARY_PREFIX: &str = "    \u{2570}\u{2500} ";
 const DIFF_INDENT: &str = " ";
+/// The summary line's mark for a change a `bash()` command made.
+const BASH_LABEL: &str = " (bash)";
 /// The largest hunk stream (bytes of joined row text) that gets syntax colors.
 const MAX_HUNK_BYTES: usize = 64 * 1024;
 /// The most rows a highlighted hunk may have.
@@ -34,7 +38,9 @@ const MAX_HUNK_ROWS: usize = 2_000;
 /// A hunk with a longer row (minified code, data) keeps the single code color.
 const MAX_LINE_BYTES: usize = 4 * 1024;
 
-/// Edits grouped by path in first-seen order, after a spacer row when code is shown.
+/// Edits grouped by path (and source) in first-seen order, after a spacer row when code is
+/// shown. A `bash()` command's changes (`source: "bash"`) name their source on the summary
+/// line, and the files counted in their `moreFiles` entries close the list in one row.
 pub(super) fn render_diffs(
     lines: &mut RowOutput,
     diffs: &[Value],
@@ -43,34 +49,60 @@ pub(super) fn render_diffs(
     theme: &Theme,
     width: usize,
 ) {
-    let mut by_path: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut by_path: Vec<(&str, bool, Vec<&str>)> = Vec::new();
+    let mut more_files = 0u64;
     for entry in diffs {
+        let bash = entry.get("source").and_then(Value::as_str) == Some("bash");
+        if bash && let Some(more) = entry.get("moreFiles").and_then(Value::as_u64) {
+            more_files = more_files.saturating_add(more);
+        }
         let (Some(path), Some(diff)) = (
             entry.get("path").and_then(Value::as_str),
             entry.get("diff").and_then(Value::as_str),
         ) else {
             continue;
         };
-        match by_path.iter_mut().find(|(seen, _)| *seen == path) {
-            Some((_, edits)) => edits.push(diff),
-            None => by_path.push((path, vec![diff])),
+        match by_path
+            .iter_mut()
+            .find(|(seen, seen_bash, _)| *seen == path && *seen_bash == bash)
+        {
+            Some((_, _, edits)) => edits.push(diff),
+            None => by_path.push((path, bash, vec![diff])),
         }
     }
-    if by_path.is_empty() {
+    if by_path.is_empty() && more_files == 0 {
         return;
     }
     if has_code {
         lines.push(|| vec![Span::raw(" ")]);
     }
-    for (path, edits) in &by_path {
-        render_file(lines, path, edits, expanded, theme, width);
+    for (path, bash, edits) in &by_path {
+        render_file(lines, path, *bash, edits, expanded, theme, width);
     }
+    if more_files > 0 {
+        lines.push(|| more_files_line(more_files, theme, width));
+    }
+}
+
+/// `╰─ … and N more files changed`: the bash changes not listed one by one.
+fn more_files_line(count: u64, theme: &Theme, width: usize) -> Line {
+    let dim = theme.fg_style(ThemeColor::Dim);
+    let noun = if count == 1 { "file" } else { "files" };
+    let row: Line = vec![
+        Span::styled(SUMMARY_PREFIX, dim),
+        Span::styled(
+            format!("\u{2026} and {count} more {noun} changed"),
+            theme.fg_style(ThemeColor::Muted),
+        ),
+    ];
+    truncate_line(&row, width.max(1), "")
 }
 
 /// The summary line, then (expanded) each edit's rows with a `⋮` separator between edits.
 fn render_file(
     lines: &mut RowOutput,
     path: &str,
+    bash: bool,
     edits: &[&str],
     expanded: bool,
     theme: &Theme,
@@ -84,7 +116,7 @@ fn render_file(
             removed += 1;
         }
     }
-    lines.push(|| summary_line(path, added, removed, theme, width));
+    lines.push(|| summary_line(path, added, removed, bash, theme, width));
     if !expanded {
         return;
     }
@@ -103,12 +135,21 @@ fn render_file(
     }
 }
 
-/// The raw path, truncated with `…` so the counts stay visible.
-fn summary_line(path: &str, added: usize, removed: usize, theme: &Theme, width: usize) -> Line {
+/// The raw path, truncated with `…` so the counts (and a bash change's ` (bash)` label) stay
+/// visible.
+fn summary_line(
+    path: &str,
+    added: usize,
+    removed: usize,
+    bash: bool,
+    theme: &Theme,
+    width: usize,
+) -> Line {
     let dim = theme.fg_style(ThemeColor::Dim);
     let added = format!("+{added}");
     let removed = format!("-{removed}");
-    let counts_width = 1 + str_width(&added) + 1 + str_width(&removed);
+    let label = if bash { BASH_LABEL } else { "" };
+    let counts_width = 1 + str_width(&added) + 1 + str_width(&removed) + str_width(label);
     let width = width.max(1);
     let available = width
         .saturating_sub(str_width(SUMMARY_PREFIX) + counts_width)
@@ -123,6 +164,7 @@ fn summary_line(path: &str, added: usize, removed: usize, theme: &Theme, width: 
         Span::styled(added, theme.fg_style(ThemeColor::ToolDiffAdded)),
         Span::raw(" "),
         Span::styled(removed, theme.fg_style(ThemeColor::ToolDiffRemoved)),
+        Span::styled(label, dim),
     ];
     truncate_line(&row, width, "")
 }

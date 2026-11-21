@@ -5,7 +5,7 @@ diff of the working-tree changes the command made, the way an edit tool's result
 Companion to `docs/claude-code-2.1.329-330-flags.md` (gates `tengu_cozy_babbage`, `tengu_goofy_moonbeam`,
 `tengu_quiet_badger`).
 
-Status: **design only.** Nothing here is implemented. Claude Code was read from its 2.1.330 bundle
+Status: **commits 1-4 implemented** (pa-bash `edit_diff/`, the pa-core attach seam, the pa-tui label); see section 7 for where the implementation departs from this design. The rest of this paragraph is the original design note: Claude Code was read from its 2.1.330 bundle
 (`scratchpad/cc/seg0.deob.js`, the deobfuscated 6 MB segment, and `cli.js`, of the session that wrote this
 doc). Bundle names are mangled per build: match them by what they do. Bundle line numbers refer to
 `seg0.deob.js`. Statements marked **(inferred)** come from reading around the code, not from code that says
@@ -446,3 +446,21 @@ Each fails without its commit.
 7. **Not read in Claude Code:** `qCi` (the snapshot root), `HT`'s model table, `wvr`, `i0s`, `sg`, the
    renderer of `bashEditDiff`, and the per-file line cap `Qfr`. They sit in chunks outside the extracted
    segment (`chunk-s2rdmf4e.js`, `chunk-z4m6ne6g.js`).
+
+## 7. As implemented
+
+- **Snapshot listing.** `git diff-files` plus `git ls-files --others --exclude-standard` against the private
+  index instead of `git status --porcelain=v2`: neither needs a `HEAD` in the private directory, so no
+  `commit-tree` is written per snapshot.
+- **After bytes.** Both sides of a shown file come from `git cat-file --batch` (the after blob was just
+  hashed into the private objects), so a write after the reap cannot change the displayed diff. Blobs over
+  1 MB, binary or non-UTF-8 files are listed without rows.
+- **Default (open question 1).** With no explicit setting or environment value the diff is on, except
+  when the permissions feature asks before some commands run (an `ask` rule or the `ask` fallback,
+  recorded as the `permission_prompts` session fact) and the mode is `default` or `acceptEdits`.
+- **Paths in `details.diffs`.** Relative to the repository root; `bashFileWrites` carries absolute paths.
+- **Lifecycle.** The private directories live in `<session scratch root>/bash-edit-diff/` and are removed
+  at kernel teardown (`JobTable::clear_edit_diffs`) and with the session's artifacts. There is no worker-
+  start sweep.
+- **Telemetry.** `skip_reason: "off"` is in the vocabulary but never sent: a command with the switch off
+  is not a diffed command.
