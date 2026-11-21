@@ -108,8 +108,10 @@ Directive: {prompt}"
 
 /// Seed a fork child's session in `session_dir`: copy the parent's
 /// conversation at `depth` (without the parent's goal state), answer the
-/// tool calls the parent's last message still waits on, and record the
-/// inheritance. Answers the child's session file.
+/// tool calls the parent's last message still waits on, record the
+/// inheritance, and name the child (`name`: the copy would otherwise
+/// carry the parent's name, for a host that names the child itself
+/// afterwards `None`). Answers the child's session file.
 ///
 /// # Errors
 ///
@@ -119,6 +121,7 @@ pub fn seed_fork_session(
     cwd: &Path,
     session_dir: &Path,
     depth: u64,
+    name: Option<&str>,
 ) -> Result<PathBuf> {
     let mut manager = SessionManager::fork_from_with(
         &seed.parent_session_file,
@@ -152,6 +155,11 @@ pub fn seed_fork_session(
         manager
             .append_message(message)
             .context("write the fork's tool result")?;
+    }
+    if let Some(name) = name {
+        manager
+            .append_session_info(name)
+            .context("name the fork session")?;
     }
     manager
         .append_custom_entry(
@@ -326,7 +334,7 @@ mod tests {
             cache_retention: Some(CacheRetention::Long),
         };
         let child_dir = dir.path().join("child");
-        let file = seed_fork_session(&seed, dir.path(), &child_dir, 1).unwrap();
+        let file = seed_fork_session(&seed, dir.path(), &child_dir, 1, None).unwrap();
         let rows = entries(&file);
         assert_eq!(rows[0]["rlmDepth"], 1);
         assert_eq!(

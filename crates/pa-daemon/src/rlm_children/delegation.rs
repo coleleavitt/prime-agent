@@ -138,6 +138,7 @@ impl SupervisorChildSessionsInner {
                 // `rlm.spawn` child does.
                 Some(pa_types::daemon::launch_env::collect_process_launch_env()),
                 /*agent_definition*/ None,
+                /*session_path*/ None,
             )
             .await
         {

@@ -153,9 +153,6 @@ impl RlmSubagentHost for SupervisorChildSessions {
                     identity.rlm_max_depth
                 ));
             }
-            if request.fork.is_some() {
-                bail!("rlm.spawn agent=\"fork\" is not supported by the daemon's child host yet");
-            }
             // A caller that recorded its child id before the spawn (the
             // factory record, the workflow journal) re-spawns with it after
             // a restart: a child this host knows is adopted, never spawned
@@ -257,6 +254,25 @@ impl RlmSubagentHost for SupervisorChildSessions {
                 )?
                 .to_string_lossy()
                 .into_owned();
+                // A fork's session starts as a copy of the parent's
+                // conversation; the worker reopens it.
+                let fork_file = match &request.fork {
+                    Some(seed) => match pa_core::session_engine::rlm_fork::seed_fork_session(
+                        seed,
+                        Path::new(&cwd),
+                        &child_dir,
+                        u64::from(identity.rlm_depth + 1),
+                        // The worker reopens the file and keeps its name.
+                        Some(&name),
+                    ) {
+                        Ok(file) => Some(file),
+                        Err(error) => {
+                            this.discard_ephemeral_child_dir(&child_id);
+                            return Err(error);
+                        }
+                    },
+                    None => None,
+                };
                 let mut runtime_metadata = json!({
                     "kind": "subagent",
                     "rlmChildId": child_id,
@@ -266,6 +282,10 @@ impl RlmSubagentHost for SupervisorChildSessions {
                 });
                 if let Some(definition) = &request.agent {
                     runtime_metadata["agentType"] = json!(definition.name);
+                }
+                if request.fork.is_some() {
+                    runtime_metadata["agentType"] =
+                        json!(pa_core::session_engine::rlm_fork::FORK_AGENT);
                 }
                 // The admission's ledger spawn record and the child's worker
                 // (its factory prompt line) read the run tag back.
@@ -292,6 +312,7 @@ impl RlmSubagentHost for SupervisorChildSessions {
                         // worker's env (filtered) instead.
                         Some(pa_types::daemon::launch_env::collect_process_launch_env()),
                         request.agent.as_ref(),
+                        fork_file.as_deref(),
                     )
                     .await
                 {
@@ -359,7 +380,11 @@ impl RlmSubagentHost for SupervisorChildSessions {
             // the parent's `agent_message` row, so the child renders a
             // parent message and the model reads the
             // "[task from parent]" label.
-            let kickoff_content = format!("[task from parent]\n\n{prompt}");
+            // A fork's kickoff is the fork directive around the task.
+            let kickoff_content = match request.fork {
+                Some(_) => pa_core::session_engine::rlm_fork::fork_directive(&prompt),
+                None => format!("[task from parent]\n\n{prompt}"),
+            };
             let kickoff_row_id = format!("spawn:{child_id}");
             let mut parent_endpoint = json!({
                 "activeSessionId": this.parent_active_session_id,

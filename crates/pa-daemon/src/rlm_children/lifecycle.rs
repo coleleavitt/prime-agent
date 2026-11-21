@@ -121,6 +121,9 @@ impl SupervisorChildSessionsInner {
         // The typed agent the child runs as (`rlm.spawn(agent=...)`): the
         // worker appends its instructions and gates its tool scope.
         agent_definition: Option<&pa_core::agents::AgentDefinition>,
+        // A fork's pre-seeded session file (`rlm.spawn(agent="fork")`):
+        // the worker reopens it instead of starting a fresh session.
+        session_path: Option<&Path>,
     ) -> Result<CreatedChild> {
         let mut config = json!({
             "cwd": cwd,
@@ -180,7 +183,7 @@ impl SupervisorChildSessionsInner {
         });
         let create = DaemonCommand::Create {
             id: None,
-            session_path: None,
+            session_path: session_path.map(|path| path.to_string_lossy().into_owned()),
             continue_recent: None,
             no_session: None,
             name: name.map(str::to_string),
@@ -237,6 +240,7 @@ impl SupervisorChildSessionsInner {
                 identity,
                 launch_env,
                 /*agent_definition*/ None,
+                /*session_path*/ None,
             )
             .await?;
         // A failed prompt tears the just-created session down (TS kills the

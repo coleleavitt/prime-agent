@@ -180,6 +180,8 @@ async fn admission(
             &facts.cwd,
             &session_dir,
             u64::from(depth) + 1,
+            // Named below, as every in-process child is.
+            None,
         )?;
         (
             SessionManager::open(&facts.cwd, &session_dir, &file),

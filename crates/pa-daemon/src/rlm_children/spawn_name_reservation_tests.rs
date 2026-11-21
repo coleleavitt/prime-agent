@@ -744,3 +744,68 @@ async fn a_concurrent_same_id_spawn_answers_the_first_spawns_handle() {
         "the first child's temp dir survives"
     );
 }
+
+/// A fork spawn creates its child over a copy of the parent's conversation:
+/// the create names a seeded session file that carries the parent's rows
+/// and the inherited system prompt, and the child is typed `fork`.
+#[tokio::test]
+async fn a_fork_child_is_created_over_a_copy_of_the_parents_conversation() {
+    let (create_seen_tx, mut create_seen_rx) = mpsc::unbounded_channel();
+    let (verdict_tx, verdict_rx) = mpsc::unbounded_channel();
+    let (rename_seen_tx, _rename_seen_rx) = mpsc::unbounded_channel();
+    let sessions =
+        sessions_with_gated_supervisor(create_seen_tx, verdict_rx, rename_seen_tx, None).await;
+    let parent_dir = crate::test_support::TestDir::new("pa-rlm-fork-parent-");
+    let mut parent = pa_core::session::manager::SessionManager::persisted(
+        parent_dir.as_ref(),
+        parent_dir.as_ref(),
+    );
+    parent.new_session(&pa_core::session::manager::NewSessionOptions::default());
+    for message in [
+        json!({ "role": "user", "content": "the parent's question", "timestamp": 1 }),
+        json!({
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "the parent's answer" }],
+            "api": "anthropic-messages", "provider": "mock", "model": "mock-1",
+            "usage": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                       "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 } },
+            "stopReason": "stop", "timestamp": 2
+        }),
+    ] {
+        parent
+            .append_message(serde_json::from_value(message).unwrap())
+            .unwrap();
+    }
+    parent.flush_now().unwrap();
+    let seed = pa_core::session_engine::rlm_fork::RlmForkSeed {
+        parent_session_file: parent.get_session_file().unwrap().to_path_buf(),
+        system_prompt: "the parent's system prompt".to_string(),
+        cache_retention: None,
+    };
+    let mut request = spawn_request("forked", "check the lane");
+    request.fork = Some(seed.clone());
+
+    let mut spawned = tokio::spawn(sessions.spawn(request));
+    // A host that refuses the fork ends the spawn before any create.
+    let create = tokio::select! {
+        create = create_seen_rx.recv() => create.expect("the fork's create"),
+        result = &mut spawned => panic!("the fork spawn ended before its create: {result:?}"),
+    };
+    let path = std::path::PathBuf::from(create["sessionPath"].as_str().expect("a session path"));
+    let copied = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        copied.contains("the parent's question")
+            && copied.contains("the parent's answer")
+            && copied.contains(r#""name":"forked""#),
+        "{copied}"
+    );
+    assert_eq!(
+        (
+            pa_core::session_engine::rlm_fork::fork_inheritance_in_session_file(&path),
+            create["runtimeMetadata"]["agentType"].clone(),
+        ),
+        (Some(seed.inheritance()), json!("fork"))
+    );
+    verdict_tx.send(true).unwrap();
+    spawned.await.unwrap().unwrap();
+}
