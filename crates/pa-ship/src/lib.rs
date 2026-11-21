@@ -27,6 +27,7 @@
 //! every merge of it through `bash()`. Python run directly in the kernel is
 //! not confined: the terms tell the user so plainly.
 
+pub mod fence;
 pub mod pins;
 pub mod prompts;
 pub mod watch;
@@ -40,6 +41,7 @@ use pa_core::features::{
     FeatureFuture,
     FeatureStatus,
     FeatureTelemetry,
+    FeatureVerdict,
     HostRequestObservation,
     HostRequestOutcome,
     SessionFeature,
@@ -49,6 +51,7 @@ use pa_core::features::{
 use pa_core::kernel::shared::{HostRequestHandlers, host_handler};
 use serde_json::{Value, json};
 
+use crate::fence::{CommandVerdict, MergeKind};
 use crate::pins::{PinScope, Pins};
 use crate::watch::{Binding, EndReason, LookResult, PassReport, Watch};
 
@@ -592,6 +595,124 @@ impl Shared {
         }
         watch.pass_in_run = false;
     }
+
+    /// The fence's review of one kernel host request.
+    fn review(
+        self: &Arc<Self>,
+        context: &Arc<SessionFeatureContext>,
+        request: &HostRequestObservation,
+    ) -> FeatureFuture<FeatureVerdict> {
+        let allow =
+            || -> FeatureFuture<FeatureVerdict> { Box::pin(async { FeatureVerdict::Allow }) };
+        let binding = {
+            let sessions = self.sessions();
+            match sessions
+                .get(&context.session_id)
+                .and_then(|state| state.watch.as_ref())
+                .filter(|watch| watch.on())
+            {
+                Some(watch) => watch.binding.clone(),
+                None => return allow(),
+            }
+        };
+        if pa_core::features::session_turn_origin(&context.session_id) == Some(TurnOrigin::Typed) {
+            return allow();
+        }
+        if let Some(reason) = fence::refused_request(&request.request_type) {
+            return Box::pin(async move { FeatureVerdict::Block(reason) });
+        }
+        match request.request_type.as_str() {
+            "file.edit" => {
+                let path = request
+                    .data
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                match fence::refused_edit(&context.cwd, Path::new(path)) {
+                    Some(reason) => Box::pin(async move { FeatureVerdict::Block(reason) }),
+                    None => allow(),
+                }
+            }
+            "bash.run" => {
+                let text = |key: &str| request.data.get(key).and_then(Value::as_str);
+                let command = text("command")
+                    .or_else(|| text("script"))
+                    .unwrap_or_default();
+                let cwd = text("cwd").map_or_else(|| context.cwd.clone(), PathBuf::from);
+                let env = request
+                    .data
+                    .get("env")
+                    .and_then(Value::as_object)
+                    .map(|env| {
+                        env.iter()
+                            .filter_map(|(name, value)| {
+                                value
+                                    .as_str()
+                                    .map(|value| (name.clone(), value.to_string()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let guard = pa_bash::GuardContext::new(cwd.clone(), env);
+                match fence::review_command(&binding, command, &guard) {
+                    CommandVerdict::Allow => allow(),
+                    CommandVerdict::Block(reason) => {
+                        Box::pin(async move { FeatureVerdict::Block(reason) })
+                    }
+                    CommandVerdict::Merge { kind, target } => {
+                        let shared = Arc::clone(self);
+                        let context = Arc::clone(context);
+                        Box::pin(
+                            async move { shared.review_merge(&context, &cwd, kind, &target).await },
+                        )
+                    }
+                }
+            }
+            _ => allow(),
+        }
+    }
+
+    /// The pre-merge check of a listed merge; a refusal is logged and the
+    /// watch goes on.
+    async fn review_merge(
+        &self,
+        context: &SessionFeatureContext,
+        cwd: &Path,
+        kind: MergeKind,
+        target: &str,
+    ) -> FeatureVerdict {
+        let over_limit = kind == MergeKind::Base
+            && self
+                .sessions()
+                .get(&context.session_id)
+                .and_then(|state| state.watch.as_ref())
+                .is_some_and(|watch| watch.base_merges >= watch::MAX_BASE_MERGES);
+        let refusal = if over_limit {
+            Some("limit")
+        } else {
+            fence::merge_refusal(cwd, target).await
+        };
+        if let Some(reason) = refusal {
+            track(
+                context.telemetry.as_ref(),
+                SHIP_MERGE_REFUSED_EVENT,
+                &[
+                    ("kind", Value::from(kind.as_str())),
+                    ("reason", Value::from(reason)),
+                ],
+            );
+            return FeatureVerdict::Block(fence::merge_refused_message(kind, target, reason));
+        }
+        if kind == MergeKind::Base
+            && let Some(watch) = self
+                .sessions()
+                .get_mut(&context.session_id)
+                .and_then(|state| state.watch.as_mut())
+        {
+            watch.base_merges += 1;
+        }
+        FeatureVerdict::Allow
+    }
 }
 
 impl SessionFeature for ShipFeature {
@@ -634,6 +755,14 @@ impl SessionFeature for ShipFeature {
         register(handlers, STATUS_REQUEST, |shared, context, _| {
             Ok(shared.status(context))
         });
+    }
+
+    fn review_host_request(
+        &self,
+        context: &Arc<SessionFeatureContext>,
+        request: &HostRequestObservation,
+    ) -> FeatureFuture<FeatureVerdict> {
+        self.shared.review(context, request)
     }
 
     fn after_host_request(

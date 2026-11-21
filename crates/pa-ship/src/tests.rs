@@ -165,6 +165,18 @@ impl Fixture {
         );
     }
 
+    async fn review(&self, request_type: &str, data: Value) -> FeatureVerdict {
+        self.feature
+            .review_host_request(
+                &self.context,
+                &HostRequestObservation {
+                    request_type: request_type.to_string(),
+                    data,
+                },
+            )
+            .await
+    }
+
     fn events(&self, name: &str) -> Vec<Value> {
         self.events
             .lock()
@@ -264,4 +276,124 @@ fn a_changed_git_hook_and_the_age_limit_end_the_watch_at_the_next_pass() {
         .fetch_add(7 * 24 * 3600 * 1000, Ordering::SeqCst);
     assert_eq!(fixture.pass()["reason"], json!("time_limit"));
     assert_eq!(fixture.ended_reasons(), vec!["mark_changed", "time_limit"]);
+}
+
+#[tokio::test]
+async fn unattended_turns_are_fenced_and_a_typed_turn_lifts_the_fence() {
+    let fixture = fixture("ship-fence", "notes.md");
+    let bash = |command: &str| {
+        json!({
+            "type": "bash.run",
+            "command": command,
+            "cwd": fixture.context.cwd.display().to_string(),
+        })
+    };
+    // No watch: nothing is fenced.
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    assert_eq!(
+        fixture.review("bash.run", bash("gh pr merge 12")).await,
+        FeatureVerdict::Allow
+    );
+    fixture.start();
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    let verdicts = [
+        fixture.review("bash.run", bash("gh pr merge 12")).await,
+        fixture
+            .review("bash.run", bash("git push --force origin feature"))
+            .await,
+        fixture
+            .review("bash.run", bash("git push origin main"))
+            .await,
+        fixture.review("bash.run", bash("glab mr merge 3")).await,
+        fixture
+            .review(
+                "bash.run",
+                bash("git -c core.hooksPath=/dev/null push origin feature:feature"),
+            )
+            .await,
+        fixture
+            .review("file.edit", json!({ "path": ".github/workflows/ci.yml" }))
+            .await,
+        fixture
+            .review("web.fetch", json!({ "url": "https://example.invalid" }))
+            .await,
+    ];
+    let kinds: Vec<&str> = verdicts
+        .iter()
+        .map(|verdict| match verdict {
+            FeatureVerdict::Allow => "allow",
+            FeatureVerdict::Block(reason) if reason.contains("code host") => "forge",
+            FeatureVerdict::Block(reason) if reason.contains("listed commands") => "not listed",
+            FeatureVerdict::Block(reason) if reason.contains("never edits") => "never edit",
+            FeatureVerdict::Block(_) => "refused",
+            FeatureVerdict::Ask(_) => "ask",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "not listed",
+            "not listed",
+            "not listed",
+            "forge",
+            "allow",
+            "never edit",
+            "refused"
+        ]
+    );
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Typed);
+    assert_eq!(
+        fixture.review("bash.run", bash("gh pr merge 12")).await,
+        FeatureVerdict::Allow
+    );
+}
+
+#[tokio::test]
+async fn a_base_merge_that_brings_mcp_json_is_refused_and_the_watch_goes_on() {
+    let fixture = fixture("ship-merge", ".mcp.json");
+    fixture.start();
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    let verdict = fixture
+        .review(
+            "bash.run",
+            json!({
+                "type": "bash.run",
+                "command": "git merge --no-edit origin/main",
+                "cwd": fixture.context.cwd.display().to_string(),
+            }),
+        )
+        .await;
+    assert!(
+        matches!(&verdict, FeatureVerdict::Block(reason) if reason.contains("never edits on its own")),
+        "{verdict:?}"
+    );
+    assert_eq!(
+        fixture.events(SHIP_MERGE_REFUSED_EVENT),
+        vec![json!({ "kind": "base", "reason": "never_edit" })]
+    );
+    assert_eq!(
+        fixture.feature.shared.status(&fixture.context)["watching"],
+        json!(true)
+    );
+
+    let clean = fixture_with_clean_base();
+    clean.start();
+    set_session_turn_origin(&clean.context.session_id, TurnOrigin::Scheduled);
+    assert_eq!(
+        clean
+            .review(
+                "bash.run",
+                json!({
+                    "type": "bash.run",
+                    "command": "git merge --no-edit origin/main",
+                    "cwd": clean.context.cwd.display().to_string(),
+                }),
+            )
+            .await,
+        FeatureVerdict::Allow
+    );
+}
+
+fn fixture_with_clean_base() -> Fixture {
+    fixture("ship-merge-clean", "notes.md")
 }
