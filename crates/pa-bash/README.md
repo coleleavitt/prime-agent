@@ -45,6 +45,20 @@ through the `prime-agent --prime-agent-bash-host` sidecar (`serve_stdio`).
 - `cc_hook` (public): Claude Code's `PreToolUse` hook over the `grep`, `sed` and
   `root_delete` rules for its `Bash` and `Grep` tools (`prime-agent hook bash-guard`);
   `# allow-grep` / `# allow-sed` / `# allow-root-delete` in a command bypass it.
+- `edit_diff/`: the working-tree snapshots behind the bash edit diff
+  (`docs/design-bash-edit-diffs.md`). A repository's tree is snapshotted in a
+  private git directory (0700, under a directory the host names) that borrows
+  the repository's objects through `objects/info/alternates` and keeps its own
+  index, so a snapshot hashes only what changed. Every git call runs with
+  `GIT_DIR` and `GIT_CONFIG_GLOBAL` at private files, system config off and the
+  environment cleared, and `info/attributes` turns filters, encodings,
+  end-of-line conversion, `ident` and diff drivers off: no program the
+  repository configures ever runs. The directory is verified before every git
+  step (exact bytes, expected names, no links, alternates at most 5 deep);
+  750 ms per git step, 10 s for a listing or `write-tree`, 5 MB of output per
+  call, files over 20 MB not hashed, and a repository is given up after two
+  failures. `bash.py` reads its replies by named key, so the reply's
+  additional `editDiff` summary needs no runtime change.
 - `probe`: the guards' read-only shell probes (`git status`, the upstream of
   the current branch) in the kernel's shell and environment, own process
   group, bounded wait and output read.

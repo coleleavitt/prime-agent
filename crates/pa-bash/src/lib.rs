@@ -11,6 +11,8 @@
 
 pub mod cc_hook;
 mod context;
+#[expect(dead_code, reason = "bash.run wires the snapshots in with the diff")]
+mod edit_diff;
 mod guards;
 mod model;
 mod pipeline;
