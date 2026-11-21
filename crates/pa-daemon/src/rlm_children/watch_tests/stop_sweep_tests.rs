@@ -67,6 +67,11 @@ async fn sweep_one_running_child(leave_resumable: bool) {
         .expect("the kill channel stays open");
     assert_eq!(abort["type"], "abort");
     assert_eq!(abort["activeSessionId"], "child-live");
+    // With the switch on the child refuses other agents until resumed.
+    assert_eq!(
+        abort.get("stoppedByUser"),
+        leave_resumable.then_some(&Value::Bool(true))
+    );
     // The roster reads the run as ended by the Stop.
     let snapshots = sessions.child_snapshots().await;
     assert_eq!(snapshots[0]["status"], "cancelled");

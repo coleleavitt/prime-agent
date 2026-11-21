@@ -398,6 +398,86 @@ async fn family_keeps_off_roster_children_addressable() {
     assert_eq!(family[0].aliases, vec!["sub-kid2", "sess-e", "eee555"]);
 }
 
+/// The parent worker's resume gate as a script: the sending turn, and what
+/// the registry reported back.
+#[derive(Default)]
+struct ScriptedResumeGate {
+    answers_typed_prompt: std::sync::atomic::AtomicBool,
+    withdrawn: std::sync::Mutex<Vec<String>>,
+    outcomes: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl crate::rlm_children::ResumeGate for ScriptedResumeGate {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn sender_turn(&self) -> Option<pa_core::session_engine::rlm_stop::ResumeSender> {
+        Some(pa_core::session_engine::rlm_stop::ResumeSender {
+            is_main: true,
+            turn_live: true,
+            user_prompt_waiting: false,
+            answers_typed_prompt: self
+                .answers_typed_prompt
+                .load(std::sync::atomic::Ordering::SeqCst),
+        })
+    }
+
+    fn withdraw_stop_notice(&self, child_id: &str) {
+        self.withdrawn.lock().unwrap().push(child_id.to_string());
+    }
+
+    fn note_outcome(&self, outcome: &'static str) {
+        self.outcomes.lock().unwrap().push(outcome);
+    }
+}
+
+/// Resume after Stop, the parent's half: a message to a child a sweeping
+/// Stop ended is refused unless the sending turn answers a prompt the user
+/// typed after the Stop; an admitted one is delivered, brings the child's
+/// run back and withdraws its queued stop notice.
+#[tokio::test]
+async fn a_swept_child_resumes_only_from_a_turn_the_user_typed() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let socket = dir.path().join("sup.sock");
+    spawn_fake_supervisor(socket.clone(), json!({ "sessions": [] }), None).await;
+    let controller = controller_with_children(socket, own_summary());
+    admit_child(
+        &controller,
+        RlmChildIdentity {
+            rlm_child_id: "sub-1".to_string(),
+            active_session_id: "bbb222".to_string(),
+            session_id: Some("sess-b".to_string()),
+            session_name: "lane".to_string(),
+        },
+    )
+    .await;
+    let children = controller.children.as_ref().expect("children registry");
+    children.stop_test_child("sub-1").await;
+    let gate = Arc::new(ScriptedResumeGate::default());
+    children.set_resume_gate(Arc::clone(&gate) as Arc<dyn crate::rlm_children::ResumeGate>);
+    let send = || AgentMessageSendInput {
+        target: "sub-1".to_string(),
+        message: "hello there".to_string(),
+        receiver_role: Some(AgentFamilyRelationship::Child),
+    };
+
+    let refused = controller.send_agent_message(send()).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        pa_core::session_engine::rlm_stop::ResumeRefusal::NotTyped.text("sub-1")
+    );
+    assert_eq!(children.child_snapshots().await[0]["status"], "cancelled");
+
+    gate.answers_typed_prompt
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let receipt = controller.send_agent_message(send()).await.unwrap();
+    assert_eq!(receipt.id, "agentmsg_direct");
+    assert_eq!(children.child_snapshots().await[0]["status"], "running");
+    assert_eq!(*gate.withdrawn.lock().unwrap(), vec!["sub-1".to_string()]);
+    assert_eq!(*gate.outcomes.lock().unwrap(), vec!["not_typed", "resumed"]);
+}
+
 #[tokio::test]
 async fn refused_ticket_falls_back_to_the_supervisor_route() {
     let dir = tempfile::TempDir::new().unwrap();

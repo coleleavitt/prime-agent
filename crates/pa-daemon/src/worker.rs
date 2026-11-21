@@ -29,6 +29,7 @@ pub(crate) use digest::AgentMessageDigest;
 mod folded_steers;
 mod queue;
 pub(crate) mod steer_fold;
+mod stop_state;
 
 pub(crate) use queue::{
     ABORTED_TURN_SETTLE_ERROR,
@@ -339,6 +340,20 @@ fn sender_is_child_of(sender: &Value, core: &SessionCore) -> bool {
     )
 }
 
+/// Whether a delivery's sender is THIS session's parent: its live or
+/// durable id is the parent edge this session was created with.
+fn sender_is_parent_of(sender: &Value, core: &SessionCore) -> bool {
+    let sender_id = |key: &str| {
+        sender
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    sender_id("activeSessionId")
+        .is_some_and(|id| core.parent_active_session_id.as_deref() == Some(id))
+        || sender_id("sessionId").is_some_and(|id| core.parent_session_id.as_deref() == Some(id))
+}
+
 /// The edge test behind [`sender_is_child_of`], pure over the recipient's
 /// durable identity: the sender's parent edge must point back at this session.
 fn sender_parent_edge_is(
@@ -424,6 +439,7 @@ impl Worker {
             running_admission_ids: std::collections::HashSet::new(),
             steer_fold: steer_fold::FoldState::default(),
             tool_use_count: 0,
+            stop: stop_state::StopState::default(),
         };
         let active_session_id = config.active_session_id.clone();
         let script = config.script.clone();
@@ -599,6 +615,13 @@ impl Worker {
                 concrete.register_arc();
                 concrete
                     .set_rlm_usage_store(std::sync::Arc::new(CoreUsageStore(Arc::clone(&core))));
+                if let Some(children) = &concrete.children {
+                    children.set_resume_gate(std::sync::Arc::new(stop_state::WorkerResumeGate {
+                        core: Arc::clone(&core),
+                        recovery: Arc::clone(&recovery),
+                        engine: Arc::downgrade(concrete),
+                    }));
+                }
                 let sink_core = Arc::clone(&core);
                 let sink_notify = Arc::clone(&work_notify);
                 let autonomous_sink: crate::agent_engine::AutonomousAdmission = {

@@ -176,6 +176,9 @@ impl Worker {
                 forced_batch: false,
                 traceparent: traceparent_of(payload),
             };
+            if super::stop_state::is_typed_prompt(&item) {
+                core.stop.note_typed_prompt();
+            }
             match lane {
                 Lane::Steering => enqueue_priority(&mut core.steering, item),
                 Lane::FollowUp => enqueue_priority(&mut core.follow_up, item),
@@ -258,6 +261,9 @@ impl Worker {
             forced_batch: false,
             traceparent: traceparent_of(payload),
         };
+        if super::stop_state::is_typed_prompt(&item) {
+            core.stop.note_typed_prompt();
+        }
         match lane {
             Lane::Steering => enqueue_priority(&mut core.steering, item),
             Lane::FollowUp => enqueue_priority(&mut core.follow_up, item),
@@ -534,6 +540,30 @@ impl Worker {
         // The paused gate (TS `sendAgentSessionMessage` refuses with the
         // same error while `agent_messages_pause` holds the flag).
         self.refuse_delivery_if_paused()?;
+        let sender = payload.get("sender").cloned().unwrap_or(Value::Null);
+        // A child its parent's sweeping Stop ended takes a message only from
+        // that parent, whose own check admitted the resume; the message then
+        // carries the resumed note (Claude Code's `Fo`).
+        let resumed = {
+            let mut core = self.core.lock_or_recover();
+            if !core.stop.stopped_by_user {
+                false
+            } else if super::sender_is_parent_of(&sender, &core) {
+                core.stop.stopped_by_user = false;
+                true
+            } else {
+                let agent = core
+                    .rlm_child_id
+                    .clone()
+                    .unwrap_or_else(|| core.active_session_id.clone());
+                return Err(response_failure(
+                    None,
+                    "worker_deliver_message",
+                    &pa_core::session_engine::rlm_stop::ResumeRefusal::NotMain.text(&agent),
+                    None,
+                ));
+            }
+        };
         // An agent message wakes a suspended idle session (upstream #1646):
         // after an abort or manual compact, a child's completion reply to its
         // idle parent must start the parent's turn, not bounce off the
@@ -547,7 +577,6 @@ impl Worker {
                 core.queued_input_suspended = false;
             }
         }
-        let sender = payload.get("sender").cloned().unwrap_or(Value::Null);
         // A delivery from one of this session's RLM children counts as the
         // child's reply: the settle watcher's no-reply suppression is
         // applied by the CALLER (the unkeyed path at admission, the keyed
@@ -635,6 +664,11 @@ impl Worker {
                 sent_at: Some(timestamp.clone()),
             },
         );
+        let prompt = if resumed {
+            pa_core::session_engine::rlm_stop::resumed_prompt(&prompt)
+        } else {
+            prompt
+        };
         let lane = if payload.get("deliveryMode").and_then(Value::as_str) == Some("follow_up") {
             Lane::FollowUp
         } else {

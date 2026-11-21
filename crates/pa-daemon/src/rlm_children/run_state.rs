@@ -46,6 +46,9 @@ pub(super) enum RunEvent {
     /// A restarted parent adopts a reseeded child whose worker survived: the
     /// run is live again.
     Adopt,
+    /// The parent's model resumed a child a sweeping Stop ended: whatever
+    /// verdict the Stop left, the run is live again.
+    ResumeAfterStop,
 }
 
 impl RunState {
@@ -75,7 +78,8 @@ impl RunState {
             (RunPhase::Running, RunEvent::Cancel { reason }) => {
                 (RunPhase::Verdict(RunVerdict::Cancelled(reason)), true)
             }
-            (RunPhase::Verdict(RunVerdict::Cancelled(_)), RunEvent::CancelRefused) => {
+            (RunPhase::Verdict(RunVerdict::Cancelled(_)), RunEvent::CancelRefused)
+            | (RunPhase::Verdict(_) | RunPhase::Settled(_), RunEvent::ResumeAfterStop) => {
                 (RunPhase::Running, true)
             }
             (RunPhase::Running | RunPhase::Verdict(_), RunEvent::DeleteCancel) => {
@@ -89,7 +93,11 @@ impl RunState {
             | (RunPhase::Settled(_), RunEvent::Adopt) => (RunPhase::Running, true),
             (
                 phase @ RunPhase::Running,
-                RunEvent::CancelRefused | RunEvent::Funnel | RunEvent::Reclear | RunEvent::Adopt,
+                RunEvent::CancelRefused
+                | RunEvent::Funnel
+                | RunEvent::Reclear
+                | RunEvent::Adopt
+                | RunEvent::ResumeAfterStop,
             )
             | (
                 phase @ (RunPhase::Verdict(_) | RunPhase::Settled(_)),

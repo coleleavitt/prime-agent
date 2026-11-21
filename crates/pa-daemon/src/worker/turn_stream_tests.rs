@@ -71,6 +71,7 @@ fn burst_runner(engine: Arc<dyn SessionEngine>) -> TurnRunner {
         running_admission_ids: std::collections::HashSet::new(),
         steer_fold: super::steer_fold::FoldState::default(),
         tool_use_count: 0,
+        stop: super::stop_state::StopState::default(),
     }));
     TurnRunner {
         idle_compaction: crate::worker::idle_compaction::test_idle_compaction(&engine),

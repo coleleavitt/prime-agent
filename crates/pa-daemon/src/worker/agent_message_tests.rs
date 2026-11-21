@@ -44,6 +44,57 @@ pub(super) fn queue_texts(core: &Mutex<SessionCore>, lane: Lane) -> Vec<String> 
     .collect()
 }
 
+/// Resume after Stop, the child's half: a child its parent's sweeping Stop
+/// ended (the `stoppedByUser` abort) refuses every other agent's message,
+/// and takes its parent's (whose own check admitted the resume) with the
+/// resumed note ahead of it.
+#[tokio::test]
+async fn a_stopped_child_takes_messages_only_from_its_parent() {
+    let worker = created_worker().await;
+    worker.core.lock().unwrap().parent_active_session_id = Some("parent-live".to_string());
+    let aborted = worker
+        .dispatch("abort", &json!({ "stoppedByUser": true }))
+        .await;
+    assert!(aborted.success, "abort failed: {aborted:?}");
+    let deliver = |from: &str| {
+        json!({
+            "targetActiveSessionId": "target-session",
+            "message": "carry on",
+            "sender": { "activeSessionId": from, "sessionName": from, "runtimeKind": "subagent" },
+        })
+    };
+    let refused = worker
+        .dispatch("worker_deliver_message", &deliver("sibling-live"))
+        .await;
+    assert_eq!(
+        refused.error,
+        Some(pa_core::session_engine::rlm_stop::ResumeRefusal::NotMain.text("target-session"))
+    );
+    assert!(queue_texts(&worker.core, Lane::Steering).is_empty());
+    let resumed = worker
+        .dispatch("worker_deliver_message", &deliver("parent-live"))
+        .await;
+    assert!(
+        resumed.success,
+        "the parent's message was refused: {resumed:?}"
+    );
+    let sent_at = resumed.data.expect("receipt")["deliveredAt"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        queue_texts(&worker.core, Lane::Steering),
+        vec![pa_core::session_engine::rlm_stop::resumed_prompt(&format!(
+            "[agent-message from parent-live]\nSent: {sent_at}\n\ncarry on"
+        ))]
+    );
+    // Resumed: the sibling may write again.
+    let after = worker
+        .dispatch("worker_deliver_message", &deliver("sibling-live"))
+        .await;
+    assert!(after.success, "{after:?}");
+}
+
 /// Receipt shape: id, source, target, sender echo, delivered status + timestamp,
 /// and the rendered prompt on the steering lane.
 #[tokio::test]

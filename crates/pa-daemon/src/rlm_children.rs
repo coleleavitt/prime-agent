@@ -90,6 +90,10 @@ const _: () = assert!(KILL_TIMEOUT_MS > crate::supervisor::KILL_ROUTE_BUDGET_MS)
 /// The `abort` rest marker `rlm.interrupt_subagent` routes to a child
 /// worker: abort only the in-flight run and answer `{ "interrupted": bool }`.
 pub(crate) const INTERRUPT_RUN_MARKER: &str = "interruptRun";
+/// The `abort` rest marker a sweeping Stop routes to a child worker while
+/// `resumeAfterStop` is on: the child refuses agent messages from anyone
+/// but its parent (whose own check admitted the resume) until resumed.
+pub(crate) const STOPPED_BY_USER_MARKER: &str = "stoppedByUser";
 /// Budget for one session rename over the supervisor route (TS uses 30s).
 const RENAME_TIMEOUT_MS: u64 = 30_000;
 /// Grace over a collect budget passed to the worker `wait_for_idle`.
@@ -490,6 +494,8 @@ struct SupervisorChildSessionsInner {
     semantic_edges: std::sync::Mutex<
         Option<std::sync::Arc<pa_core::session_engine::semantic_edges::SemanticEdgeRecorder>>,
     >,
+    /// The parent worker's side of the resume-after-Stop check.
+    resume_gate: std::sync::Mutex<Option<Arc<dyn resume_gate::ResumeGate>>>,
 }
 
 impl Clone for SupervisorChildSessions {
@@ -538,6 +544,7 @@ impl SupervisorChildSessions {
                 delete_notifier: std::sync::Mutex::new(None),
                 child_update_sink: std::sync::Mutex::new(None),
                 semantic_edges: std::sync::Mutex::new(None),
+                resume_gate: std::sync::Mutex::new(None),
             }),
         }
     }
@@ -1312,12 +1319,14 @@ mod delegation;
 mod host;
 mod lifecycle;
 mod registry;
+mod resume_gate;
 mod retirement;
 mod run_state;
 mod stop_sweep;
 mod usage;
 
 pub(crate) use delegation::{ImageDelegationOutcome, ImageDelegationRequest};
+pub(crate) use resume_gate::ResumeGate;
 
 #[cfg(test)]
 mod watch_tests;

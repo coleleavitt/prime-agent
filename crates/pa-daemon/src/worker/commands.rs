@@ -481,6 +481,8 @@ impl Worker {
         if !response.success || payload.get(SWEEP_CHILDREN_FIELD) != Some(&Value::Bool(true)) {
             return response;
         }
+        // Prompts admitted before the Stop no longer count as typed after it.
+        self.core.lock_or_recover().stop.note_sweep();
         let sweep = self.engine.sweep_rlm_children_for_stop().await;
         let swept = sweep.swept;
         self.queue_stop_notices(sweep.notices);
@@ -547,6 +549,11 @@ impl Worker {
         }
         self.core.lock_or_recover().send_now_cut = false;
         self.request_abort();
+        // The parent's sweeping Stop ended this child with `resumeAfterStop`
+        // on: only the parent may resume it.
+        if payload.get(crate::rlm_children::STOPPED_BY_USER_MARKER) == Some(&Value::Bool(true)) {
+            self.core.lock_or_recover().stop.stopped_by_user = true;
+        }
         response_success(None, "abort", None)
     }
 

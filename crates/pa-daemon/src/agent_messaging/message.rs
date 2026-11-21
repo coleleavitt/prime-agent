@@ -249,17 +249,35 @@ impl AgentMessageController for LinkAgentMessageController {
         if input.target == self.active_session_id {
             anyhow::bail!("Agent messaging cannot target the sending session");
         }
+        // A child a sweeping Stop ended: the resume check (see
+        // `rlm_children::resume_gate`).
+        let resume = match &self.children {
+            Some(children) => children
+                .admit_resume(&input.target)
+                .await
+                .map_err(|refusal| anyhow::anyhow!(refusal))?,
+            None => None,
+        };
         // A delivery to one of this session's own children starts a follow-up turn there:
         // re-arm that child's usage observation BEFORE the delivery (a fast child can
         // settle before the await returns; a late-armed observation never bills).
         if let Some(children) = &self.children {
             children.observe_child_usage(&input.target).await;
+            if let Some(ticket) = &resume {
+                children
+                    .confirm_resume(ticket)
+                    .await
+                    .map_err(|refusal| anyhow::anyhow!(refusal))?;
+            }
         }
         let receipt = match self.deliver_direct(&input).await {
             DirectDelivery::Delivered(receipt) => *receipt,
             DirectDelivery::Unavailable => self.deliver_via_supervisor(input.clone()).await?,
             DirectDelivery::Failed(error) => return Err(anyhow::anyhow!(error)),
         };
+        if let (Some(children), Some(ticket)) = (&self.children, resume) {
+            children.finish_resume(ticket).await;
+        }
         Ok(receipt)
     }
 }

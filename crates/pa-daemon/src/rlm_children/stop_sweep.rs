@@ -73,11 +73,21 @@ impl SupervisorChildSessionsInner {
             let Some((notice_was_delivered, active_session_id, factory)) = claim else {
                 continue;
             };
+            // With the switch on the child refuses other agents' messages
+            // until its parent resumes it.
+            let rest = if leave_resumable && !factory {
+                Map::from_iter([(
+                    super::STOPPED_BY_USER_MARKER.to_string(),
+                    serde_json::Value::Bool(true),
+                )])
+            } else {
+                Map::default()
+            };
             if !self
                 .abort_claimed_run(
                     record,
                     &active_session_id,
-                    Map::default(),
+                    rest,
                     notice_was_delivered,
                     deadline,
                 )

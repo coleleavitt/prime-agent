@@ -96,6 +96,9 @@ impl TurnRunner {
                     // re-admits it the usual way.
                     core.steer_fold.front_refused = false;
                     let items = gather_delivery_batch(&mut core, Lane::Steering);
+                    // Does this turn answer a prompt typed after the last
+                    // Stop? (the resume-after-Stop check reads it)
+                    core.stop.note_pickup(&items);
                     core.running_admission_ids = items
                         .iter()
                         .filter_map(|item| item.admission_id.clone())
@@ -108,6 +111,9 @@ impl TurnRunner {
                     Some((Lane::Steering, items))
                 } else if core.follow_up.front().is_some() {
                     let items = gather_delivery_batch(&mut core, Lane::FollowUp);
+                    // Does this turn answer a prompt typed after the last
+                    // Stop? (the resume-after-Stop check reads it)
+                    core.stop.note_pickup(&items);
                     core.running_admission_ids = items
                         .iter()
                         .filter_map(|item| item.admission_id.clone())

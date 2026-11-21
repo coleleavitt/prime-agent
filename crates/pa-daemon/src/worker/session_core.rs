@@ -51,6 +51,8 @@ pub(crate) struct SessionCore {
     /// sequence under, and seeded from the session file when a worker opens
     /// it, so a revived session never resets the count.
     pub(crate) tool_use_count: u64,
+    /// Resume after Stop: typed-prompt tracking and the stopped child flag.
+    pub(crate) stop: super::stop_state::StopState,
     /// Admission ids belonging to the current in-flight turn. The queue
     /// handoff and owned cancellation both inspect this under the core lock.
     pub(crate) running_admission_ids: std::collections::HashSet<String>,
@@ -167,6 +169,7 @@ impl SessionCore {
             running_admission_ids: std::collections::HashSet::new(),
             steer_fold: super::steer_fold::FoldState::default(),
             tool_use_count: 0,
+            stop: super::stop_state::StopState::default(),
             auto_compaction_enabled: true,
             last_action_snapshot: Some(SessionActionSnapshot::default()),
             rlm_depth: 0,
