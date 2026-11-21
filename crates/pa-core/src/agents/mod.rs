@@ -49,7 +49,7 @@ pub use memory::{
     load_agent_memory,
     memory_request,
 };
-pub use policy::{GatedTool, agent_tool_gate, allows, tools_summary};
+pub use policy::{GatedTool, agent_tool_gate, allows, tools_summary, writes_files};
 pub use prompt::{AGENT_LISTING_HEADING, agent_instructions, agent_listing, agent_listing_line};
 
 /// The durable custom entry a session running as an agent carries: its

@@ -100,11 +100,10 @@ pub use registry::{
 use tokio::sync::Mutex;
 
 use super::engine::SessionEngine;
+/// The default recursion bound (Claude Code's spawn depth, 3).
+pub use super::rlm_host::DEFAULT_RLM_MAX_DEPTH;
 use super::rlm_host::RlmSubagentHost;
 use crate::models::registry::ModelRegistry;
-
-/// The default recursion bound (TS `resolveRlmMaxDepth`).
-pub const DEFAULT_RLM_MAX_DEPTH: u32 = 2;
 
 /// The stream seam every child session runs on: given the resolved child
 /// model, produce the session's `stream_fn`. The resident guest closes

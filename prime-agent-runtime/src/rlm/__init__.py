@@ -54,6 +54,9 @@ class RLMSpawnHandle:
     name: str
     session_dir: Path
     model: str
+    # The host's note on the spawn (another write-capable agent already runs
+    # in the same working directory); `None` when there is nothing to note.
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -187,12 +190,19 @@ def _spawn_handle_from_payload(payload: Any) -> RLMSpawnHandle:
     model = payload.get("model")
     if not all(isinstance(value, str) and value for value in (child_id, name, session_dir, model)):
         raise RuntimeError("rlm.spawn returned an invalid spawn handle")
-    return RLMSpawnHandle(
+    warning = payload.get("warning")
+    handle = RLMSpawnHandle(
         rlm_child_id=child_id,
         name=name,
         session_dir=Path(session_dir),
         model=model,
+        warning=warning if isinstance(warning, str) and warning else None,
     )
+    if handle.warning is not None:
+        # The cell's output is where the model reads it (Claude Code puts the
+        # note in the Agent tool's result).
+        print(handle.warning)
+    return handle
 
 
 def _create_session_handle_from_payload(payload: Any) -> RLMCreateSessionHandle:

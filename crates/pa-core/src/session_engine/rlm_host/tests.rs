@@ -425,6 +425,83 @@ async fn a_spawn_carries_the_parents_plan_mode() {
     assert_eq!(inherited, vec![true, false]);
 }
 
+/// Claude Code's concurrency cap: at the cap (here 1, from the setting,
+/// with the recording host's one running child) a spawn is refused with
+/// "do not retry"; an orchestrator's spawn with its own child id is not.
+#[tokio::test]
+async fn a_spawn_at_the_concurrency_cap_is_refused_without_retry() {
+    let dir = tempfile::TempDir::new().unwrap();
+    // The wiring's spawn context reads its settings from the test dir.
+    std::fs::write(
+        dir.path().join("settings.json"),
+        r#"{"rlmMaxConcurrentSubagents": 1}"#,
+    )
+    .unwrap();
+    let host = RecordingHost::new();
+    let spawn_requests = Arc::clone(&host.spawn_requests);
+    let wiring = wired(dir.path(), Some(host));
+    let refused = call(
+        &wiring,
+        "rlm.run",
+        json!({ "prompt": "one more", "kwargs": { "name": "extra" } }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.to_string().starts_with(
+            "Concurrent subagent limit reached: this session can run 1 subagents at once. Do not \
+             retry;"
+        ),
+        "{refused:#}"
+    );
+    call(
+        &wiring,
+        "rlm.run",
+        json!({ "prompt": "journaled", "kwargs": { "name": "wf", "child_id": "sub-0123abcd" } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(spawn_requests.lock().await.len(), 1);
+}
+
+/// Claude Code's shared-checkout note: a second unisolated write-capable
+/// child in the directory of a running one gets the note in its task, and
+/// the parent gets it in the spawn reply.
+#[tokio::test]
+async fn a_second_writer_in_one_checkout_carries_the_shared_checkout_note() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let host = RecordingHost::new();
+    let spawn_requests = Arc::clone(&host.spawn_requests);
+    let wiring = wired(dir.path(), Some(host));
+    let spawn = |prompt: &'static str| {
+        call(
+            &wiring,
+            "rlm.run",
+            json!({ "prompt": prompt, "kwargs": { "name": "writer" } }),
+        )
+    };
+    let first = spawn("first").await.unwrap();
+    let second = spawn("second").await.unwrap();
+    assert_eq!(first.get("warning"), None);
+    assert_eq!(
+        second["warning"],
+        json!(super::super::rlm_spawn_guard::SHARED_CHECKOUT_WARNING)
+    );
+    let prompts: Vec<String> = spawn_requests
+        .lock()
+        .await
+        .iter()
+        .map(|request| request.prompt.clone())
+        .collect();
+    assert_eq!(
+        prompts,
+        [
+            "first".to_string(),
+            super::super::rlm_spawn_guard::with_shared_checkout_note("second"),
+        ]
+    );
+}
+
 /// The accepted note announces with its message and wall-clock
 /// timestamp; a throttled note announces nothing.
 #[tokio::test]

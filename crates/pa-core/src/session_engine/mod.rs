@@ -63,6 +63,7 @@ pub mod rlm_host;
 pub mod rlm_in_process;
 pub mod rlm_notices;
 pub mod rlm_spawn_agent;
+pub mod rlm_spawn_guard;
 pub mod rlm_stop;
 pub mod rlm_usage;
 pub mod runtime;

@@ -88,6 +88,28 @@ pub fn allows(definition: &AgentDefinition, tool: GatedTool) -> bool {
     allowed && !listed(&definition.disallowed_tools, /*exact*/ true)
 }
 
+/// The tools that write files (Claude Code's write-capable set).
+const WRITE_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
+
+/// Whether an agent running as `definition` may write files (its scope
+/// grants one of Edit, Write, NotebookEdit): the shared-checkout note's
+/// write-capable agent.
+#[must_use]
+pub fn writes_files(definition: &AgentDefinition) -> bool {
+    WRITE_TOOLS.iter().any(|tool| {
+        let granted = definition.tools.as_ref().is_none_or(|tools| {
+            tools
+                .iter()
+                .any(|entry| entry.trim() == "*" || base_name(entry) == *tool)
+        });
+        granted
+            && !definition
+                .disallowed_tools
+                .iter()
+                .any(|deny| deny.trim() == *tool)
+    })
+}
+
 /// Claude Code's tool line for the listing: `All tools`, `All tools except
 /// X, Y`, the allowed list minus the denied names, or `None`.
 #[must_use]
@@ -240,6 +262,19 @@ mod tests {
                 "Read".to_string(),
                 "None".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn write_capable_scopes_name_a_writing_tool() {
+        assert_eq!(
+            [
+                writes_files(&definition(None, &[])),
+                writes_files(&definition(None, &["Edit", "Write", "NotebookEdit"])),
+                writes_files(&definition(Some(&["Read", "Grep"]), &[])),
+                writes_files(&definition(Some(&["Read", "Edit"]), &[])),
+            ],
+            [true, false, false, true]
         );
     }
 

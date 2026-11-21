@@ -48,6 +48,15 @@ class SpawnAgentKwargsTest(unittest.TestCase):
             {"prompt": "review", "kwargs": {"name": "kid", "agent": "reviewer", "isolation": "worktree"}},
         )
 
+    def test_a_shared_checkout_warning_reaches_the_handle_and_the_cell(self) -> None:
+        note = "Note: another write-capable agent is already running in this same working directory."
+        host = _host({**SPAWN_REPLY, "warning": note}, SPAWN_REPLY)
+        with patch.object(rlm_module, "host_request", host), patch("builtins.print") as printed:
+            warned = asyncio.run(rlm_module.spawn("x", name="kid"))
+            quiet = asyncio.run(rlm_module.spawn("y", name="kid2"))
+        self.assertEqual((warned.warning, quiet.warning), (note, None))
+        printed.assert_called_once_with(note)
+
     def test_invalid_agent_arguments_fail_before_the_host(self) -> None:
         host = _host()
         with patch.object(rlm_module, "host_request", host):

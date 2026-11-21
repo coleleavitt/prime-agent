@@ -695,7 +695,8 @@ async fn rlm_recursion_bound_is_enforced() {
         .expect_err("depth limit");
     assert_eq!(
         error.to_string(),
-        "RLM recursion depth limit reached (RLM_DEPTH=2, RLM_MAX_DEPTH=2)"
+        "RLM recursion depth limit reached (RLM_DEPTH=2, RLM_MAX_DEPTH=2): complete this task \
+         directly with your tools instead of spawning another agent"
     );
     let error = children
         .create_session(RlmCreateSessionRequest {

@@ -27,9 +27,9 @@ pub(super) fn spawn(
         let depth = host.rlm_depth();
         let max_depth = host.max_depth();
         if depth >= max_depth {
-            anyhow::bail!(
-                "RLM recursion depth limit reached (RLM_DEPTH={depth}, RLM_MAX_DEPTH={max_depth})"
-            );
+            return Err(super::super::rlm_host::rlm_depth_limit_error(
+                depth, max_depth,
+            ));
         }
         let (parent_engine, facts) = host.parent()?;
         let parent_engine = parent_engine

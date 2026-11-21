@@ -370,7 +370,11 @@ async fn depth_gate_refuses_with_the_ts_error() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "RLM recursion depth limit reached (RLM_DEPTH=2, RLM_MAX_DEPTH=2)"
+        format!(
+            "RLM recursion depth limit reached (RLM_DEPTH={DEFAULT_RLM_MAX_DEPTH}, \
+             RLM_MAX_DEPTH={DEFAULT_RLM_MAX_DEPTH}): complete this task directly with your tools \
+             instead of spawning another agent"
+        )
     );
 }
 
@@ -2102,11 +2106,7 @@ async fn a_busy_fresh_parent_forces_buffered_rows_and_the_notice_to_disk() {
         rows[0].notice_key,
         format!("{parent_id}:{}", handle.rlm_child_id)
     );
-    assert!(
-        rows[0]
-            .content
-            .contains("Agent \"fresher\" completed")
-    );
+    assert!(rows[0].content.contains("Agent \"fresher\" completed"));
     // The busy parent is untouched: no user turn, no run end.
     assert!(
         rig.engine.session.agent().state().await.is_streaming,
@@ -2243,9 +2243,7 @@ async fn a_killed_parent_replays_the_unconsumed_notice_without_a_user_prompt() {
         .expect("the live context serializes");
     assert_eq!(
         context_text
-            .matches(&json_marker(
-                "<summary>Agent \"fresher\" completed"
-            ))
+            .matches(&json_marker("<summary>Agent \"fresher\" completed"))
             .count(),
         1,
         "the replayed notice rides the live context exactly once"
@@ -2691,11 +2689,7 @@ async fn a_grandchilds_terminal_notice_targets_its_own_parent_file() {
         format!("{}:{}", child.session_id, grand.rlm_child_id)
     );
     assert_eq!(rows[0].kind, "completed_without_reply");
-    assert!(
-        rows[0]
-            .content
-            .contains("Agent \"grand\" completed")
-    );
+    assert!(rows[0].content.contains("Agent \"grand\" completed"));
     // Nothing leaked to the top parent while the child stays busy.
     assert!(raw_notice_rows(&parent_file).is_empty());
     // The busy child receives the notice at its next model boundary: end
@@ -2712,9 +2706,7 @@ async fn a_grandchilds_terminal_notice_targets_its_own_parent_file() {
                 .calls()
                 .last()
                 .and_then(|context| serde_json::to_string(context).ok())
-                .is_some_and(|text| {
-                    text.contains(&json_marker("Agent \"grand\" completed"))
-                })
+                .is_some_and(|text| text.contains(&json_marker("Agent \"grand\" completed")))
         }
     })
     .await;
@@ -3315,9 +3307,7 @@ async fn a_marker_miss_kill_replays_the_notice_at_least_once() {
         .expect("the live context serializes");
     assert_eq!(
         context_text
-            .matches(&json_marker(
-                "<summary>Agent \"noted\" completed"
-            ))
+            .matches(&json_marker("<summary>Agent \"noted\" completed"))
             .count(),
         1,
         "the replayed notice rides the live context exactly once"
@@ -3487,11 +3477,7 @@ async fn a_partial_prewrite_is_reconciled_to_one_canonical_row() {
         1,
         "the torn prefix reconciled to one canonical row (every line parses)"
     );
-    assert!(
-        rows[0]
-            .content
-            .contains("Agent \"torn\" completed")
-    );
+    assert!(rows[0].content.contains("Agent \"torn\" completed"));
     assert_eq!(rows[0].child_id, handle.rlm_child_id);
 }
 
@@ -3532,11 +3518,7 @@ async fn a_sync_failure_after_a_landed_line_is_resynced_once() {
         1,
         "the landed line was re-synced as the one canonical row"
     );
-    assert!(
-        rows[0]
-            .content
-            .contains("Agent \"synced\" completed")
-    );
+    assert!(rows[0].content.contains("Agent \"synced\" completed"));
     assert_eq!(rows[0].child_id, handle.rlm_child_id);
 }
 
@@ -4681,11 +4663,7 @@ async fn an_existing_file_dir_sync_fault_keeps_one_row_and_the_retry_resyncs() {
     );
     assert_eq!(rows[0].child_id, handle.rlm_child_id);
     assert_eq!(rows[0].kind, "completed_without_reply");
-    assert!(
-        rows[0]
-            .content
-            .contains("Agent \"dirsynced\" completed")
-    );
+    assert!(rows[0].content.contains("Agent \"dirsynced\" completed"));
     let parent_id = rig.engine.session.session_id().await;
     assert_eq!(
         rows[0].notice_key,

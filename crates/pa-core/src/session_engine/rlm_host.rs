@@ -438,14 +438,16 @@ pub fn no_children_collect(targets: &[String]) -> anyhow::Result<Vec<RlmChildRes
 // Shared spawn-site extractions (the daemon's supervisor host and the
 // daemonless inline host answer with the same text and the same layout).
 
-/// The workspace's default recursion bound (TS `DEFAULT_RLM_MAX_DEPTH`).
-pub const DEFAULT_RLM_MAX_DEPTH: u32 = 2;
+/// The workspace's default recursion bound: Claude Code's subagent spawn
+/// depth (a session at depth 3 cannot spawn).
+pub const DEFAULT_RLM_MAX_DEPTH: u32 = 3;
 
 /// The spawn refusal at the recursion bound.
 #[must_use]
 pub fn rlm_depth_limit_error(depth: u32, max_depth: u32) -> anyhow::Error {
     anyhow::anyhow!(
-        "RLM recursion depth limit reached (RLM_DEPTH={depth}, RLM_MAX_DEPTH={max_depth})"
+        "RLM recursion depth limit reached (RLM_DEPTH={depth}, RLM_MAX_DEPTH={max_depth}): \
+         complete this task directly with your tools instead of spawning another agent"
     )
 }
 
@@ -684,6 +686,8 @@ pub struct RlmHostBridge {
     /// Coordinator mode's `coordinatorPropagateNestedMemory`: the nested
     /// instruction files a collected worker's session delivered.
     pub(crate) nested_memory: std::sync::OnceLock<Arc<super::coordinator::NestedMemoryPropagation>>,
+    /// The concurrency cap and shared-checkout note every spawn passes.
+    pub(crate) spawn_guard: super::rlm_spawn_guard::SpawnGuard,
     /// What `agent="fork"` copies (set once the engine is built; unset:
     /// the session cannot fork).
     pub(crate) fork_source: std::sync::OnceLock<super::rlm_fork::ForkSource>,
@@ -711,6 +715,7 @@ impl RlmHostBridge {
             spawn_context: std::sync::OnceLock::new(),
             ignore_spawn_model: std::sync::atomic::AtomicBool::new(false),
             nested_memory: std::sync::OnceLock::new(),
+            spawn_guard: super::rlm_spawn_guard::SpawnGuard::default(),
             fork_source: std::sync::OnceLock::new(),
         }
     }
@@ -929,6 +934,53 @@ impl RlmHostBridge {
             }
             None => None,
         };
+        // Guard rails (Claude Code's): the live-children cap, and the note
+        // for a second unisolated writer in one working directory. The
+        // roster read is the host's own, so every host counts the same.
+        let running: std::collections::HashSet<String> = match self.host.list_subagents().await {
+            Ok(rows) => rows
+                .into_iter()
+                .filter(|row| row.status == "running")
+                .map(|row| row.rlm_child_id)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(error = %error, "rlm.spawn: the roster is unreadable; the cap counts none");
+                std::collections::HashSet::new()
+            }
+        };
+        let context = self.spawn_context.get();
+        let cap = context.map_or(
+            super::rlm_spawn_guard::DEFAULT_MAX_CONCURRENT_SUBAGENTS,
+            |context| {
+                super::rlm_spawn_guard::max_concurrent_subagents(
+                    &context.search.cwd,
+                    &context.search.agent_dir,
+                )
+            },
+        );
+        // Orchestrators that journal their child id (a workflow, a factory
+        // run) keep their own bound and adopt children across restarts.
+        let exempt = request.child_id.is_some() || request.factory.is_some();
+        let _slot = self.spawn_guard.admit(running.len(), cap, exempt)?;
+        let writer_cwd = (isolation != Some(crate::agents::AgentIsolation::Worktree)
+            && request
+                .agent
+                .as_ref()
+                .is_none_or(crate::agents::writes_files))
+        .then(|| {
+            request
+                .cwd
+                .as_ref()
+                .map(std::path::PathBuf::from)
+                .or_else(|| context.map(|context| context.search.cwd.clone()))
+        })
+        .flatten();
+        let shared_checkout = writer_cwd
+            .as_deref()
+            .is_some_and(|cwd| self.spawn_guard.shares_checkout(cwd, &running));
+        if shared_checkout {
+            request.prompt = super::rlm_spawn_guard::with_shared_checkout_note(&request.prompt);
+        }
         // The worktree is cut last, after every refusal above, so a refused
         // spawn leaves no checkout behind; a failed host spawn removes it.
         if isolation == Some(crate::agents::AgentIsolation::Worktree) {
@@ -950,7 +1002,16 @@ impl RlmHostBridge {
         // row (persisted at `message_end` before tool execution) is the
         // target every child-usage attribution folds into.
         self.usage.register_spawn(&handle.rlm_child_id).await;
-        serde_json::to_value(&handle).map_err(anyhow::Error::new)
+        if let Some(cwd) = &writer_cwd {
+            self.spawn_guard.record_writer(&handle.rlm_child_id, cwd);
+        }
+        let mut reply = serde_json::to_value(&handle).map_err(anyhow::Error::new)?;
+        // Claude Code's `p4a`: the parent reads the note in the spawn's
+        // result (the kernel prints it in the cell).
+        if shared_checkout {
+            reply["warning"] = json!(super::rlm_spawn_guard::SHARED_CHECKOUT_WARNING);
+        }
+        Ok(reply)
     }
 }
 
