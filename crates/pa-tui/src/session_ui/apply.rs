@@ -22,6 +22,13 @@ use super::{
 };
 use crate::interactive::reconnect::{ConnectionEffect, ConnectionEvent};
 
+/// The daemon capability behind the abort commands' `sweepChildren` field
+/// (`pa-daemon`'s `STOP_SWEEPS_CHILDREN_CAPABILITY`).
+const STOP_SWEEPS_CHILDREN_CAPABILITY: &str = "stop_sweeps_children";
+/// The abort commands' field asking the daemon to end the session's running
+/// background agents too.
+const SWEEP_CHILDREN_FIELD: &str = "sweepChildren";
+
 /// One backgrounded compaction-abort outcome: a failed abort surfaces as
 /// the transcript note and clears the stuck compaction loader locally.
 pub(crate) struct CompactionAbortNote {
@@ -111,6 +118,52 @@ impl SessionUi {
             if let Err(error) = result {
                 let _ = notes.send(format!("the abort failed: {error:#}"));
             }
+        });
+    }
+
+    /// `/stop`: abort the turn like Escape and also end every running
+    /// background agent of the session (the daemon's `sweepChildren`, behind
+    /// [`STOP_SWEEPS_CHILDREN_CAPABILITY`]); the queue parks until the next
+    /// prompt, which receives the agents' stop notices. A daemon without
+    /// the capability is left alone: Escape still stops the turn.
+    pub(super) fn stop_with_children(&mut self, view: &mut AgentView) {
+        if !self
+            .client
+            .supports_server_capability(STOP_SWEEPS_CHILDREN_CAPABILITY)
+        {
+            self.note(
+                "This daemon cannot stop background agents; restart it to use /stop (Esc stops \
+                 the turn).",
+                view,
+            );
+            return;
+        }
+        let client = self.client.clone();
+        let active_session_id = self.active_session_id.clone();
+        let notes = self.notes.clone();
+        tokio::spawn(async move {
+            let result = client
+                .request_ok(DaemonCommand::Abort {
+                    id: None,
+                    active_session_id,
+                    rest: Map::from_iter([(SWEEP_CHILDREN_FIELD.to_string(), Value::Bool(true))]),
+                })
+                .await;
+            let note = match result {
+                Ok(data) => {
+                    match data
+                        .get("sweptChildren")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                    {
+                        0 => "stopped; no background agents were running".to_string(),
+                        1 => "stopped, with 1 background agent".to_string(),
+                        swept => format!("stopped, with {swept} background agents"),
+                    }
+                }
+                Err(error) => format!("the stop failed: {error:#}"),
+            };
+            let _ = notes.send(note);
         });
     }
 

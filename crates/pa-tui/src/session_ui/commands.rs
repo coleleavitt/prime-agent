@@ -183,6 +183,7 @@ impl SessionUi {
             "model" | "switch" => self.handle_model_command(resolved, view).await?,
             "effort" => self.handle_effort_command(&resolved.args, view).await,
             "rewind" => self.open_rewind_or_tree(view).await?,
+            "stop" => self.stop_with_children(view),
             "tree" => {
                 self.track_feature_outcome("tree", "initiated", None);
                 self.open_tree_selector(view, None).await?;
@@ -582,7 +583,7 @@ impl ArgumentRefusal {
             "rewind" | "tree" => Some(Self::Note),
             "fast" => Some(Self::Error),
             "copy" | "login" | "logout" | "share" | "hotkeys" | "settings" | "reload"
-            | "heartbeats" => Some(Self::ErrorRestoringCommand),
+            | "heartbeats" | "stop" => Some(Self::ErrorRestoringCommand),
             "update" | "session" | "system-prompt" | "logs" | "changelog" => {
                 Some(Self::ErrorRestoringText)
             }

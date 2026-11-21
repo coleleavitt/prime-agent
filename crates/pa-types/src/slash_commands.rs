@@ -373,6 +373,14 @@ const CANONICAL_BUILTIN_SLASH_COMMANDS: &[BuiltinSlashCommand] = &[
         takes_argument: false,
     },
     BuiltinSlashCommand {
+        name: "stop",
+        description: "Stop the turn and every background agent it started (Esc stops the turn only)",
+        execution: SlashCommandExecution::Client,
+        argument_hint: None,
+        aliases: &[],
+        takes_argument: false,
+    },
+    BuiltinSlashCommand {
         name: "login",
         description: "Configure provider authentication",
         execution: SlashCommandExecution::Client,

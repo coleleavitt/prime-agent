@@ -70,7 +70,12 @@ impl MockSupervisor {
                 "type": "daemon_hello",
                 "protocol": { "name": "prime-agent.daemon", "version": 7 },
                 "serverCapabilities": if self.cell_detach {
-                    json!(["abort_and_send_queued", "queue_message_mutation", "cell_detach"])
+                    json!([
+                        "abort_and_send_queued",
+                        "queue_message_mutation",
+                        "cell_detach",
+                        "stop_sweeps_children",
+                    ])
                 } else {
                     json!(["abort_and_send_queued", "queue_message_mutation"])
                 },
@@ -433,6 +438,65 @@ fn wait_for(needle: &str) -> HeadlessStep {
         needle: needle.to_string(),
         timeout_ms: 5_000,
     }
+}
+
+/// The abort commands the TUI sent, with their `sweepChildren` field.
+fn aborts_with_sweep(commands: &[Value]) -> Vec<(Value, Value)> {
+    commands
+        .iter()
+        .filter(|command| {
+            command["type"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("abort"))
+        })
+        .map(|command| (command["type"].clone(), command["sweepChildren"].clone()))
+        .collect()
+}
+
+/// `/stop` stops the turn and asks the daemon to end the session's
+/// background agents too (`sweepChildren`, behind its capability).
+#[test]
+fn slash_stop_asks_the_daemon_to_end_the_background_agents() {
+    let (_frames, commands, _copies) = run_with(
+        false,
+        Vec::new(),
+        0,
+        true,
+        vec![
+            HeadlessStep::Type("/stop".to_string()),
+            wait_for("/stop"),
+            key(KeyCode::Enter, KeyModifiers::NONE),
+            HeadlessStep::WaitMs(300),
+        ],
+    );
+    assert_eq!(
+        aborts_with_sweep(&commands),
+        vec![(json!("abort"), json!(true))]
+    );
+}
+
+/// A daemon without the capability gets nothing from `/stop` (an older
+/// worker would read a plain abort and leave the agents running).
+#[test]
+fn slash_stop_sends_nothing_to_a_daemon_without_the_capability() {
+    let (frames, commands, _copies) = run_with(
+        false,
+        Vec::new(),
+        0,
+        false,
+        vec![
+            HeadlessStep::Type("/stop".to_string()),
+            wait_for("/stop"),
+            key(KeyCode::Enter, KeyModifiers::NONE),
+            wait_for("cannot stop background agents"),
+        ],
+    );
+    assert_eq!(aborts_with_sweep(&commands), Vec::new());
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.contains("cannot stop background agents"))
+    );
 }
 
 #[test]
