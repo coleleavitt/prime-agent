@@ -33,7 +33,7 @@ async fn mcp_startup_gating_ignores_project_settings() {
     let mut settings = crate::settings::SettingsManager::create(&cwd, &agent_dir);
     // Reload and reopen must preserve the same execution scope as the first read.
     for _ in 0..2 {
-        let (_, servers, manager) = mcp_gating(&settings, &cwd, agent_dir.clone())
+        let (_, servers, manager) = mcp_gating(&settings, &cwd, agent_dir.clone(), None)
             .await
             .unwrap();
         assert_eq!(servers, vec!["user-server"]);
@@ -1168,6 +1168,57 @@ async fn agent_types_are_listed_and_an_agents_instructions_close_its_prompt() {
         "{child}"
     );
     assert!(!child.contains("Available agent types"), "{child}");
+}
+
+/// Claude Code's `omitClaudeMd`: an agent that sets it reads no
+/// instruction files; one that does not reads the project's.
+#[tokio::test]
+async fn an_agent_with_omit_claude_md_reads_no_instruction_files() {
+    let model = pa_agent::types::Model {
+        id: "m".into(),
+        name: "m".into(),
+        api: "test".into(),
+        provider: "test".into(),
+        base_url: "http://localhost".into(),
+        reasoning: false,
+        cost: pa_agent::types::UsageCost::default(),
+        context_window: 1_000,
+        max_tokens: 100,
+        max_tokens_explicit: false,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("project");
+    std::fs::create_dir_all(cwd.join(".git")).unwrap();
+    std::fs::write(cwd.join("AGENTS.md"), "PROJECT RULE MARKER").unwrap();
+    let context = |omit: bool| {
+        let provider = Arc::new(ScriptedProvider::new(model.clone()));
+        let cwd = cwd.clone();
+        let agent_dir = tmp.path().join("agent");
+        let model = model.clone();
+        async move {
+            let definition = crate::agents::parse_agent_definition(
+                &format!("---\nname: scout\ndescription: d\nomitClaudeMd: {omit}\n---\nLook."),
+                std::path::Path::new("scout.md"),
+                crate::agents::AgentSource::User,
+            )
+            .unwrap();
+            let engine = create_session(SessionEngineConfig {
+                cwd,
+                agent_dir,
+                model: Some(model),
+                stream_fn: Some(provider.stream_fn()),
+                daemonless: true,
+                rlm_depth: Some(1),
+                agent_definition: Some(definition),
+                ..SessionEngineConfig::default()
+            })
+            .await
+            .unwrap();
+            engine.session.context_rows().unwrap().full_context_text()
+        }
+    };
+    assert!(context(false).await.contains("PROJECT RULE MARKER"));
+    assert!(!context(true).await.contains("PROJECT RULE MARKER"));
 }
 
 /// An agent whose definition declares `memory` gets its memory directory,

@@ -922,3 +922,17 @@ fn an_edit_through_a_symlink_is_judged_where_it_lands() {
     // The real path itself is outside the working directory: it asks.
     assert_eq!(kind(&state.decide(&edit(real))), "ask");
 }
+
+/// An agent definition's `permissionMode` narrows the session's mode and
+/// never widens it.
+#[test]
+fn an_agents_permission_mode_only_narrows() {
+    let tree = Tree::new();
+    let mut state = tree.state(true);
+    state.narrow_to_agent_mode("bypassPermissions");
+    assert_eq!(state.mode(), PermissionMode::Default);
+    state.narrow_to_agent_mode("plan");
+    assert_eq!(state.mode(), PermissionMode::Plan);
+    state.narrow_to_agent_mode("acceptEdits");
+    assert_eq!(state.mode(), PermissionMode::Plan);
+}

@@ -88,6 +88,9 @@ fn builtin(
     prompt: &str,
     disallowed_tools: &[&str],
 ) -> AgentDefinition {
+    // Claude Code's Explore and Plan set `omitClaudeMd`: a read-only
+    // search or plan does not need the project's instructions.
+    let read_only = !disallowed_tools.is_empty();
     AgentDefinition {
         name: name.to_string(),
         description: description.to_string(),
@@ -103,6 +106,9 @@ fn builtin(
         max_turns: None,
         background: false,
         initial_prompt: None,
+        permission_mode: None,
+        omit_claude_md: read_only,
+        mcp_servers: None,
         source: AgentSource::BuiltIn,
         path: PathBuf::from(format!("built-in:{name}")),
     }

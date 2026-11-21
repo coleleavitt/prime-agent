@@ -132,6 +132,20 @@ impl SessionState {
         Ok(())
     }
 
+    /// Take an agent definition's `permissionMode` (Claude Code's
+    /// spelling) when it narrows the current mode; a wider or unknown one
+    /// is ignored.
+    pub fn narrow_to_agent_mode(&mut self, declared: &str) {
+        let Some(mode) = PermissionMode::parse(declared) else {
+            return;
+        };
+        if pa_core::agents::narrows_permission_mode(mode.as_str(), self.mode.as_str()) {
+            self.mode = mode;
+            self.mode_chosen = true;
+            self.rebuild();
+        }
+    }
+
     /// Decide `action` against the current settings (see [`Self::refresh`]).
     pub fn decide(&mut self, action: &Action) -> Decision {
         self.refresh();

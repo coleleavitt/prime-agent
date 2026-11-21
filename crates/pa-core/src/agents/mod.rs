@@ -28,6 +28,8 @@ pub use definition::{
     AgentIsolation,
     AgentSource,
     is_valid_agent_name,
+    narrows_permission_mode,
+    normalize_permission_mode,
     parse_agent_definition,
     parse_agent_json,
 };

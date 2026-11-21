@@ -221,6 +221,9 @@ mod tests {
             max_turns: None,
             background: false,
             initial_prompt: None,
+            permission_mode: None,
+            omit_claude_md: false,
+            mcp_servers: None,
             source: AgentSource::Project,
             path: PathBuf::new(),
         }

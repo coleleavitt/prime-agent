@@ -902,7 +902,7 @@ impl RlmHostBridge {
         }
         // A child spawned during plan mode must not be an edit
         // escape hatch.
-        request.plan_mode = self
+        request.plan_mode |= self
             .plan_mode
             .get()
             .is_some_and(super::plan_mode::PlanModeSwitch::is_enabled);

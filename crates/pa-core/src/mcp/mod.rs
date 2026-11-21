@@ -33,6 +33,7 @@ pub use catalog_views::{
     mcp_credential_field_prompt_label,
     mcp_paste_credential,
 };
+pub(crate) use declared::agent_inline_servers;
 pub use declared::{
     ClaudeCodeFiles,
     DeclaredServer,

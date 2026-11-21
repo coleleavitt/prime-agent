@@ -83,17 +83,9 @@ pub(crate) fn resolve_spawn_agent(
             anyhow!("{OPERATION} agent=: agent definitions are unavailable in this session")
         })?;
         let catalog = discover_agents(&context.search);
-        let Some(definition) = catalog.get(name).cloned() else {
-            let known: Vec<&str> = catalog.agents.iter().map(|a| a.name.as_str()).collect();
-            bail!(
-                "{OPERATION} agent {name:?} not found (known agent types: {}); definitions live in \
-                 .prime/agents/ or .claude/agents/ of the project, or the user agents directories",
-                if known.is_empty() {
-                    "none".to_string()
-                } else {
-                    known.join(", ")
-                }
-            );
+        let definition = match catalog.get(name) {
+            Some(definition) => definition.clone(),
+            None => near_miss(&catalog, name)?.clone(),
         };
         if request.model.is_none() {
             request.model.clone_from(&definition.model);
@@ -115,6 +107,12 @@ pub(crate) fn resolve_spawn_agent(
             request.thinking = level.map(str::to_string);
         }
         isolation = isolation.or(definition.isolation);
+        // `permissionMode: plan` starts the child in plan mode, whatever
+        // the parent's (a narrower mode only; the permissions feature
+        // narrows the others in the child's session).
+        if definition.permission_mode.as_deref() == Some("plan") {
+            request.plan_mode = true;
+        }
         request.agent = Some(definition);
     }
     if let Some(cwd) = args.cwd {
@@ -132,6 +130,56 @@ pub(crate) fn resolve_spawn_agent(
         request.cwd = Some(path.to_string_lossy().to_string());
     }
     Ok(isolation)
+}
+
+/// A type name folded for Claude Code's near-miss match: case and
+/// punctuation ignored.
+fn folded_type_name(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
+}
+
+/// Claude Code's resolution of a type name that matches no definition
+/// exactly: one case- and punctuation-insensitive match is used; several
+/// are refused as ambiguous, none lists the available types.
+fn near_miss<'a>(
+    catalog: &'a crate::agents::AgentCatalog,
+    name: &str,
+) -> Result<&'a crate::agents::AgentDefinition> {
+    const OPERATION: &str = "rlm.spawn";
+    let folded = folded_type_name(name);
+    let matches: Vec<&crate::agents::AgentDefinition> = catalog
+        .agents
+        .iter()
+        .filter(|agent| folded_type_name(&agent.name) == folded)
+        .collect();
+    match matches.as_slice() {
+        [one] => {
+            tracing::debug!(target: "pa_core::agents", requested = name, resolved = one.name, "agent type normalized");
+            Ok(one)
+        }
+        [] => {
+            let known: Vec<&str> = catalog.agents.iter().map(|a| a.name.as_str()).collect();
+            bail!(
+                "{OPERATION} agent {name:?} not found (known agent types: {}); definitions live in \
+                 .prime/agents/ or .claude/agents/ of the project, or the user agents directories",
+                if known.is_empty() {
+                    "none".to_string()
+                } else {
+                    known.join(", ")
+                }
+            )
+        }
+        several => {
+            let names: Vec<&str> = several.iter().map(|agent| agent.name.as_str()).collect();
+            bail!(
+                "{OPERATION} agent {name:?} is ambiguous: it matches {}. Use the exact name.",
+                names.join(", ")
+            )
+        }
+    }
 }
 
 /// Cut the child's worktree from the repository its working directory
@@ -288,6 +336,50 @@ mod tests {
         });
         resolve_spawn_agent(&mut factory, SpawnAgentArgs::default(), Some(&context)).unwrap();
         assert_eq!(factory.agent, None);
+    }
+
+    /// Claude Code's near-miss match: one case- and punctuation-insensitive
+    /// match is used, several are ambiguous; `permissionMode: plan` starts
+    /// the child in plan mode.
+    #[test]
+    fn a_near_miss_type_name_resolves_unless_it_is_ambiguous() {
+        let root = tempfile::tempdir().unwrap();
+        let agents = root.path().join(".prime/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        for (file, name) in [("a.md", "code-reviewer"), ("b.md", "code_reviewer")] {
+            std::fs::write(
+                agents.join(file),
+                format!("---\nname: {name}\ndescription: d\npermissionMode: plan\n---\nbody"),
+            )
+            .unwrap();
+        }
+        let context = context(root.path());
+        let resolve = |name: &str| {
+            let mut spawned = request();
+            resolve_spawn_agent(
+                &mut spawned,
+                SpawnAgentArgs {
+                    agent: Some(name.into()),
+                    ..SpawnAgentArgs::default()
+                },
+                Some(&context),
+            )
+            .map(|_| (spawned.agent.unwrap().name, spawned.plan_mode))
+            .map_err(|error| error.to_string())
+        };
+        assert_eq!(resolve("Explore"), Ok(("explore".to_string(), false)));
+        assert_eq!(
+            resolve("code_reviewer"),
+            Ok(("code_reviewer".to_string(), true))
+        );
+        assert_eq!(
+            resolve("CodeReviewer"),
+            Err(
+                "rlm.spawn agent \"CodeReviewer\" is ambiguous: it matches code-reviewer, \
+                 code_reviewer. Use the exact name."
+                    .to_string()
+            )
+        );
     }
 
     #[test]

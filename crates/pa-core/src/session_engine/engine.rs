@@ -250,10 +250,32 @@ async fn mcp_gating(
     settings: &crate::settings::SettingsManager,
     cwd: &std::path::Path,
     agent_dir: std::path::PathBuf,
+    agent: Option<&crate::agents::AgentDefinition>,
 ) -> anyhow::Result<(Vec<String>, Vec<String>, crate::mcp::McpManager)> {
     // The settings' servers, the approved `.mcp.json` servers, and (opted
     // in) Claude Code's own.
-    let user_servers = crate::mcp::DeclaredServers::load(cwd, &agent_dir, settings).dispatchable();
+    let mut user_servers =
+        crate::mcp::DeclaredServers::load(cwd, &agent_dir, settings).dispatchable();
+    // An agent definition's inline `mcpServers` (Claude Code's): added for
+    // this session; a configured server of the same name wins. A project's
+    // definition runs commands only in a trusted workspace, like its
+    // `.mcp.json`.
+    if let Some(agent) = agent
+        && let Some(servers) = &agent.mcp_servers
+    {
+        if agent.source == crate::agents::AgentSource::Project && !settings.project_scope_trusted()
+        {
+            tracing::warn!(
+                target: "pa_core::agents",
+                agent = agent.name,
+                "the agent's mcpServers wait for workspace trust"
+            );
+        } else {
+            for (name, config) in crate::mcp::agent_inline_servers(servers) {
+                user_servers.entry(name).or_insert(config);
+            }
+        }
+    }
     // The MCP manager snapshots auth with a blocking lock; run it off the
     // async runtime.
     tokio::task::spawn_blocking(move || mcp_gating_blocking(user_servers, &agent_dir))
@@ -409,14 +431,26 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             std::env::var(name).ok()
         });
     let web_search_provider = settings.get_web_search_provider();
-    let (mcp_skill_overrides, mcp_generic_servers, built_manager) =
-        mcp_gating(&settings, &cwd, config.agent_dir.clone()).await?;
+    let (mcp_skill_overrides, mcp_generic_servers, built_manager) = mcp_gating(
+        &settings,
+        &cwd,
+        config.agent_dir.clone(),
+        config.agent_definition.as_ref(),
+    )
+    .await?;
     let mcp_manager = config
         .mcp_manager
         .take()
         .unwrap_or_else(|| std::sync::Arc::new(std::sync::Mutex::new(built_manager)));
     let mut extra_builtin_skill_overrides = config.extra_builtin_skill_overrides.clone();
     extra_builtin_skill_overrides.extend(mcp_skill_overrides);
+    // `--no-context-files`, or an agent definition's `omitClaudeMd`
+    // (Claude Code's: its Explore and Plan read no CLAUDE.md).
+    let omit_instruction_files = config.resource_exclusions.no_context_files
+        || config
+            .agent_definition
+            .as_ref()
+            .is_some_and(|definition| definition.omit_claude_md);
     let mut generic_mcp_servers = config.generic_mcp_servers.clone();
     for server in mcp_generic_servers {
         if !generic_mcp_servers.contains(&server) {
@@ -466,7 +500,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         additional_prompt_paths: config.additional_prompt_paths.clone(),
         no_skills: config.resource_exclusions.no_skills,
         no_prompt_templates: config.resource_exclusions.no_prompt_templates,
-        no_context_files: config.resource_exclusions.no_context_files,
+        no_context_files: omit_instruction_files,
         // Auto memory is a top-level session's (a subagent's prompt stays
         // task-focused, as in Claude Code).
         auto_memory: config.rlm_depth.unwrap_or(0) == 0,
@@ -649,6 +683,15 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     // declare a `hooks` block (Claude Code 2.1.310, same shape as settings
     // `hooks`). Record them for the hooks feature, which registers each
     // bounds-checked; `visible_skills` has already applied trust and shadowing.
+    // The definition's `permissionMode`: the permissions feature narrows
+    // the session's mode to it.
+    crate::features::set_session_agent_permission_mode(
+        &session_id,
+        config
+            .agent_definition
+            .as_ref()
+            .and_then(|definition| definition.permission_mode.clone()),
+    );
     crate::features::set_session_skill_hooks(
         &session_id,
         visible_skills
@@ -1117,7 +1160,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         super::context_source::session_context_rows(super::context_source::ContextRowsWiring {
             cwd: cwd.clone(),
             agent_dir: config.agent_dir.clone(),
-            load_instruction_files: !config.resource_exclusions.no_context_files,
+            load_instruction_files: !omit_instruction_files,
             skills: visible_skills.clone(),
             tools: active_tool_names.clone(),
             mcp_servers: generic_mcp_servers,

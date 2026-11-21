@@ -952,3 +952,25 @@ fn command_line_servers_come_first_and_strict_keeps_only_them() {
         .collect();
     assert_eq!(names, vec!["shared"]);
 }
+
+/// An agent definition's `mcpServers`: names add nothing, inline objects
+/// (alone or in a list) add their servers; a bad entry is skipped.
+#[test]
+fn an_agents_inline_servers_parse_like_mcp_json() {
+    let names = |value: serde_json::Value| -> Vec<String> {
+        super::agent_inline_servers(&value)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    };
+    assert_eq!(
+        names(serde_json::json!(["github", {"local": {"command": "srv", "args": ["-v"]}}])),
+        ["local"]
+    );
+    assert_eq!(
+        names(
+            serde_json::json!({"remote": {"type": "http", "url": "https://x.test/mcp"}, "bad": {"type": "stdio"}})
+        ),
+        ["remote"]
+    );
+}

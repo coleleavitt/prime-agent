@@ -111,11 +111,13 @@ pub use question::{
 pub use request_context::RequestContextHook;
 pub use session_facts::{
     TurnOrigin,
+    session_agent_permission_mode,
     session_permission_mode,
     session_permission_prompts,
     session_skill_hooks,
     session_transcript_path,
     session_turn_origin,
+    set_session_agent_permission_mode,
     set_session_permission_mode,
     set_session_permission_prompts,
     set_session_skill_hooks,

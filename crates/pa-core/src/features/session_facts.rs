@@ -18,6 +18,8 @@ const MAX_SESSIONS: usize = 256;
 struct Facts {
     transcript_path: Option<PathBuf>,
     permission_mode: Option<String>,
+    /// The `permissionMode` the session's agent definition declares.
+    agent_permission_mode: Option<String>,
     /// The permissions feature asks before some commands run (an `ask`
     /// rule, or the `ask` fallback).
     permission_prompts: bool,
@@ -151,6 +153,22 @@ pub fn session_permission_mode(session_id: &str) -> String {
         .get(session_id)
         .and_then(|facts| facts.permission_mode.clone())
         .unwrap_or_else(|| "default".to_string())
+}
+
+/// Record the `permissionMode` session `session_id`'s agent definition
+/// declares (Claude Code's spelling). The permissions feature narrows the
+/// session's mode to it; it never widens one.
+pub fn set_session_agent_permission_mode(session_id: &str, mode: Option<String>) {
+    update(session_id, |facts| facts.agent_permission_mode = mode);
+}
+
+/// The `permissionMode` session `session_id`'s agent declares, if any.
+#[must_use]
+pub fn session_agent_permission_mode(session_id: &str) -> Option<String> {
+    registry()
+        .facts
+        .get(session_id)
+        .and_then(|facts| facts.agent_permission_mode.clone())
 }
 
 /// Record whether session `session_id`'s permissions ask before some

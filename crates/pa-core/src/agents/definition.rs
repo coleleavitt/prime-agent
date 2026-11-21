@@ -5,8 +5,12 @@
 //! Frontmatter keys read (Claude Code's names): `name` and `description`
 //! (required), `tools` and `disallowedTools` (a comma-separated string or a
 //! list), `model`, `effort`, `color`, `isolation` (`worktree`), `memory`,
-//! `skills`, `maxTurns`, `background`, `initialPrompt`. Other keys
-//! (`permissionMode`, `hooks`, `mcpServers`) are accepted and ignored.
+//! `skills`, `maxTurns`, `background`, `initialPrompt`, `permissionMode`
+//! (narrows the session's mode; `plan` starts the child in plan mode),
+//! `omitClaudeMd` (no instruction files), `mcpServers` (server names, or
+//! inline configs the session adds). `hooks` is accepted and ignored.
+//! `background` holds for every `rlm.spawn` child, which always runs in the
+//! background.
 
 use std::path::{Path, PathBuf};
 
@@ -89,6 +93,18 @@ pub struct AgentDefinition {
     pub background: bool,
     /// A first user turn sent before the task prompt.
     pub initial_prompt: Option<String>,
+    /// Claude Code's `permissionMode` in its spelling (`default`,
+    /// `acceptEdits`, `plan`, `bypassPermissions`, `dontAsk`); it can only
+    /// narrow the session's mode.
+    #[serde(default)]
+    pub permission_mode: Option<String>,
+    /// Claude Code's `omitClaudeMd`: the session loads no instruction files.
+    #[serde(default)]
+    pub omit_claude_md: bool,
+    /// Claude Code's `mcpServers`: a list of configured server names and
+    /// `{name: config}` objects, or one `{name: config}` object.
+    #[serde(default)]
+    pub mcp_servers: Option<Value>,
     pub source: AgentSource,
     pub path: PathBuf,
 }
@@ -123,6 +139,46 @@ fn string_key(frontmatter: &Value, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+/// Claude Code's permission mode names, by how much they allow: a mode
+/// later in the list narrows one earlier.
+pub const PERMISSION_MODES_BY_LATITUDE: [&str; 5] = [
+    "bypassPermissions",
+    "acceptEdits",
+    "default",
+    "dontAsk",
+    "plan",
+];
+
+/// A `permissionMode` value in Claude Code's spelling (case, `-` and `_`
+/// ignored); `None` for an unknown one.
+#[must_use]
+pub fn normalize_permission_mode(mode: &str) -> Option<String> {
+    let folded: String = mode
+        .chars()
+        .filter(|ch| !matches!(ch, '-' | '_'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    PERMISSION_MODES_BY_LATITUDE
+        .iter()
+        .find(|known| known.to_lowercase() == folded)
+        .map(|known| (*known).to_string())
+}
+
+/// Whether an agent's `declared` mode narrows the session's `current` one
+/// (both in Claude Code's spelling; an unknown name never narrows).
+#[must_use]
+pub fn narrows_permission_mode(declared: &str, current: &str) -> bool {
+    let rank = |mode: &str| {
+        PERMISSION_MODES_BY_LATITUDE
+            .iter()
+            .position(|known| *known == mode)
+    };
+    match (rank(declared), rank(current)) {
+        (Some(declared), Some(current)) => declared > current,
+        _ => false,
+    }
 }
 
 /// Whether `name` is a usable agent type: letters, digits, `-`, `_`, `.`,
@@ -223,6 +279,23 @@ fn definition_from_fields(
         max_turns,
         background: frontmatter.get("background").and_then(Value::as_bool) == Some(true),
         initial_prompt: string_key(frontmatter, "initialPrompt"),
+        permission_mode: string_key(frontmatter, "permissionMode").and_then(|mode| {
+            let normalized = normalize_permission_mode(&mode);
+            if normalized.is_none() {
+                tracing::warn!(
+                    target: "pa_core::agents",
+                    path = %path.display(),
+                    mode,
+                    "unknown permissionMode; the agent keeps the session's mode"
+                );
+            }
+            normalized
+        }),
+        omit_claude_md: frontmatter.get("omitClaudeMd").and_then(Value::as_bool) == Some(true),
+        mcp_servers: frontmatter
+            .get("mcpServers")
+            .filter(|value| value.is_array() || value.is_object())
+            .cloned(),
         source,
         path: path.to_path_buf(),
     })
@@ -237,7 +310,8 @@ mod tests {
         let text = "---\nname: reviewer\ndescription: Reviews diffs for bugs\ntools: Read, Grep, Bash\n\
                     disallowedTools: [Agent]\nmodel: anthropic/claude-sonnet-4-5\neffort: High\ncolor: blue\n\
                     isolation: worktree\nmemory: project\nskills:\n  - tasks\nmaxTurns: 12\nbackground: true\n\
-                    initialPrompt: Read the diff first.\npermissionMode: plan\n---\n\nYou review code.\n";
+                    initialPrompt: Read the diff first.\npermissionMode: Plan\nomitClaudeMd: true\n\
+                    mcpServers:\n  - github\n  - local:\n      command: srv\n---\n\nYou review code.\n";
         let parsed =
             parse_agent_definition(text, Path::new("/r/reviewer.md"), AgentSource::Project)
                 .unwrap();
@@ -258,6 +332,9 @@ mod tests {
                 max_turns: Some(12),
                 background: true,
                 initial_prompt: Some("Read the diff first.".into()),
+                permission_mode: Some("plan".into()),
+                omit_claude_md: true,
+                mcp_servers: Some(serde_json::json!(["github", {"local": {"command": "srv"}}])),
                 source: AgentSource::Project,
                 path: PathBuf::from("/r/reviewer.md"),
             }

@@ -139,7 +139,14 @@ impl PermissionsFeature {
                 .entry(context.session_id.clone())
                 .or_insert_with(|| {
                     let (paths, trusted) = (self.resolver)(context);
-                    let state = SessionState::new(paths, trusted);
+                    let mut state = SessionState::new(paths, trusted);
+                    // An agent definition's `permissionMode` narrows the
+                    // session's mode; it never widens it.
+                    if let Some(declared) =
+                        pa_core::features::session_agent_permission_mode(&context.session_id)
+                    {
+                        state.narrow_to_agent_mode(&declared);
+                    }
                     for problem in &state.settings.problems {
                         tracing::warn!(target: "pa_permissions", "{problem}");
                     }

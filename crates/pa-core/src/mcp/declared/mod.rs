@@ -314,6 +314,37 @@ fn git_root(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The inline servers of an agent definition's `mcpServers` (Claude Code's
+/// agent frontmatter): every `{name: config}` object, alone or in a list,
+/// parsed and expanded like a `.mcp.json` entry. Names in the list refer to
+/// servers the session already has and add nothing; entries that fail are
+/// skipped with a warning.
+#[must_use]
+pub(crate) fn agent_inline_servers(mcp_servers: &Value) -> Vec<(String, McpServerConfig)> {
+    let mut objects: Vec<&serde_json::Map<String, Value>> = Vec::new();
+    match mcp_servers {
+        Value::Object(map) => objects.push(map),
+        Value::Array(items) => objects.extend(items.iter().filter_map(Value::as_object)),
+        _ => {}
+    }
+    let credential_vars = pa_ai::env_api_keys::provider_api_key_env_vars();
+    let credential = |name: &str| credential_vars.contains(&name);
+    let value = |name: &str| std::env::var(name).ok();
+    let env = mcp_json::EnvLookup {
+        value: &value,
+        credential: &credential,
+    };
+    let mut servers = Vec::new();
+    for object in objects {
+        let parsed = mcp_json::parse_servers(object, None, &env);
+        for issue in &parsed.issues {
+            tracing::warn!(target: "pa_core::agents", path = issue.path, "{}", issue.message);
+        }
+        servers.extend(parsed.servers);
+    }
+    servers
+}
+
 impl DeclaredServers {
     /// The settings' servers alone (an embedding without a workspace).
     #[must_use]
