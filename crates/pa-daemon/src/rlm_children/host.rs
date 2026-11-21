@@ -153,6 +153,9 @@ impl RlmSubagentHost for SupervisorChildSessions {
                     identity.rlm_max_depth
                 ));
             }
+            if request.fork.is_some() {
+                bail!("rlm.spawn agent=\"fork\" is not supported by the daemon's child host yet");
+            }
             // A caller that recorded its child id before the spawn (the
             // factory record, the workflow journal) re-spawns with it after
             // a restart: a child this host knows is adopted, never spawned

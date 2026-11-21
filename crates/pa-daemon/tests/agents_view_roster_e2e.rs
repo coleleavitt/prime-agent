@@ -430,6 +430,7 @@ async fn rlm_children_key_the_roster_by_parent_path_and_child_id() {
             agent: None,
             worktree: None,
             factory: None,
+            fork: None,
         })
         .await
         .expect("spawn child");

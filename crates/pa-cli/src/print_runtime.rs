@@ -994,6 +994,8 @@ pub(crate) async fn build_headless_engine_with(
                 HeadlessEmbedding::Child(overrides) => overrides.agent_definition.clone(),
                 HeadlessEmbedding::Root { .. } | HeadlessEmbedding::Rpc { .. } => None,
             },
+            // The print runtime's inline children never fork.
+            fork: None,
         },
     )
     .await

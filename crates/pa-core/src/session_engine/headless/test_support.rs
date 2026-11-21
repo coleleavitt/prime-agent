@@ -84,6 +84,7 @@ pub(super) async fn faux_engine(
         steering_fold: None,
         should_stop_after_turn: None,
         agent_definition: None,
+        fork: None,
     })
     .await
     .expect("the faux session assembles")

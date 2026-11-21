@@ -137,6 +137,12 @@ pub struct SessionEngineConfig {
     /// `rlm.spawn(agent=...)` child): its instructions end the system
     /// prompt and its tool scope gates the kernel's host requests.
     pub agent_definition: Option<crate::agents::AgentDefinition>,
+    /// What an `rlm.spawn(agent="fork")` child inherits from its parent
+    /// (its session file's [`super::rlm_fork::FORK_ENTRY_TYPE`] entry):
+    /// the parent's rendered system prompt replaces this session's own,
+    /// and the parent's cache lifetime rides every request, so the child's
+    /// requests repeat the parent's prefix. Such a session never forks.
+    pub fork: Option<super::rlm_fork::ForkInheritance>,
 }
 
 pub struct SessionEngine {
@@ -943,6 +949,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         .map(|dir| dir.join("tasks.json"));
     // `${CLAUDE_SESSION_ID}` in a folded Claude Code skill command.
     let fold_session_id = session_id.clone();
+    let fork_session_id = session_id.clone();
     // The cell time limit: daemon-backed sessions arm the settings default
     // (60s, `0` disables); daemonless sessions keep `await bash()`
     // unbounded by design (#3523), so their cells are never interrupted.
@@ -1061,45 +1068,49 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         && config.agent_definition.as_ref().is_none_or(|definition| {
             crate::agents::allows(definition, crate::agents::GatedTool::Agent)
         });
-    let system_prompt = crate::prompts::system_prompt::build_system_prompt(
-        &crate::prompts::system_prompt::BuildSystemPromptOptions {
-            custom_prompt: resources.system_prompt.clone(),
-            model_prompt_extras: model_prompts.extras.as_deref(),
-            auto_memory: resources
-                .auto_memory
-                .as_ref()
-                .map(crate::resources::auto_memory::memory_prompt_section),
-            selected_tools: Some(
-                active_tool_names
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>(),
-            ),
-            allow_recursion: config.allow_recursion,
-            // A spawned child's prompt must read "depth: N (not root)" with
-            // the child-agent reply doctrine, never the root identity.
-            rlm_depth: config.rlm_depth,
-            factory_child: config.factory_child,
-            daemonless: config.daemonless,
-            can_spawn: config.rlm_subagent_host.is_some(),
-            append_system_prompt: Some(
-                resources
-                    .append_system_prompt
-                    .iter()
-                    .cloned()
-                    .chain(config.agent_definition.as_ref().map(|definition| {
-                        crate::agents::agent_prompt(definition, resources.agent_memory.as_ref())
-                    }))
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            ),
-            output_style,
-            coordinator_section: session_modes
-                .coordinator_section(scratch_directory_text.clone(), list_agent_types),
-            brief_mode: session_modes.brief_in_prompt(),
-            ..Default::default()
-        },
-    );
+    let fork = config.fork.take();
+    let system_prompt = match &fork {
+        Some(fork) => fork.system_prompt.clone(),
+        None => crate::prompts::system_prompt::build_system_prompt(
+            &crate::prompts::system_prompt::BuildSystemPromptOptions {
+                custom_prompt: resources.system_prompt.clone(),
+                model_prompt_extras: model_prompts.extras.as_deref(),
+                auto_memory: resources
+                    .auto_memory
+                    .as_ref()
+                    .map(crate::resources::auto_memory::memory_prompt_section),
+                selected_tools: Some(
+                    active_tool_names
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                ),
+                allow_recursion: config.allow_recursion,
+                // A spawned child's prompt must read "depth: N (not root)" with
+                // the child-agent reply doctrine, never the root identity.
+                rlm_depth: config.rlm_depth,
+                factory_child: config.factory_child,
+                daemonless: config.daemonless,
+                can_spawn: config.rlm_subagent_host.is_some(),
+                append_system_prompt: Some(
+                    resources
+                        .append_system_prompt
+                        .iter()
+                        .cloned()
+                        .chain(config.agent_definition.as_ref().map(|definition| {
+                            crate::agents::agent_prompt(definition, resources.agent_memory.as_ref())
+                        }))
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
+                ),
+                output_style,
+                coordinator_section: session_modes
+                    .coordinator_section(scratch_directory_text.clone(), list_agent_types),
+                brief_mode: session_modes.brief_in_prompt(),
+                ..Default::default()
+            },
+        ),
+    };
     // The volatile context the prompt no longer carries: hidden rows on the
     // first turn, deltas later, and the per-turn reminders.
     let context_rows =
@@ -1259,6 +1270,22 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     let stream_fn = match &usage_limit {
         Some(monitor) => {
             super::usage_limit::observe_stream_fn(std::sync::Arc::clone(monitor), stream_fn)
+        }
+        None => stream_fn,
+    };
+    // A fork requests with its parent's cache lifetime (a request that
+    // states its own keeps it).
+    let stream_fn = match fork.as_ref().and_then(|fork| fork.cache_retention) {
+        Some(retention) => {
+            let inner = stream_fn;
+            std::sync::Arc::new(
+                move |model: pa_agent::types::Model,
+                      context: pa_agent::stream::LlmContext,
+                      mut options: pa_agent::stream::StreamRequestOptions| {
+                    options.cache_retention.get_or_insert(retention);
+                    inner(model, context, options)
+                },
+            ) as pa_agent::stream::StreamFn
         }
         None => stream_fn,
     };
@@ -1458,6 +1485,14 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
                 recorder: std::sync::Arc::clone(recorder),
             });
     }
+    // What `agent="fork"` copies from this session.
+    let _ = wiring.rlm.fork_source.set(super::rlm_fork::ForkSource {
+        system_prompt: system_prompt.clone(),
+        session_id: fork_session_id,
+        session: Arc::downgrade(&wiring.session),
+        session_file: conversation_log.as_ref().map(std::path::PathBuf::from),
+        is_fork: fork.is_some(),
+    });
     // Bind the plan-mode controller `rlm.enter_plan_mode` / `rlm.exit_plan_mode`
     // use: the approved change queues on the turn boundary and
     // `consume_pending_plan_mode` applies it after the model's cell settles.

@@ -42,7 +42,22 @@ fn is_source_scoped(entry: &FileEntry) -> bool {
     }
 }
 
-fn forked_branch_entries(entries: Vec<FileEntry>) -> Vec<FileEntry> {
+/// What a fork copies besides the plain `--fork` defaults.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ForkOptions<'a> {
+    /// The copy's RLM depth (`None`: the source's).
+    pub rlm_depth: Option<u64>,
+    /// Further custom entry types the copy drops (with the source-scoped
+    /// rows): state that belongs to the source's run, not the copy's.
+    pub drop_custom_types: &'a [&'a str],
+}
+
+fn forked_branch_entries(entries: Vec<FileEntry>, drop_custom_types: &[&str]) -> Vec<FileEntry> {
+    let is_source_scoped = |entry: &FileEntry| {
+        is_source_scoped(entry)
+            || matches!(entry, FileEntry::Custom { payload, .. }
+                if drop_custom_types.contains(&payload.custom_type.as_str()))
+    };
     // git_state rows describe the source repo; the fork reports its own.
     let mut dropped_parent: HashMap<String, Option<String>> = HashMap::new();
     for entry in &entries {
@@ -232,6 +247,22 @@ impl SessionManager {
         target_cwd: &Path,
         session_dir: &Path,
     ) -> Result<Self, String> {
+        Self::fork_from_with(source_path, target_cwd, session_dir, ForkOptions::default())
+    }
+
+    /// [`Self::fork_from`] with the copy's depth and the further entry
+    /// types it drops (an `rlm.spawn(agent="fork")` child copies its
+    /// parent's conversation one level down, without the parent's goal).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fork_from`].
+    pub fn fork_from_with(
+        source_path: &Path,
+        target_cwd: &Path,
+        session_dir: &Path,
+        options: ForkOptions<'_>,
+    ) -> Result<Self, String> {
         // A non-regular source (a FIFO or a device) would block the copy's
         // read until a writer appears; a missing path falls through to the
         // empty-or-invalid contract.
@@ -265,7 +296,9 @@ impl SessionManager {
                 )
             })?;
         migrate_to_current_version(&mut entries);
-        let rlm_depth = resolve_session_rlm_depth(&source_header, source_path);
+        let rlm_depth = options
+            .rlm_depth
+            .unwrap_or_else(|| resolve_session_rlm_depth(&source_header, source_path));
 
         let mut forked = Self::persisted(target_cwd, session_dir);
         // A fresh unique id + header: the fork's git context comes from the
@@ -275,7 +308,7 @@ impl SessionManager {
             parent_session: Some(source_path.display().to_string()),
             rlm_depth: Some(rlm_depth),
         });
-        let branch = forked_branch_entries(entries);
+        let branch = forked_branch_entries(entries, options.drop_custom_types);
         // The copied rows' assistant entries keep the append path durable
         // from the first new entry: one predicate for the durable-append rule.
         forked.refresh_has_assistant_entry(&branch);

@@ -198,6 +198,7 @@ async fn the_kernel_harness_api_is_served_by_the_host_store() {
         factory_notices: None,
         daemonless: true,
         agent_definition: None,
+        fork: None,
         bash_notice_wake: None,
     })
     .await

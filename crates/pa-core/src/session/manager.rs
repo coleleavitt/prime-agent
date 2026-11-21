@@ -38,6 +38,8 @@ mod queries;
 use super::{SessionContext, build_session_context};
 
 mod lifecycle;
+pub use lifecycle::ForkOptions;
+
 use super::window;
 
 // `get_session_file_path` has zero external callers; the re-export keeps

@@ -497,6 +497,7 @@ async fn spawn_child(sessions: &SupervisorChildSessions) -> RlmSpawnHandle {
             agent: None,
             worktree: None,
             factory: None,
+            fork: None,
         })
         .await
         .expect("spawn must succeed against the fake supervisor")
@@ -544,6 +545,7 @@ async fn a_factory_child_settles_without_a_parent_notice() {
                 spec_id: "spec".to_string(),
                 state_id: "state".to_string(),
             }),
+            fork: None,
         })
         .await
         .expect("spawn must succeed against the fake supervisor");
@@ -3839,6 +3841,7 @@ async fn a_reseed_adopts_a_still_running_child_up_to_the_restart_cap_but_never_a
                 agent: None,
                 worktree: None,
                 factory: None,
+                fork: None,
             })
             .await;
         respawned.push(

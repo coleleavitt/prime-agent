@@ -553,6 +553,7 @@ async fn an_rlm_spawn_child_inherits_the_parent_worker_env() {
             agent: None,
             worktree: None,
             factory: None,
+            fork: None,
         })
         .await
         .expect("spawn");

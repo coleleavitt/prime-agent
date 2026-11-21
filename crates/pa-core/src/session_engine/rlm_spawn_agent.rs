@@ -188,6 +188,7 @@ mod tests {
             agent: None,
             worktree: None,
             factory: None,
+            fork: None,
         }
     }
 

@@ -96,7 +96,11 @@ pub(super) fn spawn(
         // durable through the registry).
         let run_host = host.clone();
         let run_record = Arc::clone(&record);
-        let prompt = request.prompt.clone();
+        // A fork's first prompt is the fork directive around the task.
+        let prompt = match request.fork {
+            Some(_) => crate::session_engine::rlm_fork::fork_directive(&request.prompt),
+            None => request.prompt.clone(),
+        };
         // `rlm.child.run`: the child's whole run, a child of the spawning
         // request's span (the parent cell's trace), so the child's own turns
         // nest under it.
@@ -168,12 +172,28 @@ async fn admission(
             session_dir.display()
         )
     })?;
-    let mut session_manager = SessionManager::persisted(&facts.cwd, &session_dir);
-    session_manager.new_session(&NewSessionOptions {
-        id: None,
-        parent_session: facts.session_file.clone(),
-        rlm_depth: Some(u64::from(depth) + 1),
-    });
+    // A fork starts from a copy of the parent's conversation; any other
+    // child from a fresh session.
+    let (mut session_manager, fork) = if let Some(seed) = &request.fork {
+        let file = crate::session_engine::rlm_fork::seed_fork_session(
+            seed,
+            &facts.cwd,
+            &session_dir,
+            u64::from(depth) + 1,
+        )?;
+        (
+            SessionManager::open(&facts.cwd, &session_dir, &file),
+            Some(seed.inheritance()),
+        )
+    } else {
+        let mut session_manager = SessionManager::persisted(&facts.cwd, &session_dir);
+        session_manager.new_session(&NewSessionOptions {
+            id: None,
+            parent_session: facts.session_file.clone(),
+            rlm_depth: Some(u64::from(depth) + 1),
+        });
+        (session_manager, None)
+    };
     // The session name is durable session state, not registry metadata:
     // the child's own observe row, its message senders, and any resumed
     // child file read it (TS guest `createGuestSubagentRuntime` sets it on
@@ -230,6 +250,7 @@ async fn admission(
             // The grant the parent's spawn drew funds the child.
             // A child sees its parent's additional working directories.
             additional_directories: parent_engine.additional_directories.list(),
+            fork,
             ..Default::default()
         })
         .await?,

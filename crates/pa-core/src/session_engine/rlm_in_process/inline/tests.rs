@@ -103,6 +103,7 @@ async fn spawn_waiting_for_admission_rejects_a_disposed_parent() {
         agent: None,
         worktree: None,
         factory: None,
+        fork: None,
     });
     std::future::poll_fn(|context| {
         assert!(spawn.as_mut().poll(context).is_pending());

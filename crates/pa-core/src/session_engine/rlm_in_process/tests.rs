@@ -226,6 +226,7 @@ fn spawn_request(name: Option<&str>, model: Option<&str>) -> RlmSpawnRequest {
         agent: None,
         worktree: None,
         factory: None,
+        fork: None,
     }
 }
 
@@ -5099,4 +5100,106 @@ async fn interrupt_answers_idle_and_not_found_without_deleting() {
     );
     assert_eq!(rig.host.list_subagents().await.unwrap().len(), 1);
     rig.engine.session.agent().wait_for_idle().await;
+}
+
+/// What reaches the provider: a message's `timestamp` is local
+/// bookkeeping (a rebuilt row carries its persist time), never sent.
+fn wire_json<T: serde::Serialize>(of: &T) -> serde_json::Value {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.remove("timestamp");
+                map.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(of).unwrap();
+    strip(&mut value);
+    value
+}
+
+/// `rlm.spawn(agent="fork")` through the real `rlm.run` admission: the
+/// child's first request repeats the parent's last request (system prompt,
+/// tools, messages) plus the parent's reply, then the fork directive; a
+/// fork refuses to fork again.
+#[tokio::test]
+async fn a_fork_child_starts_from_the_parents_request() {
+    let rig = TestRig::new().await;
+    rig.run_parent_turn("parent reply").await;
+    let provider = rig.catalog.provider("glm-5.3");
+    provider.push_text_turn("fork report");
+    let handle = rig
+        .engine
+        .rlm
+        .spawn_from_payload(&json!({
+            "prompt": "check the lane",
+            "kwargs": { "name": "forked", "agent": "fork", "model": "test-provider/glm-5.3-turbo" }
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        handle["model"], "test-provider/glm-5.3",
+        "a fork runs the parent's model"
+    );
+    let collected = rig
+        .host
+        .collect(vec!["forked".to_string()], 10_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        one(&collected).answer_preview.as_deref(),
+        Some("fork report")
+    );
+
+    let calls = provider.calls();
+    assert_eq!(calls.len(), 2, "one parent request, one fork request");
+    let (parent, child) = (&calls[0], &calls[1]);
+    assert_eq!(child.system_prompt, parent.system_prompt);
+    assert_eq!(wire_json(&child.tools), wire_json(&parent.tools));
+    let parent_reply = rig
+        .engine
+        .session
+        .agent()
+        .state()
+        .await
+        .messages
+        .into_iter()
+        .rev()
+        .find_map(|message| match message {
+            pa_agent::types::AgentMessage::Standard(
+                message @ pa_agent::types::Message::Assistant(_),
+            ) => Some(message),
+            _ => None,
+        })
+        .expect("the parent's reply");
+    let mut expected = parent.messages.clone();
+    expected.push(parent_reply);
+    assert_eq!(
+        wire_json(&child.messages[..expected.len()].to_vec()),
+        wire_json(&expected),
+        "the fork's request starts with the parent's"
+    );
+    let directive = serde_json::to_string(child.messages.last().unwrap()).unwrap();
+    assert!(
+        directive.contains("You are a worker fork")
+            && directive.contains("Directive: check the lane"),
+        "{directive}"
+    );
+
+    let child = rig.first_child().await;
+    let error = child
+        .engine
+        .rlm
+        .spawn_from_payload(&json!({
+            "prompt": "again",
+            "kwargs": { "name": "grandfork", "agent": "fork" }
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        crate::session_engine::rlm_fork::REFORK_REFUSAL
+    );
 }

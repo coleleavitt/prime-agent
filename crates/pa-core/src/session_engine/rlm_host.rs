@@ -276,6 +276,9 @@ pub struct RlmSpawnRequest {
     /// The factory run that spawned the child; the daemon records it on
     /// the child's ledger spawn edge.
     pub factory: Option<RlmFactoryTag>,
+    /// `agent="fork"`: the child starts from a copy of the parent's
+    /// conversation ([`super::rlm_fork`]); a host that cannot fork refuses.
+    pub fork: Option<super::rlm_fork::RlmForkSeed>,
 }
 
 /// The factory executor's run tag on a spawned child (`rlm.spawn`'s
@@ -681,6 +684,9 @@ pub struct RlmHostBridge {
     /// Coordinator mode's `coordinatorPropagateNestedMemory`: the nested
     /// instruction files a collected worker's session delivered.
     pub(crate) nested_memory: std::sync::OnceLock<Arc<super::coordinator::NestedMemoryPropagation>>,
+    /// What `agent="fork"` copies (set once the engine is built; unset:
+    /// the session cannot fork).
+    pub(crate) fork_source: std::sync::OnceLock<super::rlm_fork::ForkSource>,
 }
 
 impl RlmHostBridge {
@@ -705,6 +711,7 @@ impl RlmHostBridge {
             spawn_context: std::sync::OnceLock::new(),
             ignore_spawn_model: std::sync::atomic::AtomicBool::new(false),
             nested_memory: std::sync::OnceLock::new(),
+            fork_source: std::sync::OnceLock::new(),
         }
     }
 }
@@ -818,6 +825,34 @@ fn register_run(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBridge>)
 }
 
 impl RlmHostBridge {
+    /// `agent="fork"`'s admission: refuse what a fork cannot take, consume
+    /// the reserved agent name, and seed from this session. A fork runs
+    /// the parent's model and thinking level, so the call's are dropped
+    /// (Claude Code ignores them too).
+    async fn fork_seed(
+        &self,
+        request: &RlmSpawnRequest,
+        agent_args: &mut super::rlm_spawn_agent::SpawnAgentArgs,
+    ) -> anyhow::Result<super::rlm_fork::RlmForkSeed> {
+        let Some(source) = self.fork_source.get() else {
+            anyhow::bail!("rlm.spawn agent=\"fork\" is unavailable in this session");
+        };
+        if source.is_fork {
+            anyhow::bail!(super::rlm_fork::REFORK_REFUSAL);
+        }
+        if agent_args.isolation.is_some() || agent_args.cwd.is_some() {
+            anyhow::bail!(
+                "rlm.spawn agent=\"fork\" runs in the parent's directory: isolation= and cwd= \
+                 are not supported with it"
+            );
+        }
+        if request.factory.is_some() {
+            anyhow::bail!("rlm.spawn agent=\"fork\" is not available to factory states");
+        }
+        agent_args.agent = None;
+        source.seed().await
+    }
+
     /// The child-session host behind this bridge (roster, collect, delete).
     #[must_use]
     pub fn child_host(&self) -> Arc<dyn RlmSubagentHost> {
@@ -839,7 +874,10 @@ impl RlmHostBridge {
         let Some(prompt) = data.get("prompt").and_then(Value::as_str) else {
             anyhow::bail!("rlm.spawn prompt must be a string");
         };
-        let (mut request, agent_args) = spawn_request_from_payload(prompt, data)?;
+        let (mut request, mut agent_args) = spawn_request_from_payload(prompt, data)?;
+        if agent_args.agent.as_deref() == Some(super::rlm_fork::FORK_AGENT) {
+            request.fork = Some(self.fork_seed(&request, &mut agent_args).await?);
+        }
         // Claude Code's coordinator ignores the explicit model parameter
         // (an agent definition's own model still applies).
         if self
@@ -853,6 +891,10 @@ impl RlmHostBridge {
             agent_args,
             self.spawn_context.get(),
         )?;
+        if request.fork.is_some() {
+            request.model = None;
+            request.thinking = None;
+        }
         // A child spawned during plan mode must not be an edit
         // escape hatch.
         request.plan_mode = self
@@ -985,6 +1027,7 @@ fn spawn_request_from_payload(
             agent: None,
             worktree: None,
             factory,
+            fork: None,
         },
         agent_args,
     ))

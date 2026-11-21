@@ -196,6 +196,7 @@ async fn turn_boundary_host_requests_round_trip_through_a_real_kernel() {
         bash_notice_wake: None,
         queued_goal_context_purge: None,
         agent_definition: None,
+        fork: None,
     })
     .await
     .expect("create_session");

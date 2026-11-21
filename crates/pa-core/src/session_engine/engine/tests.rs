@@ -152,6 +152,7 @@ async fn engine_runs_tool_loop_and_persists() {
         prewarm_ipython_kernel: None,
         queued_goal_context_purge: None,
         agent_definition: None,
+        fork: None,
     })
     .await
     .unwrap();
@@ -272,6 +273,7 @@ async fn spawned_child_prompt_stamps_its_depth() {
         prewarm_ipython_kernel: None,
         queued_goal_context_purge: None,
         agent_definition: None,
+        fork: None,
     })
     .await
     .unwrap();
@@ -355,6 +357,7 @@ async fn oauth_creds_unlock_generic_mcp_gating_in_new_sessions() {
             prewarm_ipython_kernel: None,
             queued_goal_context_purge: None,
             agent_definition: None,
+            fork: None,
         }
     }
 
@@ -1065,6 +1068,7 @@ async fn create_session_appends_missing_resume_settings_rows() {
         prewarm_ipython_kernel: None,
         queued_goal_context_purge: None,
         agent_definition: None,
+        fork: None,
     })
     .await
     .unwrap();

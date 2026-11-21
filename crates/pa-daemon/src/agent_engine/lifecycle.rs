@@ -1132,6 +1132,18 @@ impl AgentSessionEngine {
                 None => None,
             },
         };
+        // An `rlm.spawn(agent="fork")` child inherits its parent's system
+        // prompt and cache lifetime from its own file, so a fork revived
+        // from the file (a passivation wake) keeps them.
+        let fork = match session_file.clone() {
+            Some(file) => tokio::task::spawn_blocking(move || {
+                pa_core::session_engine::rlm_fork::fork_inheritance_in_session_file(&file)
+            })
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
         // The engine session stays non-persisted (the worker owns the
         // durable file); the configured session dir leads, the file's
         // parent is the fallback.
@@ -1334,6 +1346,7 @@ impl AgentSessionEngine {
                 wiring
             }),
             agent_definition,
+            fork,
         })
         .await
         .inspect(|engine| {

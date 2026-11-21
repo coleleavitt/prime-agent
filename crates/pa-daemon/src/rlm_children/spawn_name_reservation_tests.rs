@@ -172,6 +172,7 @@ fn spawn_request(name: &str, prompt: &str) -> RlmSpawnRequest {
         agent: None,
         worktree: None,
         factory: None,
+        fork: None,
     }
 }
 

@@ -801,6 +801,14 @@ impl RlmSubagentHost for InlineHost {
             if node.depth >= node.max_depth {
                 return Err(rlm_depth_limit_error(node.depth, node.max_depth));
             }
+            // The print runtime drives its children turn by turn from
+            // in-memory state; forking a conversation there is not built.
+            if request.fork.is_some() {
+                anyhow::bail!(
+                    "rlm.spawn agent=\"fork\" needs a daemon-backed session: the print \
+                     runtime's inline children cannot fork the conversation"
+                );
+            }
             let recipe = match request.cwd.as_deref() {
                 None => Arc::clone(&node.recipe),
                 Some(requested) => {
