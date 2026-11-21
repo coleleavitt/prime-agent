@@ -7,7 +7,7 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
 ## Rules
 
 1. **One feature, one crate.** Name `pa-<feature>` (`pa-trace`, `pa-recall`, `pa-toolforge`, `pa-dream`,
-   `pa-workflow`, `pa-ledger`, `pa-ravo`, `pa-learning`, `pa-retrieval`, `pa-context`, `pa-refusal`, `pa-anthropic-auth`, `pa-plugins`, `pa-hooks`, `pa-web`, `pa-permissions`, `pa-observer`, `pa-advisor`, `pa-lsp`, `pa-cc-import`, `pa-rules`). The crate's `README.md` states scope, non-goals, public API,
+   `pa-workflow`, `pa-ledger`, `pa-ravo`, `pa-learning`, `pa-retrieval`, `pa-context`, `pa-refusal`, `pa-anthropic-auth`, `pa-plugins`, `pa-hooks`, `pa-web`, `pa-permissions`, `pa-observer`, `pa-advisor`, `pa-lsp`, `pa-cc-import`, `pa-rules`, `pa-ship`). The crate's `README.md` states scope, non-goals, public API,
    the seams it plugs into, the files it owns, and its telemetry events.
 2. **Dependencies point down only.** A feature crate may depend on `pa-types`, `pa-telemetry`, `pa-agent`, `pa-ai`,
    `pa-models`, `pa-core`, and on other feature crates listed as its prerequisites. It never depends on `pa-daemon`,
@@ -162,5 +162,6 @@ plus the windows-gnu clippy lane, `cargo deny` for any new dependency, and the c
 | 5 | persisted session-catalog index, Mermaid rendering (`pa-mermaid`, since folded into `pa-tui`) | per item |
 | 6 | Claude Code's flag-gated features: `pa-observer` (observer agents), `pa-advisor` (`advisor.ask`); both inert unless the `experimental` settings turn them on | `pa-core` (`session_engine::side_model`) |
 | 7 | `pa-cc-import` (Claude Code transcripts listed beside the saved sessions, imported into a new session file on open) | `pa-core` (`session::external_sessions`), `pa-daemon` (`external_sessions` capability) |
+| 8 | `pa-ship` (Claude Code 2.1.330's `/ship` and `/steward`: put up, review, watch a pull request behind a fence over unattended turns) | `pa-core` (`features::session_turn_origin`), `pa-bash` (`forge`) |
 
 The inventory behind this table (sizes, TS paths, key commits) is kept with the porting work.

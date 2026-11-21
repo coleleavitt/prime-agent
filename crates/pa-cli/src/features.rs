@@ -71,6 +71,10 @@ pub fn enabled_features() -> Vec<Arc<dyn SessionFeature>> {
     // `advisor` skill where an advisor model is configured.
     #[cfg(feature = "advisor")]
     features.push(Arc::new(pa_advisor::AdvisorFeature::new()));
+    // Ship and watch: `/ship` and `/steward`, the `ship.*` host requests,
+    // and the fence over a watch's unattended turns.
+    #[cfg(feature = "ship")]
+    features.push(Arc::new(pa_ship::ShipFeature::new()));
     // Quality guards (crates/pa-guards): the slop guard on each cell's file
     // writes (appended to the result the model sees) and the self-continuation
     // decision at agent stop (keeps the agent going when it stalled).

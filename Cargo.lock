@@ -2963,6 +2963,7 @@ dependencies = [
  "pa-retrieval",
  "pa-rules",
  "pa-session-index",
+ "pa-ship",
  "pa-telemetry",
  "pa-toolforge",
  "pa-trace",
@@ -3433,6 +3434,24 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "pa-ship"
+version = "0.10.3"
+dependencies = [
+ "anyhow",
+ "pa-agent",
+ "pa-bash",
+ "pa-core",
+ "pa-telemetry",
+ "pa-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
  "tracing",
 ]
 

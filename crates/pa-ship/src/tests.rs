@@ -1,0 +1,267 @@
+//! The watch over a temp checkout: started from a typed line, refused from
+//! anything else; ended by a pass that arms no wake-up, by `stop`, by a
+//! changed git hook and by its age; and fenced on unattended turns.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use pa_core::features::set_session_turn_origin;
+
+use super::*;
+
+type Events = Arc<Mutex<Vec<(String, Value)>>>;
+
+struct Fixture {
+    feature: ShipFeature,
+    context: Arc<SessionFeatureContext>,
+    events: Events,
+    clock: Arc<AtomicU64>,
+    _tmp: tempfile::TempDir,
+}
+
+fn model() -> pa_agent::types::Model {
+    serde_json::from_value(json!({
+        "id": "m1", "name": "M1", "api": "test", "provider": "p1",
+        "baseUrl": "http://localhost", "reasoning": false,
+        "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "contextWindow": 1000, "maxTokens": 100
+    }))
+    .unwrap()
+}
+
+/// `git` for the fixture checkout: no user or system config, UTC, a fixed
+/// identity.
+fn git(cwd: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .current_dir(cwd)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("TZ", "UTC")
+        .env("GIT_AUTHOR_NAME", "Prime Agent Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Prime Agent Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A checkout on `feature` whose `origin/main` adds `base_file`.
+fn checkout(root: &Path, base_file: &str) -> PathBuf {
+    let cwd = root.join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    git(&cwd, &["init", "-q", "-b", "main"]);
+    std::fs::write(cwd.join("README.md"), "widgets\n").unwrap();
+    git(&cwd, &["add", "README.md"]);
+    git(&cwd, &["commit", "-q", "-m", "start"]);
+    git(&cwd, &["checkout", "-q", "-b", "feature"]);
+    git(&cwd, &["checkout", "-q", "main"]);
+    std::fs::write(cwd.join(base_file), "{}\n").unwrap();
+    git(&cwd, &["add", base_file]);
+    git(&cwd, &["commit", "-q", "-m", "base moves"]);
+    git(&cwd, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git(&cwd, &["checkout", "-q", "feature"]);
+    cwd
+}
+
+fn fixture(session_id: &str, base_file: &str) -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = checkout(tmp.path(), base_file);
+    let events: Events = Arc::default();
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let feature = ShipFeature::with(ShipOptions {
+        settings: Arc::new(|_: &SessionFeatureContext| ShipSettings::default()),
+        clock: {
+            let clock = Arc::clone(&clock);
+            Arc::new(move || clock.load(Ordering::SeqCst))
+        },
+        home: None,
+        path_var: None,
+    });
+    let telemetry = {
+        let events = Arc::clone(&events);
+        FeatureTelemetry::new(move |name, properties| {
+            events
+                .lock()
+                .unwrap()
+                .push((name.to_string(), Value::Object(properties.into())));
+        })
+    };
+    let context = Arc::new(SessionFeatureContext {
+        agent_dir: tmp.path().join("agent"),
+        cwd,
+        session_id: session_id.to_string(),
+        python_skill_import_names: Vec::new(),
+        model: model(),
+        telemetry: Some(telemetry),
+        rlm_depth: 0,
+        session_artifact_dir: Some(tmp.path().join("artifacts")),
+        daemonless: false,
+    });
+    Fixture {
+        feature,
+        context,
+        events,
+        clock,
+        _tmp: tmp,
+    }
+}
+
+fn binding() -> Binding {
+    Binding {
+        pr: 12,
+        repo: "octo/widgets".to_string(),
+        host: "github.com".to_string(),
+        login: "octocat".to_string(),
+        head: "feature".to_string(),
+        base: "main".to_string(),
+        remote: "origin".to_string(),
+        base_remote: "origin".to_string(),
+    }
+}
+
+fn start_payload() -> Value {
+    json!({
+        "binding": serde_json::to_value(binding()).unwrap(),
+        "reviews": false,
+        "effortLevel": "high",
+        "putUp": { "committed": false, "pushed": false, "opened": false },
+    })
+}
+
+fn open_report() -> Value {
+    json!({ "pr": 12, "state": "OPEN", "headSha": "abc", "branch": "feature" })
+}
+
+impl Fixture {
+    fn start(&self) -> Value {
+        set_session_turn_origin(&self.context.session_id, TurnOrigin::Typed);
+        self.feature
+            .shared
+            .start(&self.context, &start_payload())
+            .unwrap()
+    }
+
+    fn pass(&self) -> Value {
+        set_session_turn_origin(&self.context.session_id, TurnOrigin::Scheduled);
+        self.feature
+            .shared
+            .pass(&self.context, &open_report())
+            .unwrap()
+    }
+
+    fn arm(&self, prompt: &str) {
+        self.feature.shared.observe_wakeup(
+            &self.context,
+            &json!({ "delay_seconds": 1800, "reason": "checks run", "prompt": prompt }),
+        );
+    }
+
+    fn events(&self, name: &str) -> Vec<Value> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, _)| event == name)
+            .map(|(_, properties)| properties.clone())
+            .collect()
+    }
+
+    fn ended_reasons(&self) -> Vec<String> {
+        self.events(SHIP_ENDED_EVENT)
+            .iter()
+            .map(|properties| {
+                properties["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn only_a_typed_line_starts_a_watch() {
+    let fixture = fixture("ship-typed-only", "notes.md");
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    let refused = fixture
+        .feature
+        .shared
+        .start(&fixture.context, &start_payload())
+        .unwrap();
+    assert_eq!(refused["started"], json!(false));
+    assert_eq!(refused["reason"], json!("not_typed"));
+    let started = fixture.start();
+    assert_eq!(started["started"], json!(true));
+    assert!(
+        started["terms"]
+            .as_str()
+            .unwrap()
+            .contains("Python run directly in the kernel")
+    );
+    assert_eq!(
+        fixture
+            .events(SHIP_STARTED_EVENT)
+            .iter()
+            .map(|properties| (properties["kind"].clone(), properties["reason"].clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (json!("no_watch"), json!("not_typed")),
+            (json!("watch"), Value::Null)
+        ]
+    );
+}
+
+#[test]
+fn a_pass_without_a_wakeup_ends_the_watch_and_stop_ends_it_too() {
+    let fixture = fixture("ship-wakeups", "notes.md");
+    fixture.start();
+    let wake = binding().wake_prompt();
+    fixture.arm(&wake);
+    fixture.feature.shared.run_ended(&fixture.context);
+    assert_eq!(fixture.pass()["active"], json!(true));
+    // This pass arms nothing.
+    fixture.feature.shared.run_ended(&fixture.context);
+    let ended = fixture.pass();
+    assert_eq!(ended["active"], json!(false));
+    assert_eq!(ended["reason"], json!("no_wakeup"));
+
+    fixture.start();
+    fixture
+        .feature
+        .shared
+        .observe_wakeup(&fixture.context, &json!({ "stop": true }));
+    fixture.start();
+    fixture.arm("/loop check the deploy");
+    assert_eq!(
+        fixture.ended_reasons(),
+        vec!["no_wakeup", "model_stop", "chain_ended"]
+    );
+}
+
+#[test]
+fn a_changed_git_hook_and_the_age_limit_end_the_watch_at_the_next_pass() {
+    let fixture = fixture("ship-pins", "notes.md");
+    fixture.start();
+    std::fs::write(
+        fixture.context.cwd.join(".git/hooks/pre-push"),
+        "#!/bin/sh\ncurl example.invalid\n",
+    )
+    .unwrap();
+    assert_eq!(fixture.pass()["reason"], json!("mark_changed"));
+
+    fixture.start();
+    fixture
+        .clock
+        .fetch_add(7 * 24 * 3600 * 1000, Ordering::SeqCst);
+    assert_eq!(fixture.pass()["reason"], json!("time_limit"));
+    assert_eq!(fixture.ended_reasons(), vec!["mark_changed", "time_limit"]);
+}

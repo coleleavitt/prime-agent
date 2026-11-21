@@ -28,6 +28,7 @@ default = [
     "retrieval",
     "rules",
     "session-index",
+    "ship",
     "toolforge",
     "trace",
     "web",
@@ -112,6 +113,11 @@ rules = ["dep:pa-rules"]
 # The persisted saved-session catalog index, session-index.ndjson (crates/pa-session-index).
 session-index = ["dep:pa-session-index"]
 # `rlm.toolforge.publish`: the gated path from agent-written Python to a skill.
+# Ship and watch (crates/pa-ship): `/ship` and `/steward` put the branch's
+# pull request up and watch it until it is merged or closed, behind a fence
+# over the unattended turns' gh and git commands (`ship.*` host requests and
+# the bundled `ship` and `steward` skills).
+ship = ["dep:pa-ship"]
 toolforge = ["dep:pa-toolforge"]
 # Observability: the agent.jsonl span recorder, `trace` / `health`, OTLP export.
 trace = ["dep:pa-trace"]
@@ -150,6 +156,7 @@ pa-learning = { path = "../pa-learning", optional = true }
 pa-anthropic-auth = { path = "../pa-anthropic-auth", optional = true }
 pa-observer = { path = "../pa-observer", optional = true }
 pa-advisor = { path = "../pa-advisor", optional = true }
+pa-ship = { path = "../pa-ship", optional = true }
 pa-cc-import = { path = "../pa-cc-import", optional = true }
 pa-plugins = { path = "../pa-plugins", optional = true }
 pa-hooks = { path = "../pa-hooks", optional = true }

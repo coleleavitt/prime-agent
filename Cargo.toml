@@ -32,6 +32,7 @@ members = [
     "crates/pa-permissions",
     "crates/pa-observer",
     "crates/pa-advisor",
+    "crates/pa-ship",
     "crates/pa-lsp",
     "crates/pa-cc-import",
     "crates/pa-perf",

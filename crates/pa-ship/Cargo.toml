@@ -1,0 +1,26 @@
+[package]
+name = "pa-ship"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ship and watch: /ship and /steward put a branch's pull request up and watch it (CI, conflicts, review comments) until it is merged or closed, behind a fence over the unattended turns' gh and git commands."
+
+[dependencies]
+pa-core = { path = "../pa-core" }
+pa-agent = { workspace = true }
+pa-bash = { path = "../pa-bash" }
+pa-telemetry = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Already in the graph through pa-core: the integrity pins' content hashes.
+sha2 = "0.10"
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+pa-types = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true
