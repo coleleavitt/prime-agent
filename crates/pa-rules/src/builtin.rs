@@ -28,6 +28,10 @@ const DOCUMENTS: &[(&str, &str)] = &[
         "builtin/guards.yaml",
         include_str!("../builtin/guards.yaml"),
     ),
+    (
+        "builtin/models.yaml",
+        include_str!("../builtin/models.yaml"),
+    ),
 ];
 
 /// The prefix of a pa-bash guard's key (`bash.grep`).
@@ -154,6 +158,22 @@ mod tests {
             )]
         );
         assert!(hits[0].1.contains("allow_grep=True"));
+    }
+
+    /// models.json has one writer: a direct write from a cell or a shell
+    /// command is a refusing built-in rule.
+    #[test]
+    fn direct_writes_to_models_json_are_refusing_built_in_rules() {
+        let (rules, errors) = load();
+        assert!(errors.is_empty(), "{errors:?}");
+        for id in ["pa-models-json-write", "pa-models-json-write-shell"] {
+            let rule = rules
+                .iter()
+                .find(|rule| rule.id == id)
+                .unwrap_or_else(|| panic!("no built-in rule {id}"));
+            assert_eq!(rule.origin, Origin::Builtin);
+            assert_eq!(rule.action, crate::rule::Action::Refuse, "{id}");
+        }
     }
 
     #[test]

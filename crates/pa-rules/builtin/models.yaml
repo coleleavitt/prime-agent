@@ -1,0 +1,42 @@
+# Built-in rules: models.json has one writer (pa_core::models::store,
+# docs/models-config-design.md). Agents rewrote the whole file from Python in
+# 22 sessions, leaving nine .bak copies and a file the registry could reject
+# without a word; these refuse the direct write and name the calls that
+# validate, back up and write it atomically.
+id: pa-models-json-write
+scope: cell
+match:
+  regex: '(?s)models\.json(?:[^.\w]|$).*?(?:\.write_text\(|\.write_bytes\(|json\.dump\(|\.write\(|open\([^)]*[''"][wa]\+?b?[''"]|os\.replace\(|os\.rename\(|\.replace\(|\.rename\(|shutil\.(?:copy|copyfile|copy2|move)\()|(?:\.write_text\(|\.write_bytes\(|json\.dump\(|open\([^)]*[''"][wa]\+?b?[''"]|os\.replace\(|os\.rename\(|shutil\.(?:copy|copyfile|copy2|move)\()[^\n]*models\.json(?:[^.\w]|$)'
+action: refuse
+message: 'a cell that writes models.json directly: use rlm.models.set_provider / add / remove / import_document /
+  discover / split (or `prime-agent model ...`), which validate the result the way the registry loads it and write it
+  atomically with one backup'
+description: 'models.json has one writer. A direct rewrite skips validation (the registry then silently falls back to
+  the built-in models), races other writers, and mixes discovered model lists into the hand-written file. Reading it
+  is fine. `# pa: allow-rule pa-models-json-write -- <why>` overrides it for a cell that must.'
+bad:
+  - "import json, pathlib\np = pathlib.Path.home() / '.prime/agent/models.json'\nconfig = json.loads(p.read_text())\nconfig['providers']['gw'] = {}\np.write_text(json.dumps(config, indent=2))\n"
+  - "json.dump(config, open('/home/u/.prime/agent/models.json', 'w'), indent=2)\n"
+  - "import os\nos.replace('/tmp/new.json', os.path.expanduser('~/.prime/agent/models.json'))\n"
+good:
+  - "import json, pathlib\nconfig = json.loads((pathlib.Path.home() / '.prime/agent/models.json').read_text())\nprint(len(config['providers']))\n"
+  - "await rlm.models.add('gw', 'model-1', context_window=128000)\n"
+  - "import shutil\nshutil.copy('/home/u/.prime/agent/models.json.bak', '/tmp/old.json')\n"
+---
+id: pa-models-json-write-shell
+scope: bash
+match:
+  regex: '(?:>>?\s*|\btee\s+(?:-a\s+)?|\bsed\s+-i[^|;&\n]*\s|\b(?:mv|cp|install)\s+[^|;&\n]*\s)[^\s|;&]*models\.json(?:[\s''"|;&)]|$)'
+action: refuse
+message: 'a command that writes models.json directly: use `prime-agent model provider|add|remove|import|discover|split`
+  (or rlm.models), which validate the result and write it atomically with one backup'
+description: 'models.json has one writer; a redirect, tee, sed -i, mv or cp onto it skips the validation the registry
+  applies. Reading it (cat, jq without a redirect onto it) is fine.'
+bad:
+  - "jq '.providers.gw.apiKey = \"K\"' ~/.prime/agent/models.json > /tmp/m && mv /tmp/m ~/.prime/agent/models.json"
+  - "cat new.json > ~/.prime/agent/models.json"
+  - "sed -i 's/old/new/' ~/.prime/agent/models.json"
+good:
+  - "jq '.providers | keys' ~/.prime/agent/models.json"
+  - "prime-agent model add gw/model-1 --context-window 128000"
+  - "cp ~/.prime/agent/models.json /tmp/models-copy.json"
