@@ -18,11 +18,24 @@ Decisions and deviations from the proposal below:
   `ship.wait` arms it.
 - The watch record is a file in the session's artifact dir (`ship/watch.json`), not a journal row.
 - Open question 6: the project's steward instructions are also read from `.prime/skills/steward/SKILL.md`.
-- Telemetry is schema **10**: schema 9 is taken by `docs/design-resume-background-agents-after-stop.md`.
-- Not done: `wakeup_cancelled` is reported as `no_wakeup` (an aborted pass also ends the watch); `no_looks` is not
-  counted; the base merge's "is `BASEREMOTE/BASE` where GitHub's base is" check is not made; git under a
-  background `bash()` handle is not told apart; a `/loop` typed by the user replaces the wake-up without ending
-  the watch until its next pass ends without one.
+- Telemetry is schema **11** (schema 9 is `bash_edit_diff`, 10 the resume-after-Stop events of
+  `docs/design-resume-background-agents-after-stop.md`). `ship_ended` reasons gained `wakeup_cancelled` and
+  `no_looks`, `ship_merge_refused` reasons `base_unconfirmed`, as new values of existing properties (no bump).
+- The loop chunk's two signals reach the watch through one pa-core seam: `cron::tasks::SessionTasks` tells its
+  chain observer `ChainEnd::UserAbort` when an interrupt cancelled a pending wake-up or a fired one's turn was
+  running (Claude Code emits only then), and `ChainEnd::LoopCommand` when a `/loop` takes the wake-ups over (any
+  form but an interval alone, or a `/loop stop` that cancelled something); the session engine relays them to
+  `SessionFeature::on_wakeup_chain_end`. pa-ship ends the watch at once: `wakeup_cancelled`, `chain_ended`.
+- `no_looks`: the background look (the skill's poller) bumps a count in `<session artifacts>/ship/looks` after
+  each comparison of two reads; each pass reads it, and eight passes in a row that find it unchanged end the
+  watch, ahead of the age limit as in Claude Code. A session without an artifact dir does not count.
+- The base merge first makes Claude Code's check (`Fi`): `git rev-parse --verify --quiet --end-of-options
+  BASEREMOTE/BASE^{commit}` must equal `gh api --hostname HOST repos/REPO/git/ref/heads/BASE --jq .object.sha`;
+  otherwise the merge is refused with Claude Code's words (fetch again and retry as the very next call; after
+  three failures leave it to the user) and `ship_merge_refused {kind: base, reason: base_unconfirmed}`.
+- Not done: git under a background `bash()` handle is not told apart; `start_interrupted` (an interrupted start
+  ends as `no_wakeup`, or `wakeup_cancelled` once its check-in was armed) and `other_base` (a pass does not
+  compare the pull request's base with the binding's) are not reported.
 
 ## Sources and method
 

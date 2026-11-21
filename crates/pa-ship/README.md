@@ -63,7 +63,7 @@ publish_feature_status, deliver_feature_notice}`, `pa_core::workspace_trust::eva
 `<session artifacts>/ship/watch.json` (`{pr, state: watching|ended, reason}`), `<session artifacts>/ship/looks` (the
 background look's comparison count).
 
-## Telemetry (schema 10)
+## Telemetry (schema 11)
 
 `ship_started {kind, reason, effort_level, committed, pushed, opened}`, `ship_look {cause, result, count, wait_ms}`,
 `ship_ended {reason, count, duration_ms}`, `ship_merge_refused {kind, reason}`: enums, counts and durations only.

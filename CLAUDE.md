@@ -149,7 +149,10 @@ callable surface; a unit test pins its protocol number to `REPL_PROTOCOL_VERSION
   `rlm.monitor` poller for early wakes). On every turn the user did not type
   (`pa_core::features::session_turn_origin`) a fence holds: plain `bash()` lines only, `gh`/`git` in forms listed
   per pull request (never a merge of it), no other forge CLI (`pa_bash::forge`), no never-edit files, pre-merge
-  checks. Python run in the kernel is not confined; the terms say so. Telemetry schema 10 (`ship_*`).
+  checks (a base merge only when `BASEREMOTE/BASE` is where GitHub's base is). An interrupt that cancels the
+  check-in or a typed `/loop` ends the watch at once (`cron::tasks::ChainEnd` through
+  `SessionFeature::on_wakeup_chain_end`); eight passes with no background comparison end it (`no_looks`). Python
+  run in the kernel is not confined; the terms say so. Telemetry schema 11 (`ship_*`).
 - Computer use runs host-side in `crates/pa-computer-use` behind the `computer_use.*` host requests: macOS (AX,
   `CGEvent`, objc2), X11 (#3246; `xdotool`/`xwininfo`/`maim`|`scrot`) and a **Wayland/niri** backend (niri IPC,
   AT-SPI over `zbus`/`atspi-proxies`, wlr virtual pointer/keyboard over `wayland-client`, `grim`), with the logind
