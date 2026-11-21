@@ -37,13 +37,16 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use pa_agent::types::AgentMessage;
 use pa_core::features::{
     FeatureFuture,
+    FeatureNotice,
     FeatureStatus,
     FeatureTelemetry,
     FeatureVerdict,
     HostRequestObservation,
     HostRequestOutcome,
+    PromptDecision,
     SessionFeature,
     SessionFeatureContext,
     TurnOrigin,
@@ -169,6 +172,8 @@ impl Default for ShipOptions {
 #[derive(Default)]
 struct SessionState {
     watch: Option<Watch>,
+    /// A left-behind notice no sink took: the next prompt carries it.
+    left_behind: Option<String>,
 }
 
 /// The state every session's handlers share.
@@ -713,6 +718,45 @@ impl Shared {
         }
         FeatureVerdict::Allow
     }
+
+    /// A resumed session whose record says a watch was on: the watch was
+    /// not carried over. The model hears it once (a notice, or the next
+    /// prompt's context when no sink takes it); the record is closed.
+    fn resumed(&self, context: &SessionFeatureContext) {
+        let Some(path) = record_path(context) else {
+            return;
+        };
+        let Some(record) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            return;
+        };
+        if record.get("state").and_then(Value::as_str) != Some("watching") {
+            return;
+        }
+        let Some(pr) = record.get("pr").and_then(Value::as_u64) else {
+            return;
+        };
+        write_record(
+            context,
+            &json!({ "pr": pr, "state": "ended", "reason": "left_behind" }),
+        );
+        let text = prompts::left_behind(pr);
+        let delivered = pa_core::features::deliver_feature_notice(
+            &context.session_id,
+            &FeatureNotice {
+                feature: SHIP_FEATURE.to_string(),
+                text: text.clone(),
+            },
+        );
+        if !delivered {
+            self.sessions()
+                .entry(context.session_id.clone())
+                .or_default()
+                .left_behind = Some(text);
+        }
+    }
 }
 
 impl SessionFeature for ShipFeature {
@@ -775,6 +819,25 @@ impl SessionFeature for ShipFeature {
             self.shared.observe_wakeup(context, &request.data);
         }
         Box::pin(async { None })
+    }
+
+    fn prompt_context(
+        &self,
+        context: &Arc<SessionFeatureContext>,
+        _prompt: &str,
+    ) -> FeatureFuture<PromptDecision> {
+        let held = self
+            .shared
+            .sessions()
+            .get_mut(&context.session_id)
+            .and_then(|state| state.left_behind.take());
+        Box::pin(async move { PromptDecision::Continue { context: held } })
+    }
+
+    fn on_session_start(&self, context: &Arc<SessionFeatureContext>, history: &[AgentMessage]) {
+        if !history.is_empty() {
+            self.shared.resumed(context);
+        }
     }
 
     fn on_agent_stop(&self, context: &Arc<SessionFeatureContext>) {

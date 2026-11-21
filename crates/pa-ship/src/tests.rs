@@ -187,6 +187,24 @@ impl Fixture {
             .collect()
     }
 
+    /// Every recorded event is catalogued (schema 11) and passes the
+    /// catalog's rules unchanged.
+    fn assert_catalogued(&self) {
+        for (name, properties) in self.events.lock().unwrap().iter() {
+            let rule = pa_telemetry::lookup(name).unwrap_or_else(|| panic!("{name} is catalogued"));
+            assert_eq!(rule.since, 10, "{name}");
+            let mut normalized = pa_telemetry::Properties::new();
+            for (key, value) in properties.as_object().unwrap() {
+                normalized.set(key, value.clone());
+            }
+            assert_eq!(
+                pa_telemetry::sanitize(name, &mut normalized),
+                0,
+                "{name} {properties}"
+            );
+        }
+    }
+
     fn ended_reasons(&self) -> Vec<String> {
         self.events(SHIP_ENDED_EVENT)
             .iter()
@@ -230,6 +248,7 @@ fn only_a_typed_line_starts_a_watch() {
             (json!("watch"), Value::Null)
         ]
     );
+    fixture.assert_catalogued();
 }
 
 #[test]
@@ -257,6 +276,7 @@ fn a_pass_without_a_wakeup_ends_the_watch_and_stop_ends_it_too() {
         fixture.ended_reasons(),
         vec!["no_wakeup", "model_stop", "chain_ended"]
     );
+    fixture.assert_catalogued();
 }
 
 #[test]
@@ -371,6 +391,7 @@ async fn a_base_merge_that_brings_mcp_json_is_refused_and_the_watch_goes_on() {
         fixture.events(SHIP_MERGE_REFUSED_EVENT),
         vec![json!({ "kind": "base", "reason": "never_edit" })]
     );
+    fixture.assert_catalogued();
     assert_eq!(
         fixture.feature.shared.status(&fixture.context)["watching"],
         json!(true)
@@ -396,6 +417,50 @@ async fn a_base_merge_that_brings_mcp_json_is_refused_and_the_watch_goes_on() {
 
 fn fixture_with_clean_base() -> Fixture {
     fixture("ship-merge-clean", "notes.md")
+}
+
+#[tokio::test]
+async fn a_resumed_session_hears_once_that_its_watch_was_left_behind() {
+    let fixture = fixture("ship-left-behind", "notes.md");
+    fixture.start();
+    // The worker restarts: the engine ends, a new one resumes the session.
+    fixture.feature.on_session_end(&fixture.context, "other");
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink: pa_core::features::FeatureNoticeSink = {
+        let seen = Arc::clone(&seen);
+        Arc::new(move |row| seen.lock().unwrap().push(row.content.text()))
+    };
+    pa_core::features::register_feature_notice_sink(&fixture.context.session_id, &sink);
+    let history = vec![AgentMessage::Standard(pa_agent::types::Message::User(
+        pa_agent::types::UserMessage {
+            content: pa_agent::types::UserContent::Text("/steward 12".to_string()),
+            timestamp: 1,
+        },
+    ))];
+    fixture.feature.on_session_start(&fixture.context, &history);
+    fixture.feature.on_session_start(&fixture.context, &history);
+    assert_eq!(*seen.lock().unwrap(), vec![prompts::left_behind(12)]);
+    assert_eq!(
+        fixture.feature.shared.status(&fixture.context),
+        json!({ "watching": false })
+    );
+
+    // Without a sink, the next prompt carries it, once.
+    let quiet = fixture_with_clean_base();
+    quiet.start();
+    quiet.feature.on_session_end(&quiet.context, "other");
+    quiet.feature.on_session_start(&quiet.context, &history);
+    let first = quiet.feature.prompt_context(&quiet.context, "hi").await;
+    let second = quiet.feature.prompt_context(&quiet.context, "hi").await;
+    assert_eq!(
+        (first, second),
+        (
+            PromptDecision::Continue {
+                context: Some(prompts::left_behind(12))
+            },
+            PromptDecision::Continue { context: None }
+        )
+    );
 }
 
 #[test]

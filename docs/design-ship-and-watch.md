@@ -1,7 +1,28 @@
 # Design: ship and watch (`/ship`, `/steward`) from Claude Code 2.1.330
 
-Status: **proposal.** Nothing here is implemented. Companion to `docs/claude-code-2.1.329-330-flags.md`
-("Ship and watch (local)") and `docs/claude-code-worktrees.md`.
+Status: **implemented** (`crates/pa-ship`, `pa_bash::forge`, `pa_core::features::session_turn_origin`,
+`skills/.features/{ship,steward}`). Companion to `docs/claude-code-2.1.329-330-flags.md` ("Ship and watch (local)")
+and `docs/claude-code-worktrees.md`.
+
+Decisions and deviations from the proposal below:
+
+- Open question 1: no kernel confinement. The terms tell the user plainly that Python run in the kernel reaches
+  gh, git and the network without the `bash()` checks during unattended passes; the rules forbid it to the model.
+- The skills live under `skills/.features/` (loaded only while the `ship` feature is installed: off means absent),
+  as two skills, `ship` (the Python module) and `steward` (instructions over it).
+- `TurnOrigin` has a sixth value, `Program` (print mode, RPC, embedders): only an embedding that knows the user
+  typed the line marks it `Typed`. The origin is a session fact (`session_turn_origin`), not a field on the
+  observations, so every existing feature keeps compiling unchanged.
+- A scheduled fire reaches the model verbatim (it is not expanded as a skill command), so the wake-up prompt is two
+  lines: `/steward --tend N` (the line the chain check compares) and the instruction to run `ship.tend(N)`.
+  `ship.wait` arms it.
+- The watch record is a file in the session's artifact dir (`ship/watch.json`), not a journal row.
+- Open question 6: the project's steward instructions are also read from `.prime/skills/steward/SKILL.md`.
+- Telemetry is schema **10**: schema 9 is taken by `docs/design-resume-background-agents-after-stop.md`.
+- Not done: `wakeup_cancelled` is reported as `no_wakeup` (an aborted pass also ends the watch); `no_looks` is not
+  counted; the base merge's "is `BASEREMOTE/BASE` where GitHub's base is" check is not made; git under a
+  background `bash()` handle is not told apart; a `/loop` typed by the user replaces the wake-up without ending
+  the watch until its next pass ends without one.
 
 ## Sources and method
 

@@ -549,7 +549,7 @@ pub(super) const MONITOR_STARTED: EventRule = EventRule {
     ],
 };
 
-/// `subagent_stop_sweep` (v9): one sweeping Stop (`/stop`, the ACP stop)
+/// `subagent_stop_sweep` (v10): one sweeping Stop (`/stop`, the ACP stop)
 /// ended the session's running RLM children. The parent session's id, how
 /// many it ended and whether `resumeAfterStop` left them resumable — never
 /// child ids, names or tasks.
@@ -563,7 +563,7 @@ pub(super) const SUBAGENT_STOP_SWEEP: EventRule = EventRule {
     ],
 };
 
-/// `subagent_resume_after_stop` (v9): the parent's model sent a message to
+/// `subagent_resume_after_stop` (v10): the parent's model sent a message to
 /// a child a sweeping Stop ended. The parent session's id and the outcome
 /// (`resumed`, or the refusal code) only.
 pub(super) const SUBAGENT_RESUME_AFTER_STOP: EventRule = EventRule {
@@ -584,6 +584,119 @@ pub(super) const SUBAGENT_RESUME_AFTER_STOP: EventRule = EventRule {
                     "changed_in_set_up",
                 ],
                 "check_failed",
+/// `ship_started` (v11): one `/ship` or `/steward` start (`pa-ship`): a
+/// watch, a review without one, or neither, why no watch started, the
+/// review's level and what the put-up did. Never a repository, branch,
+/// pull request or login.
+pub(super) const SHIP_STARTED: EventRule = EventRule {
+    name: "ship_started",
+    since: 11,
+    properties: &[
+        (
+            "kind",
+            required(enum_rule(&["watch", "review_only", "no_watch"], "no_watch")),
+        ),
+        (
+            "reason",
+            optional(nullable_enum_rule(
+                &[
+                    "flag_off",
+                    "not_typed",
+                    "hosted_agent",
+                    "no_fence",
+                    "bypass",
+                    "elsewhere",
+                    "other",
+                ],
+                "other",
+            )),
+        ),
+        (
+            "effort_level",
+            optional(nullable_enum_rule(
+                &["low", "medium", "high", "xhigh", "max", "other"],
+                "other",
+            )),
+        ),
+        ("committed", optional(boolean())),
+        ("pushed", optional(boolean())),
+        ("opened", optional(boolean())),
+    ],
+};
+
+/// `ship_look` (v11): one watch pass's look at its pull request: what woke
+/// it, what it saw, the watch's look count and the time since its last
+/// look.
+pub(super) const SHIP_LOOK: EventRule = EventRule {
+    name: "ship_look",
+    since: 11,
+    properties: &[
+        (
+            "cause",
+            required(enum_rule(
+                &["typed_line", "wakeup", "background_task", "other"],
+                "other",
+            )),
+        ),
+        (
+            "result",
+            required(enum_rule(
+                &["not_known", "unread", "ended", "head_moved"],
+                "not_known",
+            )),
+        ),
+        ("count", optional(count())),
+        ("wait_ms", optional(duration())),
+    ],
+};
+
+/// `ship_ended` (v11): a watch ended: why, its look count and its length.
+pub(super) const SHIP_ENDED: EventRule = EventRule {
+    name: "ship_ended",
+    since: 11,
+    properties: &[
+        (
+            "reason",
+            required(enum_rule(
+                &[
+                    "merged",
+                    "closed",
+                    "time_limit",
+                    "mark_changed",
+                    "no_wakeup",
+                    "model_stop",
+                    "typed_stop",
+                    "new_start",
+                    "new_conversation",
+                    "chain_ended",
+                    "unread",
+                    "flag_off",
+                    "other_checkout",
+                    "other",
+                ],
+                "other",
+            )),
+        ),
+        ("count", optional(count())),
+        ("duration_ms", optional(duration())),
+    ],
+};
+
+/// `ship_merge_refused` (v11): the watch's pre-merge check refused a
+/// listed merge (the base, or the pull request's own branch) and why.
+pub(super) const SHIP_MERGE_REFUSED: EventRule = EventRule {
+    name: "ship_merge_refused",
+    since: 11,
+    properties: &[
+        (
+            "kind",
+            required(enum_rule(&["base", "own_branch", "other"], "other")),
+        ),
+        (
+            "reason",
+            required(enum_rule(
+                &["never_edit", "symlink", "limit", "unread", "other"],
+                "other",
             )),
         ),
     ],

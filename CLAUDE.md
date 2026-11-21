@@ -141,6 +141,13 @@ callable surface; a unit test pins its protocol number to `REPL_PROTOCOL_VERSION
   branch (`Ctrl+B`), previews a session's conversation from its file tail (`Ctrl+V`), and searches the branch, the
   whole first message and the transcript corpus below the name/id/cwd tiers (`agents_view_search`). Directory
   comparisons go through `pa_types::platform::same_directory`.
+- Ship and watch (`crates/pa-ship`, feature `ship`; Claude Code 2.1.330's local `/ship` and `/steward`,
+  `docs/design-ship-and-watch.md`): the bundled `ship`/`steward` skills put a branch's pull request up, review it
+  and watch it until it is merged or closed (`ship.*` host requests, `ship.wait` arming `/steward --tend N`, a
+  `rlm.monitor` poller for early wakes). On every turn the user did not type
+  (`pa_core::features::session_turn_origin`) a fence holds: plain `bash()` lines only, `gh`/`git` in forms listed
+  per pull request (never a merge of it), no other forge CLI (`pa_bash::forge`), no never-edit files, pre-merge
+  checks. Python run in the kernel is not confined; the terms say so. Telemetry schema 10 (`ship_*`).
 - Computer use runs host-side in `crates/pa-computer-use` behind the `computer_use.*` host requests: macOS (AX,
   `CGEvent`, objc2), X11 (#3246; `xdotool`/`xwininfo`/`maim`|`scrot`) and a **Wayland/niri** backend (niri IPC,
   AT-SPI over `zbus`/`atspi-proxies`, wlr virtual pointer/keyboard over `wayland-client`, `grim`), with the logind

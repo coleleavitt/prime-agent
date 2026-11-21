@@ -26,8 +26,10 @@
 //! delegation token budget's `rlm_token_budget` (`agent started`) and
 //! `rlm_token_budget_refusal_count` (`agent session ended`) properties;
 //! schema version 9 adds `bash_edit_diff`, 10 the resume-after-Stop events
-//! (`subagent_stop_sweep`, `subagent_resume_after_stop`): new or retired
-//! event vocabulary bumps the version, additive property changes do not.
+//! (`subagent_stop_sweep`, `subagent_resume_after_stop`), 11 the ship and
+//! watch events (`ship_started`, `ship_look`, `ship_ended`,
+//! `ship_merge_refused`): new or retired event vocabulary bumps the version,
+//! additive property changes do not.
 //!
 //! [`sanitize`] is the platform adjust layer: before a batch reaches any
 //! sink, every catalogued event's properties are normalized against its
@@ -75,6 +77,10 @@ use self::feature_events::{
     SESSION_ARCHIVED,
     SUBAGENT_RESUME_AFTER_STOP,
     SUBAGENT_STOP_SWEEP,
+    SHIP_ENDED,
+    SHIP_LOOK,
+    SHIP_MERGE_REFUSED,
+    SHIP_STARTED,
     TOOLFORGE_PUBLISH,
     VISION_READ,
     WEB_FETCH,
@@ -111,11 +117,13 @@ use self::tui_events::{TUI_EXIT, TUI_IMAGE_FALLBACK, TUI_IPYTHON_BASH_RENDERED};
 /// the wait-handling events (`bash_sleep_refused`,
 /// `bash_timeout_backgrounded`, `monitor_started`) landed, and to 8 when
 /// `workflow_durable_request` was retired, to 9 when `bash_edit_diff`
-/// landed, and to 10 when the resume-after-Stop events
-/// (`subagent_stop_sweep`, `subagent_resume_after_stop`) landed — new or retired event
+/// landed, to 10 when the resume-after-Stop events
+/// (`subagent_stop_sweep`, `subagent_resume_after_stop`) landed, and to 11
+/// when the ship and watch events (`ship_started`, `ship_look`, `ship_ended`,
+/// `ship_merge_refused`) landed — new or retired event
 /// vocabulary bumps the version (the #2117 precedent); additive property
 /// changes alone do not.
-pub const SCHEMA_VERSION: u64 = 10;
+pub const SCHEMA_VERSION: u64 = 11;
 
 // ---------------------------------------------------------------------------
 // Rule kinds
@@ -678,6 +686,10 @@ pub fn catalog() -> Vec<&'static EventRule> {
         &BASH_EDIT_DIFF,
         &SUBAGENT_STOP_SWEEP,
         &SUBAGENT_RESUME_AFTER_STOP,
+        &SHIP_STARTED,
+        &SHIP_LOOK,
+        &SHIP_ENDED,
+        &SHIP_MERGE_REFUSED,
         &PLAN_MODE_TOGGLED,
         &WORKFLOW_RUN_AGENT,
         &OBSERVABILITY_COMMAND_USED,
