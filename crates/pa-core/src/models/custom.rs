@@ -370,16 +370,23 @@ pub fn load_custom_models(
     built_in_providers: &dyn Fn(&str) -> bool,
     built_in_defaults: &dyn Fn(&str) -> Option<(String, String)>,
 ) -> CustomModelsResult {
-    let config = match parse_models_config(content) {
-        Ok(config) => config,
-        Err(error) => {
-            return CustomModelsResult {
-                error: Some(error),
-                ..Default::default()
-            };
-        }
-    };
-    if let Err(error) = validate_config(&config, built_in_providers) {
+    match parse_models_config(content) {
+        Ok(config) => load_custom_models_config(&config, built_in_providers, built_in_defaults),
+        Err(error) => CustomModelsResult {
+            error: Some(error),
+            ..Default::default()
+        },
+    }
+}
+
+/// [`load_custom_models`] over an already parsed (and possibly composed)
+/// document.
+pub fn load_custom_models_config(
+    config: &ModelsConfig,
+    built_in_providers: &dyn Fn(&str) -> bool,
+    built_in_defaults: &dyn Fn(&str) -> Option<(String, String)>,
+) -> CustomModelsResult {
+    if let Err(error) = validate_config(config, built_in_providers) {
         return CustomModelsResult {
             error: Some(error),
             ..Default::default()

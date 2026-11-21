@@ -21,12 +21,17 @@ pub use registry::{
 
 pub mod allowlist;
 pub(crate) mod catalog_chain;
+pub mod cli;
 pub(crate) mod custom;
+pub mod discovery;
+pub mod document;
+pub mod host;
 pub mod image_model_routing;
 pub(crate) mod prime_inference;
 pub(crate) mod registry;
 pub(crate) mod resolver;
 pub(crate) mod session_restore;
+pub mod store;
 
 pub use custom::{
     CustomModelsResult,

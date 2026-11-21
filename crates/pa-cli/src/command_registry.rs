@@ -271,6 +271,36 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec::new(&["model"], "model list [search]", "Inspect available models"),
     CommandSpec::new(&["model", "list"], "model list [search]", "List available models"),
     CommandSpec::new(
+        &["model", "provider"],
+        "model provider <name> [--base-url URL] [--api API] [--api-key KEY] [--dry-run]",
+        "Set up or change a custom provider in models.json",
+    ),
+    CommandSpec::new(
+        &["model", "add"],
+        "model add <provider>/<id> [--context-window N] [--max-tokens N] [--dry-run]",
+        "Add or replace a custom model",
+    ),
+    CommandSpec::new(
+        &["model", "remove"],
+        "model remove <provider>[/<id>] [--dry-run]",
+        "Remove a custom model or provider",
+    ),
+    CommandSpec::new(
+        &["model", "import"],
+        "model import <file.json> [--dry-run]",
+        "Merge a models.json document into yours",
+    ),
+    CommandSpec::new(
+        &["model", "discover"],
+        "model discover <provider> [--dry-run]",
+        "List a custom provider's models from its server into models/discovered/",
+    ),
+    CommandSpec::new(
+        &["model", "split"],
+        "model split [<provider>...] [--dry-run]",
+        "Move model lists out of models.json into models/discovered/",
+    ),
+    CommandSpec::new(
         &["session"],
         "session export <file> [output]",
         "Manage saved sessions",

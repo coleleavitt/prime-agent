@@ -213,6 +213,18 @@ pub fn handle_public_command(args: &[String]) -> PublicCommandResult {
         "package" => run_package(&rest),
         "mcp" => run_mcp(&rest),
         "update" => run_update(&rest),
+        "model"
+            if rest
+                .first()
+                .is_some_and(|sub| pa_core::models::cli::SUBCOMMANDS.contains(&sub.as_str())) =>
+        {
+            handled_with_exit(pa_core::models::cli::run(
+                &rest,
+                &crate::config::get_agent_dir(),
+                &mut std::io::stdout().lock(),
+                &mut std::io::stderr().lock(),
+            ))
+        }
         "model" => rewrite_nested_command("model", "list", "--list-models", &rest),
         "session" => rewrite_nested_command("session", "export", "--export", &rest),
         "prompt" => handled_with_exit(crate::prompt_command::run_prompt_command(&rest)),

@@ -14,7 +14,7 @@ use pa_types::ai::{
 };
 
 use super::catalog_chain;
-use super::custom::{CustomModelsResult, apply_model_override, load_custom_models, merge_compat};
+use super::custom::{CustomModelsResult, apply_model_override, merge_compat};
 use crate::auth::manager::AuthStorage;
 use crate::auth::types::{AuthCredential, PRIME_INFERENCE_PROVIDER_ID};
 
@@ -416,21 +416,18 @@ impl ModelRegistry {
         }
     }
 
+    /// The custom models of `path` and its discovered files
+    /// ([`super::document`]: parsed and validated once per content).
     fn load_custom_models_file(&mut self, path: &Path) -> CustomModelsResult {
-        if !path.exists() {
-            return CustomModelsResult::default();
-        }
-        let Ok(content) = std::fs::read_to_string(path) else {
+        let loaded = super::document::load(path);
+        let Some(config) = &loaded.config else {
             return CustomModelsResult {
-                error: Some(format!(
-                    "Failed to load models.json\n\nFile: {}",
-                    path.display()
-                )),
+                error: loaded.error.clone(),
                 ..Default::default()
             };
         };
-        let mut result = load_custom_models(
-            &content,
+        let mut result = super::custom::load_custom_models_config(
+            config,
             &|provider| !pa_ai::models_generated::get_models(provider).is_empty(),
             &|provider| {
                 pa_ai::models_generated::get_models(provider)
@@ -439,11 +436,8 @@ impl ModelRegistry {
             },
         );
         // Provider/model request config from the parsed document.
-        if result.error.is_none()
-            && let Ok(config) =
-                super::custom::parse_models_config(&super::custom::strip_json_comments(&content))
-        {
-            for (provider, provider_config) in config.providers {
+        if result.error.is_none() {
+            for (provider, provider_config) in config.providers.clone() {
                 if provider_config.api_key.is_some()
                     || provider_config.headers.is_some()
                     || provider_config.auth_header.is_some()
