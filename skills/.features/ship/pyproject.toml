@@ -1,0 +1,17 @@
+# Kernel-side package for the bundled ship skill (/ship, /steward). It talks
+# to the host through rlm.host_request and runs gh and git through rlm.bash;
+# prime-agent-runtime is always installed in the kernel venv before skills,
+# so it is intentionally not declared as a dependency.
+[project]
+name = "ship"
+version = "0.1.0"
+description = "Prime Agent ship and watch: put a branch's pull request up and watch it until it is merged or closed"
+requires-python = ">=3.10"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ship"]

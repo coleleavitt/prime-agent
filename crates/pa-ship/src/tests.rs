@@ -397,3 +397,40 @@ async fn a_base_merge_that_brings_mcp_json_is_refused_and_the_watch_goes_on() {
 fn fixture_with_clean_base() -> Fixture {
     fixture("ship-merge-clean", "notes.md")
 }
+
+#[test]
+fn the_bundled_skills_are_typed_only_commands_over_the_ship_module() {
+    let features_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root")
+        .join("skills")
+        .join(".features");
+    let loaded = pa_core::skills::load_skills_from_dir(&features_dir, "package");
+    let found: Vec<(String, bool, Option<String>)> = ShipFeature::new()
+        .bundled_skills()
+        .iter()
+        .map(|name| {
+            let skill = loaded
+                .skills
+                .iter()
+                .find(|skill| skill.name == *name)
+                .unwrap_or_else(|| panic!("skills/.features/{name} is bundled"));
+            (
+                skill.name.clone(),
+                skill.disable_model_invocation,
+                skill
+                    .python
+                    .as_ref()
+                    .map(|python| python.import_name.clone()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            ("ship".to_string(), true, Some("ship".to_string())),
+            ("steward".to_string(), true, None),
+        ]
+    );
+}

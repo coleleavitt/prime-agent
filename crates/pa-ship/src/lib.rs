@@ -804,6 +804,11 @@ impl SessionFeature for ShipFeature {
             );
         }
     }
+
+    /// `/ship` (the `ship` module) and `/steward` (`skills/.features/`).
+    fn bundled_skills(&self) -> Vec<&'static str> {
+        vec!["ship", "steward"]
+    }
 }
 
 #[cfg(test)]
