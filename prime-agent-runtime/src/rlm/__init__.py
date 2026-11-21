@@ -265,6 +265,10 @@ async def end_turn() -> dict[str, Any]:
     return await host_request("rlm.end_turn", {})
 
 
+FORK_AGENT = "fork"
+"""The ``agent=`` value that forks the calling session (see ``spawn``)."""
+
+
 async def spawn(
     prompt: str,
     *,
@@ -294,6 +298,12 @@ async def spawn(
     join the child's system prompt, its model and effort fill ``model`` and
     ``thinking`` when they are omitted, and the harness refuses the tools its
     scope denies (``bash()``, spawning, agent messages).
+    ``agent="fork"`` (``FORK_AGENT``) forks this session instead: the child
+    starts from a copy of this conversation with this session's system
+    prompt, model and thinking level (``model`` and ``thinking`` are
+    ignored), so its first request reuses this session's prompt cache;
+    ``prompt`` is its directive, and its final message is its report. A
+    fork cannot fork again, and takes no ``cwd`` or ``isolation``.
     ``isolation="worktree"`` runs the child in a fresh git worktree of the
     parent's repository (a definition can ask for it too); the worktree is
     removed with the child when it holds no changes.
@@ -1497,6 +1507,7 @@ class _NotCallableModule(types.ModuleType):
 sys.modules[__name__].__class__ = _NotCallableModule
 
 __all__ = [
+    "FORK_AGENT",
     "BashHandle",
     "BashResult",
     "HarnessEntry",
