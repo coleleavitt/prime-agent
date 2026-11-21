@@ -429,7 +429,8 @@ whose `result` carries `status`: `ok`, `refused` (`error`: the refusal class,
   waitMs, spillDir?, guards?}` is a `bash()` call in
   one request: the guards on `script` (the guard keys are
   `destructive_git`, `destructive_chmod`, `force_push`, `secret_echo`,
-  `pipe_to_shell`, `sudo`; `guards: false` skips them for a script the
+  `pipe_to_shell`, `sudo`, `self_match`, `sleep`, `grep`, `sed`,
+  `root_delete`; `guards: false` skips them for a script the
   kernel's caller declared validated), then the spawn of that same script
   (under the kernel's OS sandbox, when it has one), then a follow of the job for
   up to `waitMs` (at most 30 s). It answers a refusal like `bash.check`, or

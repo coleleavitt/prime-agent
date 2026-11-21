@@ -26,7 +26,10 @@ through the `prime-agent --prime-agent-bash-host` sidecar (`serve_stdio`).
 - `guards/`: the refusal rules, one small module each, every one a `Rule`
   over the model answering with its own message: destructive git discards on a
   dirty tree (`destructive_git`), recursive chmod/chown escaping the workspace
-  (`destructive_chmod`), force-pushes to protected targets (`force_push`),
+  (`destructive_chmod`), an `rm` of the filesystem root, a system folder or the
+  home folder itself, many entries directly inside one, or a path an empty
+  variable leaves at the root (`root_delete`, Claude Code 2.1.330's `rm` check),
+  force-pushes to protected targets (`force_push`),
   secret echoes (`secret_echo`), downloads run by a shell (`pipe_to_shell`),
   sudo/doas (`sudo`), kills whose pattern matches the command's own shell
   (`self_match`), a leading foreground `sleep` of 25 seconds or more
@@ -39,9 +42,9 @@ through the `prime-agent --prime-agent-bash-host` sidecar (`serve_stdio`).
   reminders and the Claude Code hook share: definition and call-site pattern shapes,
   grep/rg/ag argument parsing, project-source targets, in-place sed, bundles. Shapes
   and thresholds come from the 2026-11-15 corpus study (49,066 grep/rg/sed commands).
-- `cc_hook` (public): Claude Code's `PreToolUse` hook over the `grep` and `sed` rules for
-  its `Bash` and `Grep` tools (`prime-agent hook bash-guard`); `# allow-grep` /
-  `# allow-sed` in a command bypass it.
+- `cc_hook` (public): Claude Code's `PreToolUse` hook over the `grep`, `sed` and
+  `root_delete` rules for its `Bash` and `Grep` tools (`prime-agent hook bash-guard`);
+  `# allow-grep` / `# allow-sed` / `# allow-root-delete` in a command bypass it.
 - `probe`: the guards' read-only shell probes (`git status`, the upstream of
   the current branch) in the kernel's shell and environment, own process
   group, bounded wait and output read.

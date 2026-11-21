@@ -18,6 +18,7 @@ mod git;
 mod grep;
 mod opaque;
 mod pipe_to_shell;
+mod root_delete;
 mod secret_echo;
 mod sed;
 mod self_match;
@@ -77,6 +78,7 @@ pub(crate) fn judge(guard: GuardKind, check: &Check<'_>) -> Verdict {
     match guard {
         GuardKind::DestructiveGit => verdict::<destructive_git::DestructiveGit>(check),
         GuardKind::DestructiveChmod => verdict::<destructive_chmod::DestructiveChmod>(check),
+        GuardKind::RootDelete => verdict::<root_delete::RootDelete>(check),
         GuardKind::ForcePush => verdict::<force_push::ForcePush>(check),
         GuardKind::SecretEcho => verdict::<secret_echo::SecretEcho>(check),
         GuardKind::PipeToShell => verdict::<pipe_to_shell::PipeToShell>(check),

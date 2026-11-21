@@ -1634,3 +1634,65 @@ fn in_place_source_edits_are_refused() {
         .expect("refused");
     assert!(message.contains("edit.run") && message.contains("allow_sed=True"));
 }
+
+/// `rm` of the root, a system folder or the home folder itself, many entries
+/// directly inside one, or a path an empty variable leaves at the root is
+/// refused; everything below those folders passes (Claude Code's exact
+/// matching, and the 2026-11-21 corpus's near misses).
+#[test]
+fn root_and_system_folder_deletes_are_refused() {
+    let fixture = Fixture::new();
+    for index in 0..20 {
+        std::fs::write(fixture.home.join(format!("file{index}")), "").expect("home file");
+    }
+    let many: Vec<String> = (0..20).map(|index| format!("~/file{index}")).collect();
+    refused(
+        &fixture,
+        GuardKind::RootDelete,
+        &[
+            "rm -rf /",
+            "rm -rf -- /",
+            "rm -rf /usr",
+            "rm -r /etc/",
+            "sudo rm -rf /var/lib",
+            "rm -rf ~",
+            "rm -rf ~/",
+            "rm -rf \"$HOME\"",
+            "rm -rf ~/*",
+            "rm -rf /usr/*",
+            "rm -rf \"$UNSET_DIR/\"",
+            "rm -rf $UNSET_DIR/*",
+            "cd / && rm -rf usr",
+            "bash -c 'rm -rf /'",
+            &format!("rm -f {}", many.join(" ")),
+        ],
+    );
+    allowed(
+        &fixture,
+        GuardKind::RootDelete,
+        &[
+            "rm -rf ~/.cache/ers-target-1",
+            "rm -f ~/file1 ~/file2",
+            "rm /tmp/azp.body /tmp/azp.hdr",
+            "rm -rf ./target dist",
+            "rm -rf .",
+            "rm -f /usr/local/bin/ipatool",
+            "rm /etc/nginx/sites-enabled/old",
+            "rm -rf \"$BUILD/sub\"",
+            "rm -rf \"${BUILD:?}/\"",
+            "ssh device 'rm /e2e_rw_test'",
+            "find . -name 'core.[0-9]*' -delete",
+            "cat > note.md <<'EOF'\nrm -rf /\nEOF",
+            "chmod 755 /usr",
+        ],
+    );
+    let message = fixture
+        .refusal(GuardKind::RootDelete, "rm -rf /usr")
+        .expect("refused");
+    assert!(
+        message.contains("the system folder /usr")
+            && message.contains("Nothing was removed")
+            && message.contains("allow_root_delete=True"),
+        "{message}"
+    );
+}

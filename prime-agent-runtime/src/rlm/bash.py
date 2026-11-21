@@ -90,6 +90,11 @@ class DestructiveChmodRefusalError(RuntimeError):
     """A recursive chmod/chown was refused for escaping the workspace."""
 
 
+class RootDeleteRefusalError(RuntimeError):
+    """An ``rm`` of the filesystem root, a system folder or the home folder
+    itself was refused."""
+
+
 class ForcePushRefusalError(RuntimeError):
     """A force-push to a protected branch or the upstream was refused."""
 
@@ -134,6 +139,7 @@ BASH_SELF_MATCH_BYPASS_ENV = "PI_BASH_ALLOW_SELF_MATCH"
 BASH_SLEEP_BYPASS_ENV = "PI_BASH_ALLOW_SLEEP"
 BASH_GREP_BYPASS_ENV = "PI_BASH_ALLOW_GREP"
 BASH_SED_BYPASS_ENV = "PI_BASH_ALLOW_SED"
+BASH_ROOT_DELETE_BYPASS_ENV = "PI_BASH_ALLOW_ROOT_DELETE"
 
 
 GIT_STATUS_PORCELAIN_COMMAND = "git status --porcelain --untracked-files=all"
@@ -167,6 +173,7 @@ _SELF_MATCH_BYPASS_AT_KERNEL_START = _is_truthy_env_value(os.environ.get(BASH_SE
 _SLEEP_BYPASS_AT_KERNEL_START = _is_truthy_env_value(os.environ.get(BASH_SLEEP_BYPASS_ENV))
 _GREP_BYPASS_AT_KERNEL_START = _is_truthy_env_value(os.environ.get(BASH_GREP_BYPASS_ENV))
 _SED_BYPASS_AT_KERNEL_START = _is_truthy_env_value(os.environ.get(BASH_SED_BYPASS_ENV))
+_ROOT_DELETE_BYPASS_AT_KERNEL_START = _is_truthy_env_value(os.environ.get(BASH_ROOT_DELETE_BYPASS_ENV))
 
 _destructive_chmod_late_bypass_warned = False
 _force_push_late_bypass_warned = False
@@ -177,6 +184,7 @@ _self_match_late_bypass_warned = False
 _sleep_late_bypass_warned = False
 _grep_late_bypass_warned = False
 _sed_late_bypass_warned = False
+_root_delete_late_bypass_warned = False
 
 # guard key -> (bash() kwarg, frozen launch flag, warn-once flag, refusal class)
 _GUARDS: dict[str, tuple[str, str, str | None, type[RuntimeError]]] = {
@@ -220,6 +228,12 @@ _GUARDS: dict[str, tuple[str, str, str | None, type[RuntimeError]]] = {
     "sleep": ("allow_sleep", "_SLEEP_BYPASS_AT_KERNEL_START", "_sleep_late_bypass_warned", SleepRefusalError),
     "grep": ("allow_grep", "_GREP_BYPASS_AT_KERNEL_START", "_grep_late_bypass_warned", GrepStructureRefusalError),
     "sed": ("allow_sed", "_SED_BYPASS_AT_KERNEL_START", "_sed_late_bypass_warned", SedInPlaceRefusalError),
+    "root_delete": (
+        "allow_root_delete",
+        "_ROOT_DELETE_BYPASS_AT_KERNEL_START",
+        "_root_delete_late_bypass_warned",
+        RootDeleteRefusalError,
+    ),
 }
 _REFUSALS = {error.__name__: (key, error) for key, (_, _, _, error) in _GUARDS.items()}
 _REFUSAL_ERRORS = tuple(error for _, _, _, error in _GUARDS.values())
@@ -1655,6 +1669,7 @@ def _run_kernel_bash_guards(
     allow_sleep: bool = False,
     allow_grep: bool = False,
     allow_sed: bool = False,
+    allow_root_delete: bool = False,
 ) -> None:
     """Run every kernel-bash refusal guard on the text the shell will run.
 
@@ -1675,6 +1690,7 @@ def _run_kernel_bash_guards(
         "sleep": allow_sleep,
         "grep": allow_grep,
         "sed": allow_sed,
+        "root_delete": allow_root_delete,
     }
     _raise_for(
         _request(
@@ -1725,6 +1741,7 @@ def bash(
     allow_sleep: bool = False,
     allow_grep: bool = False,
     allow_sed: bool = False,
+    allow_root_delete: bool = False,
 ) -> BashHandle | PersistentShellHandle:
     """Start a shell command immediately; await the handle for the result.
 
@@ -1873,6 +1890,12 @@ def bash(
     (edit.run / edit.write), which checkpoints it for /rewind. Range reads
     (`sed -n 'A,Bp'`), stream edits and config or scratch files still run.
     Bypass with allow_sed=True or PI_BASH_ALLOW_SED=1.
+
+    `rm` of the filesystem root, a system folder (`/usr`, `/etc`, ...), `/home`,
+    `/root` or the home folder itself is refused, as are many entries directly
+    inside one (`~/*`, `/usr/*`) and a path an empty variable would leave at the
+    root (`rm -rf "$DIR/"`). Paths below those folders still run. Bypass with
+    allow_root_delete=True or PI_BASH_ALLOW_ROOT_DELETE=1.
     """
     if not isinstance(command, str) or not command:
         raise TypeError("command must be a non-empty str")
@@ -1896,6 +1919,7 @@ def bash(
         "sleep": allow_sleep,
         "grep": allow_grep,
         "sed": allow_sed,
+        "root_delete": allow_root_delete,
     }
     if persistent:
         # A persistent shell runs detached host-side and outlives the kernel,
@@ -1916,6 +1940,7 @@ def bash(
             allow_sleep=allow_sleep,
             allow_grep=allow_grep,
             allow_sed=allow_sed,
+            allow_root_delete=allow_root_delete,
         )
         shell = str(_raise_for(_request(_kernel_request("bash.shell", "", "", None)))["shell"])
         # persistent_shells.* are generic host requests: _request returns the

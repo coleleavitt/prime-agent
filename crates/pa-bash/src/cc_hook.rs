@@ -1,10 +1,11 @@
 //! The Claude Code `PreToolUse` hook (`prime-agent hook bash-guard`): the
-//! same structural-grep and in-place-sed rules the kernel's `bash()` runs,
-//! for Claude Code's `Bash` and `Grep` tools, with the Claude Code tools
-//! named in the reasons. Only these two guards run: Claude Code's own
-//! permission system governs the rest. A `# allow-grep` or `# allow-sed`
-//! comment in a `Bash` command bypasses its guard; malformed input never
-//! blocks.
+//! same structural-grep, in-place-sed and root-delete rules the kernel's
+//! `bash()` runs, for Claude Code's `Bash` and `Grep` tools, with the Claude
+//! Code tools named in the reasons. Only these three guards run: Claude
+//! Code's own permission system governs the rest (its own `rm` check runs
+//! only in Anthropic's hosted containers). A `# allow-grep`, `# allow-sed` or
+//! `# allow-root-delete` comment in a `Bash` command bypasses its guard;
+//! malformed input never blocks.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,8 @@ use crate::verdict::GuardKind;
 pub const ALLOW_GREP_MARKER: &str = "# allow-grep";
 /// The marker that bypasses the sed rule in a `Bash` command.
 pub const ALLOW_SED_MARKER: &str = "# allow-sed";
+/// The marker that bypasses the root-delete rule in a `Bash` command.
+pub const ALLOW_ROOT_DELETE_MARKER: &str = "# allow-root-delete";
 
 const GREP_REASON: &str = "Blocked: this searches project source for a code definition or call site with grep. Use the codeflow MCP and quote its file:line output: codeflow_cfg with callers=N or callees=N for who calls what (codeflow_callers and codeflow_callees for the tree alone), refs=true for every use of a name, follow=N for how a feature is wired, var=NAME for where a value comes from. grep only finds candidates, and the user has asked for the structural tools repeatedly.";
 const SED_REASON: &str = "Blocked: `sed -i` edits a project source file in place. Use the Edit tool instead: it shows a diff and the edit can be rewound. In-place sed edits of source broke the build three to four times as often as edit-tool writes.";
@@ -44,13 +47,21 @@ pub fn claude_code_pre_tool_use(input: &Value) -> Option<String> {
 fn bash(command: &str, cwd: &Path) -> Option<String> {
     let mut allow = GuardKind::ALL
         .into_iter()
-        .filter(|guard| !matches!(guard, GuardKind::Grep | GuardKind::Sed))
+        .filter(|guard| {
+            !matches!(
+                guard,
+                GuardKind::Grep | GuardKind::Sed | GuardKind::RootDelete
+            )
+        })
         .fold(Allowances::none(), Allowances::allow);
     if command.contains(ALLOW_GREP_MARKER) {
         allow = allow.allow(GuardKind::Grep);
     }
     if command.contains(ALLOW_SED_MARKER) {
         allow = allow.allow(GuardKind::Sed);
+    }
+    if command.contains(ALLOW_ROOT_DELETE_MARKER) {
+        allow = allow.allow(GuardKind::RootDelete);
     }
     let context = GuardContext::new(cwd, std::env::vars().collect::<BTreeMap<_, _>>());
     let refusal = check(&Script::bare(command), &allow, &context).err()?;
@@ -61,6 +72,16 @@ fn bash(command: &str, cwd: &Path) -> Option<String> {
         GuardKind::Sed => format!(
             "{SED_REASON} For a deliberate mechanical rewrite, add `{ALLOW_SED_MARKER}` to the command."
         ),
+        GuardKind::RootDelete => {
+            let reason = refusal
+                .message
+                .split_once("\n\nIf this deletion is really intended")
+                .map_or(refusal.message.as_str(), |(reason, _)| reason)
+                .replacen("Refusing to run this command:", "Blocked:", 1);
+            format!(
+                "{reason} If it is really intended, add `{ALLOW_ROOT_DELETE_MARKER}` to the command."
+            )
+        }
         _ => refusal.message,
     })
 }
@@ -122,6 +143,29 @@ mod tests {
             &json!({"command": "sed -i 's/a/b/' src/lib.rs"}),
         ));
         assert!(sed.unwrap().contains("Edit tool"));
+    }
+
+    #[test]
+    fn root_deletes_are_denied_with_the_hooks_own_marker() {
+        let denied = claude_code_pre_tool_use(&input("Bash", &json!({"command": "rm -rf /usr"})))
+            .expect("denied");
+        assert!(
+            denied.starts_with("Blocked:")
+                && denied.contains("the system folder /usr")
+                && denied.contains(ALLOW_ROOT_DELETE_MARKER)
+                && !denied.contains("allow_root_delete=True"),
+            "{denied}"
+        );
+        for command in [
+            "rm -rf /usr # allow-root-delete",
+            "rm -rf /usr/local/share/foo",
+        ] {
+            assert_eq!(
+                claude_code_pre_tool_use(&input("Bash", &json!({ "command": command }))),
+                None,
+                "{command}"
+            );
+        }
     }
 
     #[test]

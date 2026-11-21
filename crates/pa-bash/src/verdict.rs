@@ -12,6 +12,8 @@ pub enum GuardKind {
     DestructiveGit,
     /// Recursive chmod/chown that can escape the workspace.
     DestructiveChmod,
+    /// An `rm` of the filesystem root, a system folder or the home folder.
+    RootDelete,
     /// Force-pushes to a protected target.
     ForcePush,
     /// Commands that echo secrets into the transcript.
@@ -34,9 +36,10 @@ pub enum GuardKind {
 
 impl GuardKind {
     /// Every guard, in pipeline order.
-    pub const ALL: [GuardKind; 10] = [
+    pub const ALL: [GuardKind; 11] = [
         GuardKind::DestructiveGit,
         GuardKind::DestructiveChmod,
+        GuardKind::RootDelete,
         GuardKind::ForcePush,
         GuardKind::SecretEcho,
         GuardKind::PipeToShell,
@@ -54,6 +57,7 @@ impl GuardKind {
         match self {
             GuardKind::DestructiveGit => "destructive_git",
             GuardKind::DestructiveChmod => "destructive_chmod",
+            GuardKind::RootDelete => "root_delete",
             GuardKind::ForcePush => "force_push",
             GuardKind::SecretEcho => "secret_echo",
             GuardKind::PipeToShell => "pipe_to_shell",
@@ -78,6 +82,7 @@ impl GuardKind {
         match self {
             GuardKind::DestructiveGit => "DestructiveGitRefusalError",
             GuardKind::DestructiveChmod => "DestructiveChmodRefusalError",
+            GuardKind::RootDelete => "RootDeleteRefusalError",
             GuardKind::ForcePush => "ForcePushRefusalError",
             GuardKind::SecretEcho => "SecretEchoRefusalError",
             GuardKind::PipeToShell => "PipeToShellRefusalError",
@@ -96,6 +101,7 @@ impl GuardKind {
         match self {
             GuardKind::DestructiveGit => "PI_BASH_ALLOW_DESTRUCTIVE_GIT",
             GuardKind::DestructiveChmod => "PI_BASH_ALLOW_DESTRUCTIVE_CHMOD",
+            GuardKind::RootDelete => "PI_BASH_ALLOW_ROOT_DELETE",
             GuardKind::ForcePush => "PI_BASH_ALLOW_FORCE_PUSH",
             GuardKind::SecretEcho => "PI_BASH_ALLOW_SECRET_ECHO",
             GuardKind::PipeToShell => "PI_BASH_ALLOW_PIPE_TO_SHELL",
@@ -113,6 +119,7 @@ impl GuardKind {
         match self {
             GuardKind::DestructiveGit => "allow_destructive_git",
             GuardKind::DestructiveChmod => "allow_destructive_chmod",
+            GuardKind::RootDelete => "allow_root_delete",
             GuardKind::ForcePush => "allow_force_push",
             GuardKind::SecretEcho => "allow_secret_echo",
             GuardKind::PipeToShell => "allow_pipe_to_shell",
