@@ -242,6 +242,7 @@ async def start(
             str(reply.get("pollSeconds", 120)),
             "--gap",
             str(reply.get("minWakeGapSeconds", 600)),
+            *(("--looks-file", str(reply["looksFile"])) if reply.get("looksFile") else ()),
         )
     )
     started = await monitor(command, description=f"ship: watching #{binding['pr']}", persistent=True)

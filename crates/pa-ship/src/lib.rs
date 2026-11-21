@@ -235,6 +235,33 @@ fn record_path(context: &SessionFeatureContext) -> Option<PathBuf> {
         .map(|dir| dir.join("ship").join("watch.json"))
 }
 
+/// Where the background look keeps its comparison count (a decimal
+/// number it rewrites after each comparison).
+fn looks_path(context: &SessionFeatureContext) -> Option<PathBuf> {
+    context
+        .session_artifact_dir
+        .as_ref()
+        .map(|dir| dir.join("ship").join("looks"))
+}
+
+/// The background look's comparison count, when it has written one.
+fn read_background_looks(path: &Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// Clear the count a former watch's background look left; `false` when
+/// the file cannot be kept (the watch then does not count looks).
+fn reset_background_looks(path: &Path) -> bool {
+    let dir_made = path
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok());
+    let cleared = match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    dir_made && cleared
+}
+
 fn write_record(context: &SessionFeatureContext, record: &Value) {
     let Some(path) = record_path(context) else {
         return;
@@ -422,7 +449,12 @@ impl Shared {
         if let Some(mut old) = state.watch.take() {
             self.end(context, &mut old, EndReason::NewStart);
         }
-        let watch = Watch::new(binding.clone(), reviews, pins, now);
+        let mut watch = Watch::new(binding.clone(), reviews, pins, now);
+        // A new watch's background look counts from nothing.
+        let looks_file = looks_path(context).filter(|path| reset_background_looks(path));
+        if looks_file.is_some() {
+            watch.background_looks = watch::BackgroundLooks::Counted(None);
+        }
         write_record(
             context,
             &json!({ "pr": binding.pr, "state": "watching", "startedMs": now }),
@@ -442,6 +474,7 @@ impl Shared {
             "wakePrompt": binding.wake_prompt(),
             "pollSeconds": settings.poll_seconds,
             "minWakeGapSeconds": settings.min_wake_gap_seconds,
+            "looksFile": looks_file.map(|path| path.display().to_string()),
         }))
     }
 
@@ -453,6 +486,10 @@ impl Shared {
         let settings = (self.options.settings)(context);
         let now = (self.options.clock)();
         let pins_now = self.pins(&context.cwd);
+        let mut report = PassReport::from_payload(data);
+        report.background_looks = looks_path(context)
+            .as_deref()
+            .and_then(read_background_looks);
         let origin = pa_core::features::session_turn_origin(&context.session_id);
         let mut sessions = self.sessions();
         let state = sessions.entry(context.session_id.clone()).or_default();
@@ -467,12 +504,7 @@ impl Shared {
             return Ok(json!({ "active": false, "reason": reason.as_str(), "prompt": prompt }));
         }
         let look = if settings.enabled {
-            watch.look(
-                &PassReport::from_payload(data),
-                &pins_now,
-                settings.max_age_ms(),
-                now,
-            )
+            watch.look(&report, &pins_now, settings.max_age_ms(), now)
         } else {
             watch::Look {
                 result: LookResult::Ended,

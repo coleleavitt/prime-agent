@@ -7,6 +7,10 @@ does not wake the session more often than that. Run under
 ``rlm.monitor(..., persistent=True)``: each printed line is a monitor
 notice that wakes the idle session.
 
+With ``--looks-file``, each comparison (a read compared with the one
+before) bumps the count in that file: the host ends the watch when eight
+passes in a row find it unchanged (Claude Code's ``no_looks``).
+
 A Python loop, not a shell loop: the polling-sleep guard reads shell
 scripts, and this one is the watch's own clock.
 """
@@ -15,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -58,12 +63,14 @@ class Poller:
         self.last_wake = now
         self.reported: Snapshot | None = None
         self.held: list[str] = []
+        self.compared = 0
 
     def observe(self, snapshot: Snapshot, now: float) -> str | None:
         """The line to print for ``snapshot`` at ``now``, or ``None``."""
         if self.reported is None:
             self.reported = snapshot
             return None
+        self.compared += 1
         changes = describe(self.reported, snapshot)
         self.reported = snapshot
         for change in changes:
@@ -108,18 +115,43 @@ def read(pr: int, repo: str | None) -> Snapshot | None:
     )
 
 
+def read_looks(path: str) -> int:
+    """The count a looks file holds; 0 when it holds none."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return int(handle.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def write_looks(path: str, count: int) -> None:
+    """Replace the looks file's count (a reader never sees half of it)."""
+    partial = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(partial, "w", encoding="utf-8") as handle:
+            handle.write(f"{count}\n")
+        os.replace(partial, path)
+    except OSError:
+        return
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pr", type=int, required=True)
     parser.add_argument("--repo")
     parser.add_argument("--interval", type=float, default=120.0)
     parser.add_argument("--gap", type=float, default=600.0)
+    parser.add_argument("--looks-file")
     args = parser.parse_args(argv)
     poller = Poller(args.pr, args.gap, time.monotonic())
+    base = read_looks(args.looks_file) if args.looks_file else 0
     while True:
         snapshot = read(args.pr, args.repo)
         if snapshot is not None:
+            compared = poller.compared
             line = poller.observe(snapshot, time.monotonic())
+            if args.looks_file and poller.compared != compared:
+                write_looks(args.looks_file, base + poller.compared)
             if line is not None:
                 print(line, flush=True)
             if snapshot.state in ("MERGED", "CLOSED"):

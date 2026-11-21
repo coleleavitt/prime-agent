@@ -4,9 +4,13 @@ its last wake has passed."""
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
+from unittest import mock
 
-from ship.poller import Poller, Snapshot
+from ship import poller as poller_module
+from ship.poller import Poller, Snapshot, main, read_looks
 
 
 def snapshot(*, failing: int = 0, pending: int = 2, state: str = "OPEN", head: str = "a", messages: int = 0) -> Snapshot:
@@ -45,6 +49,23 @@ class PollerTests(unittest.TestCase):
         self.assertIsNotNone(line)
         assert line is not None
         self.assertIn("it is merged", line)
+
+    def test_each_comparison_bumps_the_looks_file(self) -> None:
+        # Three reads: the first is the baseline, the unreadable one is no
+        # comparison, the other two compare. The loop ends on the merge.
+        reads = iter([snapshot(), None, snapshot(), snapshot(state="MERGED")])
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "looks")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("5\n")
+            with (
+                mock.patch.object(poller_module, "read", lambda pr, repo: next(reads)),
+                mock.patch.object(poller_module.time, "sleep", lambda seconds: None),
+                mock.patch("builtins.print"),
+            ):
+                self.assertEqual(main(["--pr", "12", "--looks-file", path]), 0)
+            self.assertEqual(read_looks(path), 7)
+            self.assertEqual(os.listdir(folder), ["looks"])
 
 
 if __name__ == "__main__":

@@ -100,6 +100,7 @@ pub enum EndReason {
     NewConversation,
     WakeupCancelled,
     ChainEnded,
+    NoLooks,
     Unread,
     FlagOff,
     OtherCheckout,
@@ -121,6 +122,7 @@ impl EndReason {
             EndReason::NewConversation => "new_conversation",
             EndReason::WakeupCancelled => "wakeup_cancelled",
             EndReason::ChainEnded => "chain_ended",
+            EndReason::NoLooks => "no_looks",
             EndReason::Unread => "unread",
             EndReason::FlagOff => "flag_off",
             EndReason::OtherCheckout => "other_checkout",
@@ -147,6 +149,9 @@ impl EndReason {
                 "its check-ins were replaced. Starting a /loop or another wake-up does that"
                     .to_string()
             }
+            EndReason::NoLooks => format!(
+                "for {MAX_PASSES_WITHOUT_LOOK} passes in a row the watch's own looks between them could not tell whether anything had changed, so each pass cost a turn. Most likely a read by gh or git fails: `gh pr checks {pr}` and `git rev-parse HEAD` show which"
+            ),
             EndReason::Unread => format!("pull request #{pr} could not be read four times in a row"),
             EndReason::FlagOff => "ship and watch was turned off".to_string(),
             EndReason::OtherCheckout => "the pull request's branch is no longer checked out here".to_string(),
@@ -185,6 +190,11 @@ pub struct PassReport {
     pub head_sha: Option<String>,
     /// The branch checked out here.
     pub branch: Option<String>,
+    /// How many comparisons the background look has made so far (the
+    /// count it keeps in the watch's looks file); `None` when it has made
+    /// none or the file cannot be read. Filled by the host, never from the
+    /// pass's payload.
+    pub background_looks: Option<u64>,
 }
 
 impl PassReport {
@@ -200,14 +210,26 @@ impl PassReport {
             state: text("state").map(|state| state.to_ascii_uppercase()),
             head_sha: text("headSha"),
             branch: text("branch"),
+            background_looks: None,
         }
     }
 }
 
 /// How many unreadable looks in a row end a watch.
 pub const MAX_UNREAD_LOOKS: u32 = 4;
+/// How many passes in a row without a background comparison between them
+/// end a watch (Claude Code's `no_looks`).
+pub const MAX_PASSES_WITHOUT_LOOK: u32 = 8;
 /// How many base merges one watch makes before the next is the user's.
 pub const MAX_BASE_MERGES: u32 = 2;
+
+/// Whether a watch counts its background look's comparisons (it has a
+/// looks file to read them from), and the count it saw at the last pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundLooks {
+    Uncounted,
+    Counted(Option<u64>),
+}
 
 /// One session's watch.
 #[derive(Debug, Clone)]
@@ -222,6 +244,11 @@ pub struct Watch {
     pub last_look_ms: u64,
     pub last_head: Option<String>,
     pub unread_streak: u32,
+    /// The background look's comparison count at the last pass, when the
+    /// watch counts them.
+    pub background_looks: BackgroundLooks,
+    /// Passes in a row with no background comparison since the one before.
+    pub passes_without_look: u32,
     pub base_merges: u32,
     /// The current run took a pass (`ship.start` or `ship.pass`).
     pub pass_in_run: bool,
@@ -253,6 +280,8 @@ impl Watch {
             last_look_ms: now_ms,
             last_head: None,
             unread_streak: 0,
+            background_looks: BackgroundLooks::Uncounted,
+            passes_without_look: 0,
             base_merges: 0,
             pass_in_run: true,
             wakeup_armed: false,
@@ -276,9 +305,10 @@ impl Watch {
         true
     }
 
-    /// Take one pass's look at `now_ms`: the age limit, the pins
-    /// (`pins_now`), the checkout, the pull request's state and head. A
-    /// look that finds the watch over says why; the caller ends it.
+    /// Take one pass's look at `now_ms`: the background look's comparisons
+    /// since the last pass, the age limit, the pins (`pins_now`), the
+    /// checkout, the pull request's state and head. A look that finds the
+    /// watch over says why; the caller ends it.
     pub fn look(
         &mut self,
         report: &PassReport,
@@ -291,8 +321,18 @@ impl Watch {
         self.last_look_ms = now_ms;
         self.pass_in_run = true;
         self.wakeup_armed = false;
+        if let BackgroundLooks::Counted(last) = self.background_looks {
+            if report.background_looks.is_some() && report.background_looks != last {
+                self.passes_without_look = 0;
+                self.background_looks = BackgroundLooks::Counted(report.background_looks);
+            } else {
+                self.passes_without_look = self.passes_without_look.saturating_add(1);
+            }
+        }
         let mut result = LookResult::NotKnown;
-        let reason = if now_ms.saturating_sub(self.started_ms) >= max_age_ms {
+        let reason = if self.passes_without_look >= MAX_PASSES_WITHOUT_LOOK {
+            Some(EndReason::NoLooks)
+        } else if now_ms.saturating_sub(self.started_ms) >= max_age_ms {
             Some(EndReason::TimeLimit)
         } else if self.pins.changed(pins_now).is_some() {
             Some(EndReason::MarkChanged)
@@ -357,6 +397,7 @@ mod tests {
             state: Some("OPEN".to_string()),
             head_sha: Some(head.to_string()),
             branch: Some("feature".to_string()),
+            background_looks: None,
         }
     }
 
@@ -400,6 +441,36 @@ mod tests {
             .map(|n| unread.look(&PassReport::default(), &pins, 7 * day, n).ended)
             .collect();
         assert_eq!(ends, vec![None, None, None, Some(EndReason::Unread)]);
+    }
+
+    #[test]
+    fn eight_passes_without_a_background_comparison_end_the_watch() {
+        let pins = Pins::default();
+        let day = 24 * 3600 * 1000;
+        let mut watch = Watch::new(binding(), false, pins.clone(), 0);
+        watch.background_looks = BackgroundLooks::Counted(None);
+        let with_looks = |count: Option<u64>| PassReport {
+            background_looks: count,
+            ..open("a")
+        };
+        // The poller compared before the first pass, then twice more; a
+        // stalled count is no comparison.
+        let mut ends: Vec<_> = [Some(1), Some(1), Some(3)]
+            .into_iter()
+            .map(|count| watch.look(&with_looks(count), &pins, 7 * day, 1).ended)
+            .collect();
+        assert_eq!(watch.passes_without_look, 0);
+        ends.extend((0..8).map(|_| watch.look(&with_looks(Some(3)), &pins, 7 * day, 2).ended));
+        assert_eq!(
+            ends,
+            [vec![None; 10], vec![Some(EndReason::NoLooks)]].concat()
+        );
+        // A watch with no looks file does not count.
+        let mut uncounted = Watch::new(binding(), false, pins.clone(), 0);
+        let ends: Vec<_> = (0..10)
+            .map(|_| uncounted.look(&open("a"), &pins, 7 * day, 1).ended)
+            .collect();
+        assert_eq!(ends, vec![None; 10]);
     }
 
     #[test]

@@ -21,6 +21,9 @@ absent from `--no-default-features`. Design: `docs/design-ship-and-watch.md`.
   pass that ends without arming `/steward --tend N` ends the watch (`no_wakeup`); `stop` ends it (`model_stop`); a
   wake-up with another prompt or a `/loop` the user runs ends it at once (`chain_ended`); Esc or Ctrl+C cancelling
   the pending check-in ends it at once (`wakeup_cancelled`).
+- The background look's comparisons: the poller bumps a count in `<session artifacts>/ship/looks` each time it
+  compares two reads of the pull request; eight passes in a row that find the count unchanged end the watch
+  (`no_looks`). A session without an artifact dir does not count.
 - The integrity pins (`pins`): git's config and hooks, gh's config, the gh and git programs, shell start-up files,
   the project's agent and Claude Code settings, `.mcp.json`, the steward instructions. A change ends the watch at the
   next pass (`mark_changed`).
@@ -57,7 +60,8 @@ publish_feature_status, deliver_feature_notice}`, `pa_core::workspace_trust::eva
 
 ## Files
 
-`<session artifacts>/ship/watch.json` (`{pr, state: watching|ended, reason}`).
+`<session artifacts>/ship/watch.json` (`{pr, state: watching|ended, reason}`), `<session artifacts>/ship/looks` (the
+background look's comparison count).
 
 ## Telemetry (schema 10)
 

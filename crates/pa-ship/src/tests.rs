@@ -545,3 +545,37 @@ fn a_loop_the_user_starts_ends_the_watch_at_once() {
     assert_eq!(fixture.pass()["reason"], json!("chain_ended"));
     fixture.assert_catalogued();
 }
+
+#[test]
+fn eight_passes_whose_background_looks_compared_nothing_end_the_watch() {
+    let fixture = fixture("ship-no-looks", "notes.md");
+    let looks = fixture
+        .context
+        .session_artifact_dir
+        .as_ref()
+        .unwrap()
+        .join("ship")
+        .join("looks");
+    // A former watch's count is cleared at the start.
+    std::fs::create_dir_all(looks.parent().unwrap()).unwrap();
+    std::fs::write(&looks, "9\n").unwrap();
+    let started = fixture.start();
+    assert_eq!(started["looksFile"], json!(looks.display().to_string()));
+    assert!(!looks.exists());
+    // The background look compared once before the first pass, then it
+    // stalls (gh fails, or the kernel restarted and it is gone).
+    std::fs::write(&looks, "1\n").unwrap();
+    let mut reasons = Vec::new();
+    for _ in 0..9 {
+        fixture.arm(&binding().wake_prompt());
+        fixture.feature.shared.run_ended(&fixture.context);
+        let pass = fixture.pass();
+        reasons.push(pass["reason"].as_str().unwrap_or("active").to_string());
+        if pass["active"] == json!(false) {
+            break;
+        }
+    }
+    assert_eq!(reasons, [vec!["active"; 8], vec!["no_looks"]].concat());
+    assert_eq!(fixture.ended_reasons(), vec!["no_looks"]);
+    fixture.assert_catalogued();
+}
