@@ -54,6 +54,15 @@ pub enum RlmChildTerminalNotice {
         session_name: String,
         reason: Option<String>,
     },
+    /// A sweeping Stop ended the child's run (see [`super::rlm_stop`]):
+    /// `resumable` picks the note, `unread_messages` adds Claude Code's
+    /// "had not read your latest messages" line.
+    Stopped {
+        child_id: String,
+        session_name: String,
+        resumable: bool,
+        unread_messages: bool,
+    },
     /// The child finished its task without sending an agent message back.
     CompletedWithoutReply {
         child_id: String,
@@ -195,6 +204,28 @@ pub fn create_rlm_child_terminal_notice_with(
                 "reason": reason,
                 "taskType": RLM_CHILD_TASK_TYPE,
                 "status": "cancelled",
+                "summary": summary,
+            });
+            (content, details)
+        }
+        RlmChildTerminalNotice::Stopped {
+            child_id,
+            session_name,
+            resumable,
+            unread_messages,
+        } => {
+            let name = sanitize_message_header_value(session_name);
+            let summary = format!("Agent \"{name}\" was stopped by the user");
+            let note = super::rlm_stop::stop_notice_note(*resumable, *unread_messages);
+            let content =
+                child_notification(child_id, "stopped", &summary, Some(&note), None, extras);
+            let details = json!({
+                "kind": "stopped",
+                "childId": child_id,
+                "sessionName": session_name,
+                "resumable": resumable,
+                "taskType": RLM_CHILD_TASK_TYPE,
+                "status": "stopped",
                 "summary": summary,
             });
             (content, details)
@@ -349,6 +380,38 @@ mod tests {
         let details = message.details.unwrap();
         assert_eq!(details["kind"], "cancelled");
         assert_eq!(details["reason"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_stopped_notice_says_whether_the_child_can_be_resumed() {
+        let notice = RlmChildTerminalNotice::Stopped {
+            child_id: "sub-2".to_string(),
+            session_name: "lane".to_string(),
+            resumable: true,
+            unread_messages: false,
+        };
+        let message = create_rlm_child_terminal_notice(&notice, 3_000);
+        assert_eq!(
+            text(&message),
+            format!(
+                "<task-notification>\n<task-id>sub-2</task-id>\n<task-type>local_agent</task-type>\n\
+                 <status>stopped</status>\n<summary>Agent \"lane\" was stopped by the user</summary>\n\
+                 <note>{}</note>\n</task-notification>",
+                crate::session_engine::rlm_stop::stop_notice_note(true, false)
+            )
+        );
+        assert_eq!(
+            message.details.unwrap(),
+            json!({
+                "kind": "stopped",
+                "childId": "sub-2",
+                "sessionName": "lane",
+                "resumable": true,
+                "taskType": "local_agent",
+                "status": "stopped",
+                "summary": "Agent \"lane\" was stopped by the user",
+            })
+        );
     }
 
     #[test]

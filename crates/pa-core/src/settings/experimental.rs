@@ -21,7 +21,8 @@
 //!   "coordinatorForceWorkerInheritModel": true, "coordinatorPropagateNestedMemory": true,
 //!   "coordinatorSkillGuidance": true,
 //!   "briefMode": true, "autocompactOffer": true,
-//!   "continueMode": "autonomous"
+//!   "continueMode": "autonomous",
+//!   "resumeAfterStop": true
 //! }
 //! ```
 //!
@@ -126,6 +127,11 @@ pub const PER_TURN_MEMORY_ENV: &str = "PRIME_AGENT_POST_TURN_MEMORY";
 /// duration since `turn_start`, and localised completion clock time.
 pub const SHOW_TURN_DURATION_ENV: &str = "PRIME_AGENT_SHOW_TURN_DURATION";
 
+/// Leaves the RLM children a sweeping Stop ends resumable by the parent's
+/// model (Claude Code 2.1.330's `tengu_tender_feather`, off by default
+/// there): see [`crate::session_engine::rlm_stop`].
+pub const RESUME_AFTER_STOP_ENV: &str = "PRIME_AGENT_RESUME_AFTER_STOP";
+
 /// Overrides `continueMode` (`interactive` / `autonomous`).
 pub const CONTINUE_MODE_ENV: &str = "PRIME_AGENT_CONTINUE_MODE";
 
@@ -225,6 +231,11 @@ pub struct ExperimentalSettings {
     /// `interactive` (default) treats a bare "want me to?" question as the
     /// user's to answer, `autonomous` drives through it.
     pub continue_mode: ContinueMode,
+    /// A sweeping Stop (`/stop`, the ACP stop) leaves the children it ends
+    /// resumable: the parent's model may continue one by sending it a
+    /// message, under Claude Code's checks. Off: a Stop ends them for good
+    /// and a message restarts a stopped child as before.
+    pub resume_after_stop: bool,
 }
 
 impl Default for ExperimentalSettings {
@@ -267,6 +278,7 @@ impl Default for ExperimentalSettings {
             per_turn_memory: false,
             show_turn_duration: true,
             continue_mode: ContinueMode::Interactive,
+            resume_after_stop: false,
         }
     }
 }
@@ -410,6 +422,7 @@ impl ExperimentalSettings {
                 })
                 .and_then(|raw| ContinueMode::from_setting(&raw))
                 .unwrap_or_default(),
+            resume_after_stop: flag("resumeAfterStop", RESUME_AFTER_STOP_ENV),
         }
     }
 }
@@ -560,6 +573,7 @@ mod tests {
             "autoRefineRecurrenceRevertApply": true,
             "perTurnMemory": true,
             "continueMode": "Autonomous",
+            "resumeAfterStop": true,
         });
         assert_eq!(
             ExperimentalSettings::resolve(Some(&object), &env_of(&[])),
@@ -594,6 +608,7 @@ mod tests {
                 per_turn_memory: true,
                 show_turn_duration: true,
                 continue_mode: ContinueMode::Autonomous,
+                resume_after_stop: true,
             }
         );
     }
@@ -609,6 +624,7 @@ mod tests {
                 (COORDINATOR_EXTRA_TOOLS_ENV, "WebSearch, web.fetch"),
                 (COORDINATOR_FORCE_WORKER_INHERIT_MODEL_ENV, "1"),
                 (BRIEF_MODE_ENV, "true"),
+                (RESUME_AFTER_STOP_ENV, "on"),
             ]),
         );
         assert_eq!(
@@ -617,6 +633,7 @@ mod tests {
                 coordinator_extra_tools: vec!["WebSearch".to_string(), "web.fetch".to_string()],
                 coordinator_force_worker_inherit_model: true,
                 brief_mode: true,
+                resume_after_stop: true,
                 ..ExperimentalSettings::default()
             }
         );
