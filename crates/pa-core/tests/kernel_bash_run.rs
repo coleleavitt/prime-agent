@@ -26,6 +26,13 @@ fn kernel_python() -> Option<PathBuf> {
 }
 
 async fn kernel(workspace: &std::path::Path) -> Option<ReplKernelManager> {
+    kernel_with(workspace, None).await
+}
+
+async fn kernel_with(
+    workspace: &std::path::Path,
+    bash_edit_diff: Option<pa_core::kernel::shared::BashEditDiffOptions>,
+) -> Option<ReplKernelManager> {
     let manager = ReplKernelManager::new(KernelManagerOptions {
         sandbox: None,
         environment: pa_core::kernel::shared::KernelEnvironment::Inherit,
@@ -40,7 +47,7 @@ async fn kernel(workspace: &std::path::Path) -> Option<ReplKernelManager> {
         snapshot: None,
         bootstrap_code: Some(build_rlm_bootstrap_code(&[])),
         stderr_log_path: None,
-        bash_edit_diff: None,
+        bash_edit_diff,
     });
     manager.start(KernelStartOptions::default()).await.unwrap();
     Some(manager)
@@ -159,5 +166,46 @@ async fn an_interrupt_during_the_run_kills_the_command() {
         .await
         .unwrap();
     assert_eq!(after.status, ExecuteStatus::Ok, "{after:?}");
+    shutdown(&manager).await;
+}
+
+/// The whole path: a real cell's `bash()` writes a file in a git work
+/// tree, and the cell's result carries the command's diff (the bytes before
+/// and after), taken by the host from the reply that reported the reap.
+#[tokio::test]
+async fn a_bash_write_in_a_repository_reaches_the_cell_as_a_diff() {
+    let workspace = tempfile::tempdir().unwrap();
+    let repo = workspace.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    pa_core::git_env::run_fixture_git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("f"), "old\n").unwrap();
+    pa_core::git_env::run_fixture_git(&repo, &["add", "-A"]);
+    pa_core::git_env::run_fixture_git(&repo, &["commit", "-q", "-m", "seed"]);
+    let options = pa_core::kernel::shared::BashEditDiffOptions {
+        dir: workspace.path().join("bash-edit-diff"),
+        explicit: Some(true),
+        on_outcome: None,
+    };
+    let Some(manager) = kernel_with(&repo, Some(options)).await else {
+        return;
+    };
+    let result = manager
+        .execute(
+            "from rlm.bash import bash\nawait bash(\"printf x > f\")",
+            ExecuteOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status, ExecuteStatus::Ok, "{result:?}");
+    let files: Vec<(PathBuf, String, String)> = result
+        .bash_edit_diffs
+        .iter()
+        .flat_map(|diff| &diff.files)
+        .map(|file| (file.path.clone(), file.before.clone(), file.after.clone()))
+        .collect();
+    assert_eq!(
+        files,
+        vec![(repo.join("f"), "old\n".to_string(), "x".to_string())]
+    );
     shutdown(&manager).await;
 }
