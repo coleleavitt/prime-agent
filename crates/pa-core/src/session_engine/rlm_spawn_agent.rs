@@ -72,7 +72,13 @@ pub(crate) fn resolve_spawn_agent(
 ) -> Result<Option<AgentIsolation>> {
     const OPERATION: &str = "rlm.spawn";
     let mut isolation = args.isolation;
-    if let Some(name) = &args.agent {
+    // Claude Code's `subagent_type ?? "general-purpose"`: a spawn that names
+    // no type runs as general-purpose (a user or project definition of that
+    // name overrides the built-in). A factory state keeps its own output
+    // contract, and a session without a spawn context has no definitions.
+    let default_type = (request.factory.is_none() && context.is_some())
+        .then(|| crate::agents::GENERAL_PURPOSE.to_string());
+    if let Some(name) = args.agent.as_ref().or(default_type.as_ref()) {
         let context = context.ok_or_else(|| {
             anyhow!("{OPERATION} agent=: agent definitions are unavailable in this session")
         })?;
@@ -253,11 +259,35 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            error
-                .to_string()
-                .starts_with("rlm.spawn agent \"nobody\" not found (known agent types: reviewer)"),
+            error.to_string().starts_with(
+                "rlm.spawn agent \"nobody\" not found (known agent types: explore, \
+                     general-purpose, plan, reviewer)"
+            ),
             "{error:#}"
         );
+    }
+
+    /// Claude Code's `subagent_type ?? "general-purpose"`: a spawn naming
+    /// no type runs as general-purpose; a factory state does not.
+    #[test]
+    fn a_spawn_without_a_type_runs_as_general_purpose() {
+        let root = tempfile::tempdir().unwrap();
+        let context = context(root.path());
+        let mut plain = request();
+        resolve_spawn_agent(&mut plain, SpawnAgentArgs::default(), Some(&context)).unwrap();
+        let agent = plain.agent.unwrap();
+        assert_eq!(
+            (agent.name.as_str(), agent.source),
+            ("general-purpose", crate::agents::AgentSource::BuiltIn)
+        );
+        let mut factory = request();
+        factory.factory = Some(super::super::rlm_host::RlmFactoryTag {
+            run_id: "r".into(),
+            spec_id: "s".into(),
+            state_id: "t".into(),
+        });
+        resolve_spawn_agent(&mut factory, SpawnAgentArgs::default(), Some(&context)).unwrap();
+        assert_eq!(factory.agent, None);
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub enum AgentSource {
     User,
     /// `--agents` on the command line (Claude Code's `flagSettings`).
     CliArg,
+    /// Shipped with prime-agent ([`super::builtin`]); any other source of
+    /// the same name overrides it.
+    BuiltIn,
 }
 
 impl AgentSource {
@@ -32,6 +35,7 @@ impl AgentSource {
             Self::Project => "project",
             Self::User => "user",
             Self::CliArg => "cliArg",
+            Self::BuiltIn => "builtIn",
         }
     }
 }

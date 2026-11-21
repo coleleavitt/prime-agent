@@ -12,13 +12,17 @@
 //! child revived from its session file (idle passivation, a worker
 //! restart) keeps running as the same agent. A definition's `memory`
 //! scope gives the session a persistent agent memory ([`AgentMemory`]).
+//! The built-in types (`general-purpose`, `explore`, `plan`) are always
+//! listed; a spawn without `agent=` runs as [`GENERAL_PURPOSE`].
 
+mod builtin;
 mod definition;
 mod discovery;
 mod memory;
 mod policy;
 mod prompt;
 
+pub use builtin::{GENERAL_PURPOSE, builtin_agents};
 pub use definition::{
     AgentDefinition,
     AgentIsolation,

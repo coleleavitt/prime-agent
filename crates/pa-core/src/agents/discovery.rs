@@ -12,7 +12,9 @@
 //!    `~/.claude/agents/*.md`.
 //!
 //! A file that does not parse is skipped with a diagnostic; a later file
-//! with a taken name is shadowed with one.
+//! with a taken name is shadowed with one. The built-in types
+//! ([`super::builtin`]) come last: a definition of the same name from any
+//! source overrides one silently.
 
 use std::path::{Path, PathBuf};
 
@@ -168,6 +170,11 @@ pub fn discover_agents_with(
             }
         }
     }
+    for builtin in super::builtin::builtin_agents() {
+        if catalog.get(&builtin.name).is_none() {
+            catalog.agents.push(builtin);
+        }
+    }
     catalog.agents.sort_by(|a, b| a.name.cmp(&b.name));
     catalog
 }
@@ -241,6 +248,7 @@ mod tests {
         let found: Vec<(String, String, AgentSource)> = catalog
             .agents
             .iter()
+            .filter(|agent| agent.source != AgentSource::BuiltIn)
             .map(|agent| (agent.name.clone(), agent.description.clone(), agent.source))
             .collect();
         assert_eq!(
@@ -298,9 +306,42 @@ mod tests {
         let names: Vec<String> = discover_agents(&search)
             .agents
             .into_iter()
+            .filter(|agent| agent.source != AgentSource::BuiltIn)
             .map(|agent| agent.name)
             .collect();
         assert_eq!(names, vec!["here".to_string()]);
+    }
+
+    /// The built-in types are always listed; a definition of the same name
+    /// overrides one without a shadow diagnostic.
+    #[test]
+    fn built_in_types_are_listed_and_overridable() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("w");
+        write(&cwd.join(".prime/agents/e.md"), "explore", "my explorer");
+        let catalog = discover_agents_with(
+            &AgentSearch {
+                cwd,
+                agent_dir: root.path().join("agent"),
+                home: None,
+            },
+            None,
+        );
+        let found: Vec<(&str, AgentSource)> = catalog
+            .agents
+            .iter()
+            .map(|agent| (agent.name.as_str(), agent.source))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("explore", AgentSource::Project),
+                ("general-purpose", AgentSource::BuiltIn),
+                ("plan", AgentSource::BuiltIn),
+            ]
+        );
+        assert_eq!(catalog.get("explore").unwrap().description, "my explorer");
+        assert_eq!(catalog.diagnostics, Vec::<String>::new());
     }
 
     /// `--agents` definitions win a name collision with the files.

@@ -297,7 +297,8 @@ async def spawn(
     or ``.claude/agents`` ``<name>.md``, project then user): its instructions
     join the child's system prompt, its model and effort fill ``model`` and
     ``thinking`` when they are omitted, and the harness refuses the tools its
-    scope denies (``bash()``, spawning, agent messages).
+    scope denies (``bash()``, spawning, agent messages). Without ``agent`` the
+    child runs as ``general-purpose``; ``explore`` and ``plan`` are built in.
     ``agent="fork"`` (``FORK_AGENT``) forks this session instead: the child
     starts from a copy of this conversation with this session's system
     prompt, model and thinking level (``model`` and ``thinking`` are
