@@ -38,11 +38,12 @@ impl AgentSessionEngine {
     pub(super) fn failover_candidates(
         &self,
         model: &pa_types::ai::Model,
+        registry: Option<&pa_core::models::ModelRegistry>,
     ) -> Vec<pa_types::ai::Model> {
-        if self.config.faux_script.is_some() {
+        // Faux-script sessions have no registry and never fail over.
+        let Some(registry) = registry else {
             return Vec::new();
-        }
-        let registry = self.session_model_registry();
+        };
         let available: Vec<pa_types::ai::Model> =
             registry.get_available().into_iter().cloned().collect();
         let candidates = pa_core::models::failover_candidates(model, &available);
@@ -67,17 +68,21 @@ impl AgentSessionEngine {
     /// the auth-configured catalog, in chain order, filtered by the daemon
     /// model allowlist. An entry that resolves to nothing is logged (never
     /// silently dropped from view). Faux-script sessions never fall back.
-    pub(super) fn fallback_models(&self, model: &pa_types::ai::Model) -> Vec<pa_types::ai::Model> {
-        if self.config.faux_script.is_some() {
+    pub(super) fn fallback_models(
+        &self,
+        model: &pa_types::ai::Model,
+        registry: Option<&pa_core::models::ModelRegistry>,
+    ) -> Vec<pa_types::ai::Model> {
+        // Faux-script sessions have no registry and never fall back.
+        let Some(registry) = registry else {
             return Vec::new();
-        }
+        };
         let entries =
             pa_core::settings::SettingsManager::create(self.cwd(), &self.config.agent_dir)
                 .get_fallback_models();
         if entries.is_empty() {
             return Vec::new();
         }
-        let registry = self.session_model_registry();
         let available: Vec<pa_types::ai::Model> =
             registry.get_available().into_iter().cloned().collect();
         let (resolved, unresolved) =

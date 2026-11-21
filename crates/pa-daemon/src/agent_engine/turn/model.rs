@@ -214,7 +214,15 @@ impl AgentSessionEngine {
         let preflight_model = self
             .armed_image_route()
             .map_or_else(|| model.clone(), |route| route.target.model);
-        if let Err(error) = self.preflight_auth(&preflight_model) {
+        // One registry for the turn's preflight, failover chain and
+        // fallback chain (each used to build its own, re-reading
+        // models.json and auth.json); faux-script sessions use none.
+        let mut turn_registry = self
+            .config
+            .faux_script
+            .is_none()
+            .then(|| self.session_model_registry());
+        if let Err(error) = self.preflight_auth(&preflight_model, turn_registry.as_mut()) {
             return TurnResult::Error {
                 error,
                 assistant: None,
@@ -253,12 +261,13 @@ impl AgentSessionEngine {
         // image model (a fallback could not see the images).
         let routed_model = self.armed_image_route().map(|route| route.target.model);
         let serving_model = routed_model.as_ref().unwrap_or(&model);
-        let candidates = self.failover_candidates(serving_model);
+        let candidates = self.failover_candidates(serving_model, turn_registry.as_ref());
         let fallback_models = if routed_model.is_some() {
             Vec::new()
         } else {
-            self.fallback_models(&model)
+            self.fallback_models(&model, turn_registry.as_ref())
         };
+        drop(turn_registry);
         let overflow_window = serving_model.context_window;
         // The pa-core retry driver owns the attempt loop; this engine
         // owns one turn.
@@ -422,10 +431,15 @@ impl AgentSessionEngine {
     /// The credential preflight over the serving model: a model whose provider has no
     /// configured credential fails the run before the provider request, with the login
     /// guidance message. `Err` is the turn's error.
-    fn preflight_auth(&self, preflight_model: &pa_types::ai::Model) -> Result<(), String> {
-        if self.config.faux_script.is_some() {
+    fn preflight_auth(
+        &self,
+        preflight_model: &pa_types::ai::Model,
+        registry: Option<&mut pa_core::models::ModelRegistry>,
+    ) -> Result<(), String> {
+        let Some(registry) = registry else {
+            // Faux-script sessions have no registry and no preflight.
             return Ok(());
-        }
+        };
         // A broken prime CLI directory context (a malformed
         // `.prime/context.json`, or one naming a missing saved context)
         // fails a Prime Inference run instead of billing the stored team,
@@ -440,7 +454,6 @@ impl AgentSessionEngine {
         if self.current_selection().api_key.is_some() {
             return Ok(());
         }
-        let mut registry = self.session_model_registry();
         let uses_oauth = registry
             .auth
             .get_all()
