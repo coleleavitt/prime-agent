@@ -7,6 +7,10 @@
 //! conversation rows ([`super::session_context`]), so the system prompt is
 //! byte-stable for the whole session and across sessions that share these
 //! inputs, whatever their working directory, date or project.
+//!
+//! A child agent (`rlm_depth > 0`) reads the same layers without their
+//! root-only regions, plus the child layer ([`layers::CHILD_LAYER`]): one
+//! static prefix shared by every child, as the root's is by every root.
 
 use super::layers;
 
@@ -137,16 +141,32 @@ pub fn system_prompt_breakdown(options: &BuildSystemPromptOptions) -> SystemProm
             ));
         }
         _ => {
+            // A child agent reads the layers without their root-only
+            // regions (goals, heartbeats, refinement, workflows, user-facing
+            // progress rules) plus the child layer; its prefix is stable
+            // across every child, as the root's is across roots.
+            let audience = if options.rlm_depth.unwrap_or(0) > 0 {
+                layers::LayerAudience::Child
+            } else {
+                layers::LayerAudience::Root
+            };
             segments.push(PromptSegment::static_segment(
                 "core",
                 layers::layer_source("core").unwrap_or_default(),
-                layers::CORE_LAYER.trim().to_string(),
+                layers::layer_for(layers::CORE_LAYER, audience),
             ));
             segments.push(PromptSegment::static_segment(
                 "usage",
                 layers::layer_source("usage").unwrap_or_default(),
-                layers::USAGE_LAYER.trim().to_string(),
+                layers::layer_for(layers::USAGE_LAYER, audience),
             ));
+            if audience == layers::LayerAudience::Child {
+                segments.push(PromptSegment::static_segment(
+                    "child",
+                    layers::layer_source("child").unwrap_or_default(),
+                    layers::layer_for(layers::CHILD_LAYER, audience),
+                ));
+            }
             // Claude Code drops its coding instructions under a style
             // without `keep-coding-instructions`; the opinionated layer is
             // this prompt's equivalent.
@@ -158,7 +178,7 @@ pub fn system_prompt_breakdown(options: &BuildSystemPromptOptions) -> SystemProm
                 segments.push(PromptSegment::static_segment(
                     "opinionated",
                     layers::layer_source("opinionated").unwrap_or_default(),
-                    layers::OPINIONATED_LAYER.trim().to_string(),
+                    layers::layer_for(layers::OPINIONATED_LAYER, audience),
                 ));
             }
             if let Some(extras) = options.model_prompt_extras {
@@ -357,11 +377,12 @@ mod tests {
             &prompt[..breakdown.cached_prefix_len],
             format!(
                 "{}\n\n{}\n\n{}",
-                layers::CORE_LAYER.trim(),
-                layers::USAGE_LAYER.trim(),
+                layers::layer_for(layers::CORE_LAYER, layers::LayerAudience::Root),
+                layers::layer_for(layers::USAGE_LAYER, layers::LayerAudience::Root),
                 layers::OPINIONATED_LAYER.trim()
             )
         );
+        assert!(!prompt.contains(layers::ROOT_ONLY_START));
         let tail = &prompt[breakdown.cached_prefix_len..];
         assert!(tail.contains("Recursive agent depth: 0 (root)"));
         assert!(tail.contains("Pre-installed Python packages: requests, httpx,"));
@@ -449,10 +470,12 @@ index"
 
     #[test]
     fn the_child_role_is_in_the_tail() {
+        let mut first = base_options();
+        first.rlm_depth = Some(1);
         let mut other = base_options();
         other.rlm_depth = Some(2);
         other.rlm_parent_agent = Some("the lead");
-        let left = system_prompt_breakdown(&base_options());
+        let left = system_prompt_breakdown(&first);
         let right = system_prompt_breakdown(&other);
         assert_eq!(
             left.assembled[..left.cached_prefix_len],
@@ -461,6 +484,56 @@ index"
         assert!(
             right.assembled[right.cached_prefix_len..]
                 .contains("You are a child agent spawned by the lead.")
+        );
+    }
+
+    /// A child reads the child layer and none of the root-only doctrine;
+    /// the root reads it all and no child layer.
+    #[test]
+    fn a_child_prompt_drops_root_only_doctrine_and_adds_the_child_layer() {
+        let names = |options: &BuildSystemPromptOptions| -> Vec<&'static str> {
+            system_prompt_breakdown(options)
+                .segments
+                .iter()
+                .map(|segment| segment.name)
+                .collect()
+        };
+        let mut child = base_options();
+        child.rlm_depth = Some(1);
+        assert_eq!(
+            names(&child),
+            [
+                "core",
+                "usage",
+                "child",
+                "opinionated",
+                "packages",
+                "session-role"
+            ]
+        );
+        let root = build_system_prompt(&base_options());
+        let child = build_system_prompt(&child);
+        for root_only in [
+            "## Goal",
+            "## Heartbeat",
+            "## Workflows",
+            "## Continual Harness",
+            "`goal.complete()` must only be called",
+            "Rules for root agents (depth 0)",
+            "`rlm.create_session(",
+            "`rlm.ask_user(",
+        ] {
+            assert!(
+                root.contains(root_only),
+                "{root_only:?} left the root prompt"
+            );
+            assert!(!child.contains(root_only), "{root_only:?} reached a child");
+        }
+        assert!(child.contains("## Working as a subagent"));
+        assert!(!root.contains("## Working as a subagent"));
+        assert!(
+            child.len() < root.len() * 4 / 5,
+            "the child prompt is not lean"
         );
     }
 

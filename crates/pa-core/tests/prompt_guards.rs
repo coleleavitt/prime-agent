@@ -5,7 +5,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use pa_core::prompts::layers::{CORE_LAYER, OPINIONATED_LAYER, USAGE_LAYER};
+use pa_core::prompts::layers::{
+    CHILD_LAYER,
+    CORE_LAYER,
+    LayerAudience,
+    OPINIONATED_LAYER,
+    USAGE_LAYER,
+    layer_for,
+};
 use pa_core::prompts::model_prompts::MODEL_PROMPTS_TOML;
 use pa_core::prompts::session_context::{
     EnvironmentFields,
@@ -61,6 +68,7 @@ fn static_layers_contain_no_dynamic_content() {
     for (name, text) in [
         ("core", CORE_LAYER),
         ("usage", USAGE_LAYER),
+        ("child", CHILD_LAYER),
         ("opinionated", OPINIONATED_LAYER),
         ("model-prompts", MODEL_PROMPTS_TOML),
     ] {
@@ -145,23 +153,44 @@ fn cached_prefix_is_stable_across_sessions() {
         ..Default::default()
     };
     let first = system_prompt_breakdown(&options);
+    options.append_system_prompt = Some("Another root.".into());
+    let root = system_prompt_breakdown(&options);
+    assert_eq!(
+        &first.assembled[..first.cached_prefix_len],
+        &root.assembled[..root.cached_prefix_len]
+    );
 
+    // Children share one prefix of their own: the layers without their
+    // root-only regions, plus the child layer.
+    options.rlm_depth = Some(1);
+    options.append_system_prompt = None;
+    let shallow = system_prompt_breakdown(&options);
     options.rlm_depth = Some(3);
     options.rlm_parent_agent = Some("orchestrator");
     options.append_system_prompt = Some("And one more thing.".into());
     let second = system_prompt_breakdown(&options);
 
-    assert_eq!(first.cached_prefix_len, second.cached_prefix_len);
+    assert_eq!(shallow.cached_prefix_len, second.cached_prefix_len);
     assert_eq!(
-        &first.assembled[..first.cached_prefix_len],
+        &shallow.assembled[..shallow.cached_prefix_len],
         &second.assembled[..second.cached_prefix_len]
     );
     assert_eq!(
         &first.assembled[..first.cached_prefix_len],
         &format!(
             "{}\n\n{}\n\n{}\n\nmodel guidance.",
-            CORE_LAYER.trim(),
-            USAGE_LAYER.trim(),
+            layer_for(CORE_LAYER, LayerAudience::Root),
+            layer_for(USAGE_LAYER, LayerAudience::Root),
+            OPINIONATED_LAYER.trim()
+        )
+    );
+    assert_eq!(
+        &second.assembled[..second.cached_prefix_len],
+        &format!(
+            "{}\n\n{}\n\n{}\n\n{}\n\nmodel guidance.",
+            layer_for(CORE_LAYER, LayerAudience::Child),
+            layer_for(USAGE_LAYER, LayerAudience::Child),
+            CHILD_LAYER.trim(),
             OPINIONATED_LAYER.trim()
         )
     );

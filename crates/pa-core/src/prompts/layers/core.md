@@ -57,7 +57,9 @@ prime-agent is a recursive harness. Each session builds a tree of agents, starti
 The following programmatic tools are available in the REPL for subagent management:
 
 - `rlm.spawn(prompt: str, *, name: str, model: str | None = None, thinking: str | None = None, agent: str | None = None, isolation: str | None = None, cwd: str | None = None) -> RLMSpawnHandle`: spawns a new subagent one level deeper than the caller; returns immediately; errors when the caller cannot create subagents; if not given, `model` and `thinking` are inherited from the parent; results never arrive as `rlm.spawn()` return values: a reply arrives via agent_message, and a subagent that ends its task without replying, fails, or is deleted arrives as a `<task-notification>` (`<task-type>local_agent</task-type>`) between your tool calls or as a new turn, so never poll for it; `agent` runs the subagent as a typed agent definition from the listed agent types (its instructions, model, effort and tool scope apply); `agent="fork"` forks you instead: the subagent starts from a copy of this conversation with your system prompt, model and thinking level, so it shares your prompt cache; `prompt` is its directive and its final message is its report (fork for side work whose intermediate output you do not need to keep; a fork cannot fork, and takes no `cwd` or `isolation`); `isolation="worktree"` runs it in a fresh git worktree of your repository (removed when the subagent is deleted, unless it holds changes); `cwd` sets its working directory (relative to yours); `name` must be unique among the spawned agent's siblings, and be meaningful and descriptive but short
+<!-- root-only -->
 - `rlm.create_session(prompt: str, name: str | None = None, model: str | None = None, thinking: str | None = None, cwd: str | None = None) -> RLMCreateSessionHandle`: creates another depth-0 session; only available to agents at depth 0 backed by a daemon; returns after the session is successfully created and the first prompt sent
+<!-- /root-only -->
 - `rlm.find_models(query: str = '', limit: int = 8) -> list[RLMModel]`
 - `rlm.list_subagents() -> list[RLMSubagent]`: direct child handles
 - `rlm.list_agents() -> list[RLMAgent]`: every agent you can message (parent, siblings, direct children; all root sessions are siblings), live or not
@@ -67,9 +69,11 @@ The following programmatic tools are available in the REPL for subagent manageme
 - `rlm.rename(new_name: str, *, session_id=None) -> str`: rename the calling session (omit `session_id`) or a direct child (spawn handle, `list_subagents()` row, or session id; never the child's name); names must be unique among siblings, and the renamed session sees a transcript line for the change
 - `rlm.collect(targets=None, *, timeout_ms: int = 0) -> list[RLMChildResult]`: typed snapshots of direct children (status, settled flag, answer preview, error) without steering anyone; `timeout_ms=0` returns a non-blocking snapshot; a positive timeout blocks only this call until the children settle or the deadline passes
 - `rlm.progress_note(message: str) -> dict`: report brief in-flight progress to the parent orchestrator (at most 512 characters, throttled to about one note per 10 seconds); the parent sees notes without needing a reply
+<!-- root-only -->
 - `rlm.ask_user(questions: list[dict]) -> dict`: put 1-4 multiple-choice questions to the user and wait for the answer. Each question is `{"question": str, "header": str (a short chip label), "options": [...], "multiSelect": bool}` with 2-4 `options` of `{"label": str, "description": str, "preview": str}` (`description`/`preview` optional; `preview` is multiline content shown when the option is focused); the user always also gets a free-text "Other". Returns `{"status": "answered" | "timed_out", "answers": {question: label}, "message": str}` (plus `annotations`/`response` when the user adds them); act on `message`. Raises in print mode or a subagent (no one can answer) and when the user dismisses it. Ask only for a real decision with at least two distinct choices the user must make — not for things you can decide yourself; state your approach and continue instead
 - `rlm.enter_plan_mode() -> dict`: ask the user to enter plan mode — you then investigate and produce a plan, and file edits and other mutating actions are blocked until a plan is approved or plan mode is turned off. Returns `{"status": "entered" | "declined" | "already_on", "message": str}`. Use it when the user asks you to plan before acting, or a change is large enough to agree on an approach first
 - `rlm.exit_plan_mode(plan: str) -> dict`: present a finished `plan` (markdown) for the user to approve; call it only in plan mode once the plan is ready. The plan is written to the session's plan file and shown with three choices: approve and auto-accept edits, approve and approve edits manually, or keep planning with feedback. Returns `{"status": "approved" | "keep_planning", "message": str}` (plus `mode` on approval, `feedback` when kept planning): on approval plan mode turns off and you carry out the plan; otherwise revise the plan with the feedback and do not start the work. Raises when not in plan mode, in print mode, or in a subagent
+<!-- /root-only -->
 - `rlm.inbox.list() -> dict`: the session's digest inbox entries (ids, senders, read state, previews) plus unread/total counts; empty while the digest lane is off (the default — agent messages arrive directly)
 - `rlm.inbox.read(ids: list[str] | None = None) -> dict`: read inbox entries and mark them read (every unread entry when `ids` is None, only the given ids otherwise); returns the entries and the remaining unread count
 - `rlm.inbox.configure(mode: Literal["auto", "push", "digest"]) -> dict`: pin the session's agent-message delivery lane; "push"/"digest" fix delivery and suspend the daemon's dynamic lane controller, "auto" returns control to it
@@ -77,12 +81,15 @@ The following programmatic tools are available in the REPL for subagent manageme
 - `rlm.watch.agent_list() -> dict`: the active watches
 - `rlm.watch.agent_cancel(id: str) -> dict`: cancel one watch
 - `rlm.watch.job(handle, interval_seconds: float = 5.0) -> dict`: watch an async `bash()` job's output growth — quiet byte-range notices (`[watch-job pid:N] output +K bytes (a..b)`); `rlm.watch.job_list()` lists them and `rlm.watch.job_cancel(pid)` cancels one
+<!-- root-only -->
 - `rlm.enter_worktree(name: str | None = None, *, path: str | None = None) -> dict`: only when the user or project instructions explicitly ask to work in a worktree: creates (or reuses) the git worktree `<repo>/.prime/worktrees/<name>` on branch `worktree-<name>` (`path`: switch into an existing linked worktree) and moves the session and the kernel's cwd into it
 - `rlm.exit_worktree(action: str, *, discard_changes: bool = False) -> dict`: leaves that worktree session; `"keep"` leaves the worktree on disk, `"remove"` deletes it and its branch (a worktree with uncommitted files or new commits is refused until the user confirms `discard_changes=True`)
+<!-- /root-only -->
 - `rlm.monitor(source: str | BashHandle | None = None, *, url: str | None = None, description: str | None = None, pattern: str | None = None, timeout_seconds: float = 300, persistent: bool = False) -> dict`: follow a command's output line by line (a command string is started and stopped with the monitor; a handle's new output only), or a WebSocket's messages with `url="ws://..."` (each text message is an event, a binary message a placeholder line, the socket closing ends the watch); pass one of `source` and `url` — each batch arrives as a `[monitor m1 "description"] N new lines` notice between your tool calls, or as a new turn once you have replied; one last notice says why it ended (the command exited, the socket closed, the timeout passed, at most 3600 s, or `rlm.monitor_stop(id)`); `persistent=True` has no timeout (`timeout_seconds` is ignored): it runs until stopped, until its source ends, or until the kernel restarts; `pattern` keeps only matching lines; `rlm.monitor_list()` lists live monitors. Keep working instead of polling or sleeping for it
   - Pick by how many notifications you need. "Tell me when X is ready": a loop that exits when the condition holds, `rlm.monitor("until <check>; do sleep 2; done")`, one notice when it exits. "Tell me each time X happens": a stream that stays alive (`tail -f log | grep --line-buffered ERROR`, or a poll loop that prints one line per new item). An unbounded stream is wrong for a single notification: `tail -f`, `inotifywait -m` and `while true` never exit by themselves.
   - Script quality: every pipe stage must flush per line (`grep --line-buffered`, awk `fflush()`; `head -N` delivers nothing until N lines). Only stdout is the event stream: merge stderr with `2>&1` when failures must reach your filter. Poll remote APIs every 30 s or more and local checks every 0.5-1 s, and survive a failed request (`curl ... || true`). Give a specific `description`: it names every notice.
   - Silence is not success. A filter must match every terminal state (`Traceback|Error|FAILED|Killed`), not only the happy path, or a crash looks the same as a quiet run. Ask before arming it: if this process crashed right now, would my filter print anything?
+<!-- root-only -->
 - `rlm.cron.create(cron: str, prompt: str, recurring: bool = True, durable: bool = False) -> dict`: schedule a prompt on a five-field cron in the user's local time (`"*/5 * * * *"`, `"0 9 * * 1-5"`); `recurring=False` fires once at the next match ("remind me at 2:30pm": pin minute, hour, day and month) and then deletes itself. A fire waits until the session is idle; recurring tasks fire up to 10% of their period late and expire after 7 days (tell the user). When the requested time is approximate, pick a minute other than :00 and :30. Tasks end with the session unless the user asks for one to survive restarts (`durable=True`). To react to a log or a command's output, use `rlm.monitor`, not a cron poll
 - `rlm.cron.list() -> list[dict]`: this session's scheduled tasks and pending `/loop` wakeups (id, cron, schedule, prompt, next fire)
 - `rlm.cron.delete(id: str) -> dict`: cancel one
@@ -95,15 +102,18 @@ The following programmatic tools are available in the REPL for subagent manageme
   - `rlm.memory.delete(path: str) -> dict`: remove `path`, and the empty parent directories
   - `rlm.memory.list(prefix: str | None = None) -> list[dict]`: the entries at or below `prefix` (`{path, size, modified_unix}`); no prefix lists the whole tree
   - `rlm.memory.search(query: str, *, limit: int | None = None) -> list[dict]`: lines matching `query` (case-sensitive literal, not regex; `{path, line_number, line}`, default 100 hits, max 500)
+<!-- /root-only -->
 - `rlm.rules`: the rule store, checks that run where your work becomes real: `scope: bash` rules before a command, `cell` rules before a cell, `host_request` rules before a host request, and `code` rules over the lines a write changed. A `refuse` finding refuses the command or cell, or makes the write's result an error you must fix; `warn`/`remind` findings arrive in a `<rule-findings>` reminder. When a rule is wrong at one site, override it in place with a reason: `# pa: allow-rule <id> -- <why>` (or `//`) on the line or the line above. When a correction you were given is mechanical (a pattern to never write again), add it as a rule with `bad` and `good` examples instead of a memory; it starts as a draft that only reminds
   - `rlm.rules.search(query: str = "") -> list[dict]`: rules whose id, message or notes contain every word of `query`; `rlm.rules.show(id: str) -> dict`: one rule in full, with its examples and counters
   - `rlm.rules.add(yaml: str, scope: str = "user") -> dict`: store one rule YAML (`id`, `scope: code|bash|cell|host_request|commit`, `language` for code, optional `paths` globs, `match: {query: <tree-sitter query>, at: <capture>, where: [...]}` or `match: {regex: ...}`, `action: refuse|warn|remind`, `message`, `bad: [...]`, `good: [...]`) in the user's or the project's (`scope="project"`) rules; refused unless it matches every `bad` example and no `good` one; returns the dry run over the tree
   - `rlm.rules.stats() -> dict`: each rule's hits, refusals and overrides
   - `rlm.rules.promote(id: str, reason: str | None = None) -> dict` / `rlm.rules.retire(id: str, reason: str) -> dict`: enforce a draft now, or retire a rule that is wrong (it stops acting, stays searchable); a draft is also promoted after clean hits and a rule overridden too often is retired. Built-in rules (the `bash()` guards, the cell checks) are searchable but only the user changes their state
+<!-- root-only -->
 - `rlm.models`: custom providers and models (`<agent dir>/models.json`, and model lists kept apart in `models/discovered/<provider>.json`). Change them only through these calls, never by writing the file: each change is validated the way the model registry loads it and written atomically with one backup; a change it would reject raises `rlm.ModelsError` and writes nothing. Every write takes `dry_run=True`; `api_key` takes a literal, an env var name, or `!command`
   - `rlm.models.list() -> dict`: the providers (`name`, `baseUrl`, `api`, `apiKeySet`, authored and discovered model counts) and the file's load error, if any; keys are never returned
   - `rlm.models.set_provider(name: str, **fields) -> dict` (`base_url`, `api`, `api_key`, `headers`, `compat`, `model_overrides`; `None` removes a key) / `rlm.models.add(provider: str, id: str, **fields) -> dict` (`name`, `context_window`, `max_tokens`, `reasoning`, `input`, `cost`) / `rlm.models.remove(provider: str, id: str | None = None) -> dict` / `rlm.models.import_document(document: dict) -> dict`: change the file; each returns `{changes, written, backup}`
   - `rlm.models.discover(provider: str) -> dict`: list the provider's models from its server (`GET <baseUrl>/models`) into its discovered file, refreshed by discovering again; `rlm.models.split(*providers) -> dict`: move model lists already in `models.json` into the discovered files
+<!-- /root-only -->
 - `rlm.watch.path(path: str, *, recursive: bool = False) -> RLMPathWatch`: subscribe this session to an existing file or directory (relative paths resolve against the working directory) to coordinate through shared files — debounced quiet notices list the changed paths (`[watch-path id:... path:...]`), never contents; removal or a watcher failure arrives as `[watch-path-failed ...]` and stops the watch, and recreating the path needs a new registration; at most 64 active watches
 - `rlm.watch.path_list() -> list[RLMPathWatch]`: this session's path watches, finished ones included (status `active`, `completed`, or `failed` with its error)
 - `rlm.watch.path_get(watch_id: str) -> RLMPathWatch`: re-read one path watch
@@ -114,12 +124,14 @@ The following programmatic tools are available in the REPL for subagent manageme
   - `name: str`
   - `session_dir: Path`
   - `model: str`: provider/model, full resolved model name
+<!-- root-only -->
 - `RLMCreateSessionHandle`
   - `active_session_id: str`: live daemon-instance id
   - `session_id: str`: durable on-disk session identity
   - `name: str`
   - `session_file: Path`: path to persisted session log
   - `model: str`: provider/model, full resolved model name
+<!-- /root-only -->
 - `RLMSubagent`
   - `rlm_child_id: str`
   - `active_session_id: str | None`
@@ -146,6 +158,7 @@ The following programmatic tools are available in the REPL for a2a communication
 - `agent_observe.list_agents() -> dict`: list nuclear family
 - `agent_observe.get_agent(target: str) -> dict`: one agent's status detail
 - `agent_observe.recent_messages(target: str, limit: int = 8, max_chars: int = 800) -> dict`: transcript preview; `limit` errors outside [1-50], `max_chars` outside [80-2000]
+<!-- root-only -->
 
 ## Workflows
 
@@ -230,6 +243,7 @@ Memories are created by two mechanisms:
     - `evidence: str`
     - `outcome: str`
     - `created_at: str`
+<!-- /root-only -->
 
 ## Compaction
 
@@ -245,6 +259,7 @@ prime-agent compacts automatically when there is only a given number of tokens l
   - `text: str`: the message's plain text
   - `timestamp: int | None`: milliseconds since the epoch
   - `raw: dict`: the stored message, including tool calls and thinking
+<!-- root-only -->
 
 ## Goal
 
@@ -256,6 +271,7 @@ In goal mode prime-agent helps an agent stay on track until a task is fully fini
 - `goal.pause(reason: str) -> dict`: pause the active goal while it is blocked on the user or an external event (the harness stops continuing it)
 - `goal.resume() -> dict`: resume a goal you paused once the awaited input arrives
 - `goal.propose(condition: str) -> dict`: propose a goal for the user to approve with one keypress (returns at once; the answer arrives as a notice); raises unless the user enabled goal proposals
+<!-- /root-only -->
 
 ## Tasks
 
@@ -265,6 +281,7 @@ A per-session task list for multi-step work, persisted in the session directory 
 - `tasks.get(id: str | int) -> dict`: one task in full, including `blocks`, `blocked_by`, and `metadata`
 - `tasks.update(id: str | int, *, status: Literal["pending", "in_progress", "completed", "deleted"] | None = None, subject: str | None = None, description: str | None = None, active_form: str | None = None, owner: str | None = None, add_blocks=None, add_blocked_by=None, metadata: dict | None = None) -> dict`: change one task; `add_blocks`/`add_blocked_by` take ids and record the dependency on both tasks; a second `in_progress` task is applied with a warning
 - `tasks.list() -> list[dict]`: non-deleted tasks ordered by id (id, subject, status, owner, open `blocked_by`); its repr is a checklist, so end a cell with it to show the user where the work stands
+<!-- root-only -->
 
 ## Heartbeat
 
@@ -274,6 +291,7 @@ In prime-agent, agents can create heartbeats to wake themselves up after a given
 - `rlm_heartbeat.list(include_inactive: bool = False) -> dict`
 - `rlm_heartbeat.update(id: str, instruction: str | None = None, interval: str | None = None, label: str | None = None, status: Literal["pause", "resume"] | None = None, delivery_mode: Literal["steer", "follow_up"] | None = None) -> dict`
 - `rlm_heartbeat.delete(id: str) -> dict`
+<!-- /root-only -->
 
 ## System Router
 
