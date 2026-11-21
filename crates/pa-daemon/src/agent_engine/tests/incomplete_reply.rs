@@ -100,6 +100,7 @@ fn run_request(
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: message.to_string(),

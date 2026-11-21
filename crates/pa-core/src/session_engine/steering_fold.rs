@@ -165,6 +165,24 @@ pub(super) async fn fold_queued_steers(fold: &dyn SteeringFold, slot: &FoldAdmis
         };
         match admitted {
             Ok(batch) => {
+                // Whatever joins a running turn makes the rest of it
+                // unattended: a host row has its own origin, a user's steer
+                // is a queued line.
+                if !admission.features.is_empty() {
+                    crate::features::set_session_turn_origin(
+                        &admission.feature_context.session_id,
+                        steer
+                            .custom
+                            .as_ref()
+                            .map_or(crate::features::TurnOrigin::Queued, |row| {
+                                crate::features::TurnOrigin::of_custom_row(
+                                    row.get("customType")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or_default(),
+                                )
+                            }),
+                    );
+                }
                 // A host row (a notice, an agent message) keeps driving the
                 // session if the run is aborted before it is read; a user's
                 // steer parks with the user's rows.

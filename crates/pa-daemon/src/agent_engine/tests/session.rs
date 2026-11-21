@@ -458,6 +458,7 @@ fn run_skill_prompt_body(
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: batch
                 .iter()
                 .map(|text| PromptBatchRow {
@@ -645,6 +646,7 @@ fn run_claude_skill_prompt(prompt: &str) -> (std::path::PathBuf, Vec<EngineEvent
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: prompt.to_string(),
@@ -811,6 +813,7 @@ fn an_injected_custom_row_without_a_timestamp_admits_the_turn() {
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: notice_text.to_string(),

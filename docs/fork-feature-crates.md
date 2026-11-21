@@ -123,6 +123,11 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
      `import_external_session` only while a source is installed; the agents view lists the rows in their own
      section and opens one through its import; `pa-cli`'s resume selector tries the sources after the saved
      sessions.
+   - turn origin: `pa_core::features::session_turn_origin(session_id)` says what put the session's current run in
+     motion (`TurnOrigin`: a typed line, a queued line, a scheduled fire, a background notice, another injected
+     row, a program's prompt); whatever folds into a running turn moves it off `Typed`. The engine records it at
+     admission; the daemon marks a line typed into an idle session (`PromptOptions::origin`). pa-ship lifts its
+     fence for typed turns only.
    Seams to add as features need them: system-prompt layer providers, turn-start observers.
 5. **Data ownership.** A crate owns its files under `~/.prime/agent/<feature>/` (or the session artifact dir) and its
    key in `harness_state.json` (`HarnessState::extensions["<feature>"]`). It never rewrites another crate's data.

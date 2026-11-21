@@ -515,6 +515,7 @@ fn a_mid_session_pin_change_moves_the_next_turns_team_header() {
         engine.run_prompt(
             0,
             PromptRequest {
+                origin: None,
                 batch: Vec::new(),
                 images: Vec::new(),
                 message: "hello".to_string(),
@@ -582,6 +583,7 @@ fn a_broken_directory_context_fails_the_prime_inference_turn() {
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: "hello".to_string(),
@@ -1227,6 +1229,7 @@ fn agent_engine_reports_model_resolution_failures() {
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: "hi".to_string(),
@@ -1513,6 +1516,7 @@ fn failed_oauth_refresh_fails_the_turn_as_an_authentication_error() {
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: "hi".to_string(),

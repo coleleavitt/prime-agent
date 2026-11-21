@@ -1,9 +1,11 @@
 //! Facts about a live session that features read but do not own: its
-//! conversation log (Claude Code's `transcript_path`) and its permission
-//! mode (Claude Code's `permission_mode`). The session engine records the
-//! log when it builds a session; whoever owns the mode (the permissions
-//! feature, the native plan mode) records it when it changes. The registry
-//! is bounded: the oldest sessions' facts are dropped first.
+//! conversation log (Claude Code's `transcript_path`), its permission
+//! mode (Claude Code's `permission_mode`) and what started the run it is
+//! in ([`TurnOrigin`]). The session engine records the log when it builds
+//! a session and the turn origin as it admits rows; whoever owns the mode
+//! (the permissions feature, the native plan mode) records it when it
+//! changes. The registry is bounded: the oldest sessions' facts are
+//! dropped first.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -22,6 +24,72 @@ struct Facts {
     /// The `hooks` blocks the session's model-visible Claude Code skills
     /// declared, as `(skill name, hooks value)`; empty when none did.
     skill_hooks: Vec<(String, serde_json::Value)>,
+    turn_origin: Option<TurnOrigin>,
+}
+
+/// What put the session's current run in motion, as far as the engine
+/// admitted it: a policy that holds only on unattended turns (Claude
+/// Code's `/steward` fence) lifts it for [`TurnOrigin::Typed`] alone.
+///
+/// A run's origin only moves away from `Typed`: every row that joins a
+/// running turn (a folded steer, a background notice, a queued follow-up)
+/// records its own origin, and none of those is `Typed`, so whatever joins
+/// a typed turn ends the attended part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnOrigin {
+    /// A line the user typed into an idle session, delivered at once.
+    Typed,
+    /// A line the user queued behind work, or steered into a running turn.
+    Queued,
+    /// A scheduled task or wake-up fire (`scheduled_task_fire`).
+    Scheduled,
+    /// A background notice: a finished `bash()` job, a monitor batch, a
+    /// moved cell's end, a feature notice, an agent's terminal notice.
+    Notice,
+    /// Any other row the host injected (a goal continuation, an agent
+    /// message).
+    Injected,
+    /// A prompt a program sent (print mode, the RPC surface, an embedder).
+    Program,
+}
+
+/// Background notice row types ([`TurnOrigin::Notice`]).
+const NOTICE_ROW_TYPES: [&str; 7] = [
+    crate::session_engine::messages::ASYNC_BASH_COMPLETION_CUSTOM_TYPE,
+    crate::session_engine::messages::MONITOR_EVENT_CUSTOM_TYPE,
+    crate::session_engine::messages::BACKGROUND_CELL_CUSTOM_TYPE,
+    super::FEATURE_NOTICE_CUSTOM_TYPE,
+    crate::session_engine::rlm_notices::RLM_CHILD_TERMINAL_NOTICE_CUSTOM_TYPE,
+    crate::session_engine::rlm_notices::RLM_CHILD_FAILURE_CUSTOM_TYPE,
+    "agent_watch_notice",
+];
+
+impl TurnOrigin {
+    /// The origin of a host row of `custom_type` admitted as a turn or
+    /// folded into one.
+    #[must_use]
+    pub fn of_custom_row(custom_type: &str) -> Self {
+        if custom_type == crate::cron::tasks::SCHEDULED_TASK_FIRE_CUSTOM_TYPE {
+            TurnOrigin::Scheduled
+        } else if NOTICE_ROW_TYPES.contains(&custom_type) {
+            TurnOrigin::Notice
+        } else {
+            TurnOrigin::Injected
+        }
+    }
+
+    /// The lowercase name (`typed`, `queued`, ...).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnOrigin::Typed => "typed",
+            TurnOrigin::Queued => "queued",
+            TurnOrigin::Scheduled => "scheduled",
+            TurnOrigin::Notice => "notice",
+            TurnOrigin::Injected => "injected",
+            TurnOrigin::Program => "program",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -120,6 +188,22 @@ pub fn session_skill_hooks(session_id: &str) -> Vec<(String, serde_json::Value)>
         .get(session_id)
         .map(|facts| facts.skill_hooks.clone())
         .unwrap_or_default()
+}
+
+/// Record what put session `session_id`'s current run in motion (the
+/// session engine, at admission and at every fold into a running turn).
+pub fn set_session_turn_origin(session_id: &str, origin: TurnOrigin) {
+    update(session_id, |facts| facts.turn_origin = Some(origin));
+}
+
+/// What put session `session_id`'s current run in motion; `None` before
+/// the engine admitted anything (or for a session without features).
+#[must_use]
+pub fn session_turn_origin(session_id: &str) -> Option<TurnOrigin> {
+    registry()
+        .facts
+        .get(session_id)
+        .and_then(|facts| facts.turn_origin)
 }
 
 #[cfg(test)]

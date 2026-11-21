@@ -204,7 +204,13 @@ impl AgentSessionEngine {
                     TurnPrompt::Injected(message) => {
                         TurnPrompt::Injected(stripped_custom_row(message))
                     }
-                    TurnPrompt::User { text, batch, .. } => TurnPrompt::User {
+                    TurnPrompt::User {
+                        text,
+                        batch,
+                        origin,
+                        ..
+                    } => TurnPrompt::User {
+                        origin: *origin,
                         text: text.clone(),
                         images: Vec::new(),
                         batch: batch

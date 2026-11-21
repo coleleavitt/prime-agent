@@ -16,6 +16,7 @@ fn user_turn(text: &str, images: Vec<pa_agent::types::ImageContent>) -> TurnProm
     TurnPrompt::User {
         text: text.to_string(),
         images,
+        origin: None,
         batch: vec![PromptBatchRow {
             text: "second row".to_string(),
             images: vec![image_content("QkNE")],
@@ -231,6 +232,7 @@ fn run_prompt_collecting_with_abort(
     engine.run_prompt(
         0,
         crate::engine::PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images,
             message: "describe this".to_string(),

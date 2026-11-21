@@ -40,6 +40,9 @@ impl AgentSession {
         &self,
         message: &pa_types::session::CustomMessage,
     ) -> anyhow::Result<Vec<pa_agent::types::AgentMessage>> {
+        self.note_turn_origin(crate::features::TurnOrigin::of_custom_row(
+            &message.custom_type,
+        ));
         let mut prompt_messages = self.context_turn_rows().await;
         if let Some(digest_row) = self.pending_digest_prompt_row().await? {
             prompt_messages.push(digest_row);
@@ -227,6 +230,15 @@ impl AgentSession {
         // of it.
         let feature_row = self.feature_prompt_row(&normalized).await?;
         let ultracode_rows = self.ultracode_rows(text).await;
+        // A prompt queued behind a running turn joins it (or the next run)
+        // unattended, whoever typed it.
+        self.note_turn_origin(if busy {
+            crate::features::TurnOrigin::Queued
+        } else {
+            options
+                .origin
+                .unwrap_or(crate::features::TurnOrigin::Program)
+        });
         if busy {
             let message = user_prompt_message(&normalized, &images);
             let mut rows: Vec<_> = feature_row.into_iter().collect();
@@ -405,6 +417,14 @@ impl AgentSession {
         notes: crate::features::FeatureNotes,
     ) {
         self.feature_context = Some((context, notes));
+    }
+
+    /// Record what put the session's run in motion for the installed
+    /// features (nothing without them).
+    fn note_turn_origin(&self, origin: crate::features::TurnOrigin) {
+        if let Some((context, _)) = self.feature_context.as_ref() {
+            crate::features::set_session_turn_origin(&context.session_id, origin);
+        }
     }
 
     /// The installed features' answer for a prompt this session is admitting:

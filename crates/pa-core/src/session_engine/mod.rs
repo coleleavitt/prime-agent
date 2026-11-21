@@ -144,6 +144,11 @@ pub struct PromptOptions {
     /// TS `returnAfterAccepted: true`: the turn runs detached, admission
     /// returns once its run registers.
     pub return_after_accepted: bool,
+    /// What sent the prompt, recorded for the installed features
+    /// ([`crate::features::session_turn_origin`]); `None` is
+    /// [`crate::features::TurnOrigin::Program`]: only an embedding that
+    /// knows the user typed the line says `Typed`.
+    pub origin: Option<crate::features::TurnOrigin>,
 }
 
 /// One co-delivered user row of a batched prompt admission.

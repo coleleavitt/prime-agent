@@ -185,6 +185,7 @@ async fn run_one_turn(
         engine.run_prompt(
             0,
             PromptRequest {
+                origin: None,
                 batch: Vec::new(),
                 images: Vec::new(),
                 message: text,

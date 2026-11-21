@@ -652,6 +652,7 @@ fn run_live_prompt(engine: &AgentSessionEngine) -> Vec<EngineEvent> {
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: "hi".to_string(),

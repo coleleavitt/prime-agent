@@ -427,6 +427,7 @@ impl AgentSessionEngine {
                         text,
                         images,
                         batch,
+                        origin,
                     } => {
                         // The batched co-delivery rows ride the same admission: one run over
                         // the primary plus every batched row.
@@ -449,6 +450,7 @@ impl AgentSessionEngine {
                             streaming_behavior: Some(
                                 pa_core::session_engine::StreamingBehavior::FollowUp,
                             ),
+                            origin: *origin,
                             ..Default::default()
                         };
                         engine

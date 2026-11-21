@@ -486,6 +486,7 @@ mod tests {
         engine.run_prompt(
             0,
             PromptRequest {
+                origin: None,
                 batch: Vec::new(),
                 images: one_image(),
                 message: "describe this".to_string(),
@@ -549,6 +550,7 @@ mod tests {
         engine.run_prompt(
             0,
             PromptRequest {
+                origin: None,
                 batch: Vec::new(),
                 images: one_image(),
                 message: "describe this".to_string(),
@@ -773,6 +775,7 @@ mod tests {
         engine.run_prompt(
             0,
             PromptRequest {
+                origin: None,
                 batch: Vec::new(),
                 images: one_image(),
                 message: "describe this".to_string(),

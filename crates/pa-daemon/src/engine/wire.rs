@@ -20,6 +20,10 @@ pub struct PromptRequest {
     /// (persisted and rendered) in order ahead of the model turn, and the
     /// loop context carries every row as one `agent.prompt` message list.
     pub batch: Vec<PromptBatchRow>,
+    /// What sent a user prompt, for the installed features
+    /// (`pa_core::features::session_turn_origin`); `None` reads as a
+    /// program's prompt. An injected row's origin follows its type.
+    pub origin: Option<pa_core::features::TurnOrigin>,
 }
 
 /// One co-delivered user row of a batched prompt request.

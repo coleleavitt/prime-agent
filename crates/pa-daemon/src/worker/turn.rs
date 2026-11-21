@@ -418,6 +418,7 @@ impl TurnRunner {
             source: "user".to_string(),
             agent_message_id: None,
             custom_message: first.custom_message.clone(),
+            origin: Some(turn_origin(first)),
         };
         let coalescer = {
             let core = self.core.lock_or_recover();
@@ -827,4 +828,80 @@ fn run_prompt(
     engine.run_prompt(prompt_index, request, &aborted_probe, &mut |event| {
         emitter.emit(event)
     });
+}
+
+/// What sent a delivery's first item, for the installed features: a plain
+/// line a client sent to an idle session is typed; a line queued behind
+/// work is queued; a host's prompt (an agent message, a heartbeat, the
+/// update restart's continuation) is injected. A custom row's origin
+/// follows its type at admission.
+fn turn_origin(item: &QueuedItem) -> pa_core::features::TurnOrigin {
+    use pa_core::features::TurnOrigin;
+    let host_prompt = item.custom_message.is_some()
+        || item.agent_message.is_some()
+        || item.message == crate::update_restore::UPDATE_RESTART_CONTINUATION_PROMPT;
+    match (item.policy, item.priority) {
+        _ if host_prompt => TurnOrigin::Injected,
+        (super::TurnPolicy::Direct, super::QueuePriority::Human) => TurnOrigin::Typed,
+        (super::TurnPolicy::Queued, _) => TurnOrigin::Queued,
+        (super::TurnPolicy::Direct | super::TurnPolicy::Injected, _) => TurnOrigin::Injected,
+    }
+}
+
+#[cfg(test)]
+mod turn_origin_tests {
+    use pa_core::features::TurnOrigin;
+
+    use super::*;
+
+    fn item(policy: super::super::TurnPolicy, priority: super::super::QueuePriority) -> QueuedItem {
+        QueuedItem {
+            priority,
+            preview: None,
+            message: "look at the build".to_string(),
+            custom_message: None,
+            agent_message: None,
+            queue_key: None,
+            admission_id: None,
+            images: Vec::new(),
+            done: None,
+            queue_visible: false,
+            policy,
+            forced_batch: false,
+            traceparent: None,
+        }
+    }
+
+    #[test]
+    fn only_a_line_typed_into_an_idle_session_is_typed() {
+        use super::super::QueuePriority::{Background, Human};
+        use super::super::TurnPolicy::{Direct, Injected, Queued};
+        let mut agent_message = item(Direct, Human);
+        agent_message.agent_message = Some("m1".to_string());
+        let mut continuation = item(Direct, Human);
+        continuation.message =
+            crate::update_restore::UPDATE_RESTART_CONTINUATION_PROMPT.to_string();
+        let origins: Vec<_> = [
+            item(Direct, Human),
+            item(Queued, Human),
+            item(Direct, Background),
+            item(Injected, Background),
+            agent_message,
+            continuation,
+        ]
+        .iter()
+        .map(turn_origin)
+        .collect();
+        assert_eq!(
+            origins,
+            vec![
+                TurnOrigin::Typed,
+                TurnOrigin::Queued,
+                TurnOrigin::Injected,
+                TurnOrigin::Injected,
+                TurnOrigin::Injected,
+                TurnOrigin::Injected,
+            ]
+        );
+    }
 }

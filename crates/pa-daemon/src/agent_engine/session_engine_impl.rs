@@ -166,6 +166,7 @@ impl SessionEngine for AgentSessionEngine {
             self.cancel_goal_backoff_wake();
             Some((
                 crate::engine::PromptRequest {
+                    origin: None,
                     batch: Vec::new(),
                     message: message.content.text(),
                     images: Vec::new(),
@@ -1614,6 +1615,7 @@ impl SessionEngine for AgentSessionEngine {
                 text: request.message.clone(),
                 images: request.images.clone(),
                 batch: request.batch,
+                origin: request.origin,
             },
         };
         // A batch with image blocks routes to `settings.imageModel` when the

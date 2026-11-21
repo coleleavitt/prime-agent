@@ -96,6 +96,7 @@ fn run(engine: &AgentSessionEngine) -> Vec<EngineEvent> {
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: "hello".to_string(),

@@ -81,6 +81,7 @@ fn a_cancel_before_the_run_registers_still_aborts_the_turn() {
         turn_engine.run_prompt(
             0,
             PromptRequest {
+                origin: None,
                 batch: Vec::new(),
                 images: Vec::new(),
                 message: "hello".to_string(),
@@ -180,6 +181,7 @@ fn abort_in_flight_turn_cancels_a_mid_provider_wait() {
         turn_engine.run_prompt(
             0,
             PromptRequest {
+                origin: None,
                 batch: Vec::new(),
                 images: Vec::new(),
                 message: "hello".to_string(),
@@ -290,6 +292,7 @@ fn abort_racing_the_admission_prefix_settles_the_turn_before_the_provider_call()
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: "held turn for the racing abort".to_string(),
@@ -635,6 +638,7 @@ fn abort_in_flight_turn_cancels_a_running_kernel_cell() {
             engine.run_prompt(
                 0,
                 PromptRequest {
+                    origin: None,
                     batch: Vec::new(),
                     images: Vec::new(),
                     message: "run the wedge cell".to_string(),

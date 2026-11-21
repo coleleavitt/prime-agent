@@ -1049,6 +1049,7 @@ fn threshold_below_the_headroom_stays_silent() {
     engine.run_prompt(
         0,
         PromptRequest {
+            origin: None,
             batch: Vec::new(),
             images: Vec::new(),
             message: "a small turn".to_string(),
