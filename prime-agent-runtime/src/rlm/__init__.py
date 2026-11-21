@@ -40,6 +40,7 @@ from .worktree import enter_worktree, exit_worktree
 from .toolforge import ToolforgeRejected, ToolforgeSkill
 from .schedule import cron, schedule_wakeup
 from .memory import MemoryError, memory
+from .models import ModelsError, models
 from .rules import RulesError, rules
 from .web import WebFetchResult, WebSearchHit, WebSearchResult, web_fetch, web_search
 
@@ -1454,6 +1455,7 @@ class _RLMNamespace:
 
     cron = cron
     memory = memory
+    models = models
     rules = rules
 
     async def schedule_wakeup(
@@ -1503,6 +1505,7 @@ __all__ = [
     "McpIntegration",
     "McpToolError",
     "MemoryError",
+    "ModelsError",
     "NotEnabled",
     "PersistentShellHandle",
     "RLMAgent",
@@ -1548,6 +1551,7 @@ __all__ = [
     "load_skill",
     "lsp",
     "messaging_stats",
+    "models",
     "monitor",
     "monitor_list",
     "monitor_stop",

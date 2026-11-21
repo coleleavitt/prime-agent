@@ -337,6 +337,8 @@ fn prompt_token_for_host_request(request: &str) -> Option<String> {
             lsp if lsp.starts_with("lsp.") => "rlm.lsp",
             // `rlm.rules.*` (the pa-rules feature crate's request table).
             rules if rules.starts_with("rules.") => "rlm.rules",
+            // `rlm.models.*` (pa-core's models.json writer).
+            models if models.starts_with("models.") => "rlm.models",
             "agent_observe.session_messages" => "rlm.session.messages",
             other => other,
         }
