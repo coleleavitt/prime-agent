@@ -12,6 +12,7 @@
 pub mod cc_hook;
 mod context;
 mod edit_diff;
+pub mod forge;
 mod guards;
 mod model;
 mod pipeline;

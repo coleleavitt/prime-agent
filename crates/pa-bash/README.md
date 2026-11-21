@@ -42,6 +42,11 @@ through the `prime-agent --prime-agent-bash-host` sidecar (`serve_stdio`).
   reminders and the Claude Code hook share: definition and call-site pattern shapes,
   grep/rg/ag argument parsing, project-source targets, in-place sed, bundles. Shapes
   and thresholds come from the 2026-11-15 corpus study (49,066 grep/rg/sed commands).
+- `forge` (public): Claude Code 2.1.330's table of code-host CLIs other than `gh`
+  (`forge_call`, `forge_calls`: `glab`, `tea`, `bb pr`, `az repos`, `aws codecommit`, ...
+  through the model's wrappers and package runners such as `npx` and `uvx`) and the
+  plain-shell-line reading (`shell_line`) a listed-commands rule needs. The pa-ship
+  watch fence asks it; no session-wide rule does.
 - `cc_hook` (public): Claude Code's `PreToolUse` hook over the `grep`, `sed` and
   `root_delete` rules for its `Bash` and `Grep` tools (`prime-agent hook bash-guard`);
   `# allow-grep` / `# allow-sed` / `# allow-root-delete` in a command bypass it.
