@@ -6,9 +6,9 @@ inside the binary, beautified with `jsbeautify -d`). Names in `backticks` are th
 names, which are mangled per build: match them by their description, not as stable identifiers. Line
 numbers refer to that one beautified bundle and are approximate.
 
-Status: **partly read.** Creation, the owner lock, the removal checks and the stale sweep are read.
-The keep-or-remove prompt on exit (`exit_choice`-equivalent) and the `EnterWorktree`/`ExitWorktree`
-tool wiring are not yet traced; see [Not yet read](#not-yet-read).
+Status: **read.** Creation, the owner lock, the removal checks, the stale sweep, the
+`EnterWorktree`/`ExitWorktree` tools and the keep-or-remove prompt on exit are read (section 8
+below, located by byte offset in the binary `~/.local/share/claude/versions/2.1.330`, `@N`).
 
 ## 1. Where things live
 
@@ -25,7 +25,11 @@ worktree unless `CARGO_TARGET_DIR` says otherwise).
 
 ## 2. Creation
 
-Entry point: `YTe` (line about 85935), called by the `EnterWorktree` flow for an agent or a session.
+Entry point for an **agent** worktree (`Agent` with `isolation: "worktree"`): `YTe` (line about
+85935; @382863385), which logs "Created agent worktree at" and locks with kind `agent`. A
+**session** worktree (`EnterWorktree`) does not go through `YTe`: it goes through a session wrapper
+(`nzr`, @330848322) to a sibling maker (`blr`, @382847107) that shares the same steps (hook,
+`lgt`, `dgt`, `OHt` with kind `session`, `OAe`); see section 8.
 
 1. **Hook first.** If a `WorktreeCreate` hook is configured, it makes the directory and prints its path
    as the last line of stdout. The result is validated (absolute, existing directory, not a network path).
@@ -113,16 +117,29 @@ The sweep logs `removed N stale worktree(s)` and one line per kept worktree with
 
 ## 6. What the model is told
 
-The model is told, in the worktree session's instructions:
+Two different places, with different reach:
 
-- the worktree is an isolated copy, run every command from it, and never `cd` to the original root;
-- the git stash is shared across worktrees, so bare `git stash` and `git stash pop` are not used;
-- **commit before finishing, and push if there is a remote**, because the worktree can be deleted when the
-  session ends and only committed work survives;
-- parallel code-writing agents each get their own worktree;
-- destructive actions need explicit confirmation.
+- **Every worktree session and worktree agent** (the `# Environment` section, whenever its
+  `isWorktree` is true; `k5t` returns `[Ger, Wer]` for git, @381203407): "This is a git worktree, an
+  isolated copy of the repository. Run all commands from this directory. Do NOT `cd` to the original
+  repository root." and the stash note: the stash stack is shared with the main checkout and every
+  other worktree, so never bare `git stash` / `git stash pop`; prefer a WIP commit, or
+  `git stash push -u -m "<unique-tag>"`, capture its SHA, `git stash apply <sha>`, then drop it
+  (@381197956).
+- **Background sessions only** (`# Background Session`, built only when
+  `CLAUDE_CODE_SESSION_KIND === "bg"` and `CLAUDE_JOB_DIR` is set; @383786645): the isolation rule
+  (`worktree-first`: call `EnterWorktree` first; `worktree-before-edits`: before the first edit,
+  "This is enforced: file edits in the shared checkout are rejected until you isolate"; `in-place`:
+  skip worktrees unless the user asks) and, **unless in place**, "If you made code changes in a
+  worktree you entered, commit before finishing, you don't need to ask, and push if the repository
+  has a remote: the worktree can be deleted along with the session, and committed, pushed work
+  survives", with the exceptions that the user reserved git, or the job did not enter the worktree
+  itself. So the commit instruction is **not** in an interactive `EnterWorktree` session; there the
+  `EnterWorktree` result only says "Use ExitWorktree to leave mid-session, or exit the session to be
+  prompted."
 
-In in-place mode, the model is told to skip worktrees unless the user asks.
+The earlier claims here that parallel code-writing agents each get a worktree and that
+destructive actions need confirmation were not re-found in these two texts.
 
 ## 7. Summary: the design, in one place
 
@@ -134,13 +151,63 @@ In in-place mode, the model is told to skip worktrees unless the user asks.
 - **Location:** inside the repository, under a directory the repository ignores, so it never mixes with
   the main checkout's status.
 
+## 8. The tools and the exit prompt
+
+### `EnterWorktree({name?, path?})` (@331010877 onward)
+
+- Schema: `name` (each `/`-separated segment letters, digits, `.`, `_`, `-`; max 64) or `path`
+  (an existing worktree listed by `git worktree list` for this repo, or on first entry a repo nested
+  in a multi-repo launch directory); not both.
+- Prompt: use **only** when the user or CLAUDE.md/memory explicitly says "worktree"; not for
+  branch work. Creates `.claude/worktrees/<name>` on a new branch from `worktree.baseRef`
+  (`fresh`, the default, is `origin/<default-branch>`; `head` is the current HEAD), or delegates
+  to `WorktreeCreate`/`WorktreeRemove` hooks outside git. "On session exit, if still in the
+  worktree, the user will be prompted to keep or remove it."
+- Refusals: already in a worktree without `path`; from a subagent with a pinned cwd
+  (`isolation: "worktree"` or explicit `cwd`) unless switching by `path` into a managed worktree,
+  which then moves only that agent. A `path` outside `.claude/worktrees/` asks the user (a
+  `safetyCheck` that the auto classifier may not approve).
+- What it passes when creating: `nzr(name ?? <random name from the session slug>, cwd,
+  {repoRoot, slugPick: undefined, fromHead: undefined, storageV5, credentials},
+  {parentAgentId, origin, signal, refuseGitWorktree})`. `slugPick` and `fromHead` are behind a
+  constant `false` in this build, so the base always comes from the setting (`XJ()`), never from
+  `fromHead`. `nzr` builds the `vcs.isolate` request `{name, from, for: "session", base}` (a mod
+  can serve it) and otherwise calls `blr(sessionId, name, tmuxSessionName, {...flags, fromCwd})`,
+  which records `originalCwd`, `preEnterOriginalCwd`, `worktreeBranch`, `originalBranch`,
+  `originalHeadCommit`, `hookBased`, `resumedExisting`, `resetToFreshBase` in the session's
+  worktree state (`WU`). An existing worktree of that name that is fully merged upstream is reset to
+  the current base ("Reused"); otherwise it is resumed as-is with a warning.
+
+### `ExitWorktree({action: "keep"|"remove", discard_changes?})` (@331009279 onward)
+
+- Only for a worktree this session made with `EnterWorktree`; otherwise a no-op that changes
+  nothing. Do not call proactively.
+- `remove` refuses, with a listing, when there are uncommitted files or commits not on the original
+  branch (or unknown state) unless `discard_changes: true`, which the prompt says to set only after
+  the user confirms; also refuses while a task may run in the worktree, when another Claude Code
+  session runs there (even with `discard_changes`), and when the worktree was entered by `path` or
+  is held by another session's liveness lock ("not the owner").
+- Restores the cwd (falling back if the original folder is gone or outside the launch), clears
+  cwd-dependent caches, kills the attached tmux session on `remove` and leaves it on `keep`.
+
+### On session exit (the worktree exit dialog, @323473377)
+
+- If the worktree has no uncommitted files, no new commits, no connector downloads, no copies, the
+  session is unnamed and nothing is unverifiable, it is **removed without asking**: "Cleaning up
+  worktree (no pending changes)", then "Worktree removed (no changes)".
+- Otherwise the user picks: **Keep worktree** ("Stays at <path>") or **Remove worktree** (with
+  what will be lost: "All changes and commits will be lost.", "Commits only on <branch> will be
+  lost.", and so on). With a tmux session attached: "Keep worktree and tmux session" (reattach
+  with `tmux attach -t ...`), "Keep worktree, end tmux session", "Remove worktree and tmux
+  session". A named session gets "Keep the worktree to resume it later".
+- Removal from the dialog logs `tengu_worktree_removed` with `source: "exit_dialog"`; a removal
+  stopped by a late check logs `tengu_worktree_kept` with `kept_at_removal: true`.
+
 ## Not yet read
 
-- The keep-or-remove prompt shown when a worktree session exits (the `exit_choice` equivalent), and what
-  it offers.
-- The `EnterWorktree` and `ExitWorktree` tool definitions, which set the flags passed to `YTe`.
-- Whether the "commit before finishing" text is injected in every worktree session or only background ones
-  (the bundle has it inside the background-session builder, near line 124968).
+- What writes the per-worktree marker file the sweep reads (section 5, step 3).
+- `lgt`'s reset-to-fresh-base decision ("fully merged upstream") in detail.
+- The `vcs.isolate` / `vcs.list` mod hooks that can replace git for session worktrees.
 
 ## Relation to prime-agent
 
