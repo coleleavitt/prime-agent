@@ -11,7 +11,10 @@ use pa_core::features::SessionFeature;
 /// The features this build enables, in installation order.
 #[must_use]
 pub fn enabled_features() -> Vec<Arc<dyn SessionFeature>> {
-    let mut features: Vec<Arc<dyn SessionFeature>> = vec![
+    // Every addition is behind its feature (the native build adds none),
+    // so the list is extended rather than built mutable.
+    let mut features: Vec<Arc<dyn SessionFeature>> = Vec::new();
+    let leading: Vec<Arc<dyn SessionFeature>> = vec![
         #[cfg(feature = "recall")]
         Arc::new(pa_recall::WorkspaceRecall::default()),
         #[cfg(feature = "toolforge")]
@@ -31,6 +34,7 @@ pub fn enabled_features() -> Vec<Arc<dyn SessionFeature>> {
             pa_anthropic_auth::shared_source(),
         )),
     ];
+    features.extend(leading);
     #[cfg(feature = "ledger")]
     features.extend(ledger_features());
     // Learning memory retrieval: daemon sessions' digest rerank hook and
