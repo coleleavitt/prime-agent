@@ -36,6 +36,11 @@ The semantics follow Claude Code's runtime:
   the user; a run still running in this kernel cannot be resumed.
 - At most ``min(16, cpus - 2)`` agents run at once, 1000 per run, 4096 items
   per ``pipeline``/``parallel`` call; ``workflow()`` nests one level deep.
+- ``token_budget=`` (opt-in; a run's argument, else its script's ``meta``) is
+  Claude Code's ``budget.total``: once the agents' tokens reach it, no new
+  agent starts and every later ``agent()`` call resolves to ``None``
+  (``skipped``). A run without one has no budget. Past 25 agents or 1.5M
+  tokens (Claude Code's size warning) the run logs one warning.
 
 ``start()`` runs a workflow as a background task of the kernel and delivers
 a completion notice on the session's monitor lane (``[monitor wf_... ...]``),
@@ -96,6 +101,7 @@ __all__ = [
     "runs",
     "saved_workflow_dirs",
     "size_guideline",
+    "size_warning",
     "start",
     "status",
     "workflow",
@@ -123,6 +129,9 @@ MAX_ADOPTIONS = 5
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 SIZE_GUIDELINES: dict[str, int | None] = {"small": 5, "medium": 10, "large": 50, "unrestricted": None}
 DEFAULT_SIZE_GUIDELINE = "medium"
+# Claude Code's workflow size warning: one note once a run passes either.
+SIZE_WARNING_AGENTS = 25
+SIZE_WARNING_TOKENS = 1_500_000
 _COLLECT_WAIT_MS = 60_000
 _RESULT_PREVIEW_CHARS = 600
 
@@ -347,6 +356,9 @@ class AgentOutcome:
     text: str | None
     agent_id: str = ""
     error: str | None = None
+    # Claude Code's ``subagent_tokens`` for the child (0 when unknown): what
+    # a run's ``token_budget`` counts.
+    tokens: int = 0
 
 
 class AgentBackend(Protocol):
@@ -397,14 +409,18 @@ class RlmBackend:
         finally:
             if request.isolation is not None:
                 await _release_isolated_child(handle)
+        tokens = row.subagent_tokens or 0
         if row.status == "done":
             return AgentOutcome(
                 # The settle carries the full answer; a child that ended with no
                 # text answers "" (Claude Code's workflow agent()).
                 text=row.answer_text or "",
                 agent_id=handle.rlm_child_id,
+                tokens=tokens,
             )
-        return AgentOutcome(text=None, agent_id=handle.rlm_child_id, error=row.error or row.status)
+        return AgentOutcome(
+            text=None, agent_id=handle.rlm_child_id, error=row.error or row.status, tokens=tokens
+        )
 
 
 async def _release_isolated_child(handle: Any) -> None:
@@ -433,6 +449,28 @@ def size_guideline() -> tuple[str, int | None]:
         if value in SIZE_GUIDELINES:
             name = value
     return name, SIZE_GUIDELINES[name]
+
+
+def size_warning() -> tuple[int | None, int | None]:
+    """Claude Code's workflow size warning thresholds: agents, then tokens (``None`` is off).
+
+    ``PRIME_AGENT_WORKFLOW_SIZE_WARNING_AGENTS`` / ``..._TOKENS`` (or Claude Code's
+    ``CLAUDE_CODE_WORKFLOW_SIZE_WARNING_*``) override them; ``0`` turns one off.
+    """
+
+    def threshold(suffix: str, default: int) -> int | None:
+        for prefix in ("PRIME_AGENT", "CLAUDE_CODE"):
+            raw = os.environ.get(f"{prefix}_WORKFLOW_SIZE_WARNING_{suffix}")
+            if raw is None or not raw.strip():
+                continue
+            try:
+                value = int(raw)
+            except ValueError:
+                continue
+            return value if value > 0 else None
+        return default
+
+    return threshold("AGENTS", SIZE_WARNING_AGENTS), threshold("TOKENS", SIZE_WARNING_TOKENS)
 
 
 # --- runs -----------------------------------------------------------------
@@ -505,6 +543,8 @@ class WorkflowResult:
     logs: list[str] = field(default_factory=list)
     run_dir: Path | None = None
     duration_s: float = 0.0
+    # The agents' tokens this run spent (Claude Code's ``subagent_tokens``, summed).
+    tokens: int = 0
 
     @property
     def journal_path(self) -> Path | None:
@@ -518,9 +558,11 @@ class WorkflowResult:
         cached = f", {self.cached} cached" if self.cached else ""
         failed = sum(1 for record in self.agents if record.state == "failed")
         failures = f", {failed} failed" if failed else ""
+        skipped = sum(1 for record in self.agents if record.state == "skipped")
+        skips = f", {skipped} skipped by the token budget" if skipped else ""
         head = (
             f"workflow {self.name} ({self.run_id}) {self.status}: "
-            f"{len(self.agents)} agents{cached}{failures} in {self.duration_s:.1f}s"
+            f"{len(self.agents)} agents{cached}{failures}{skips} in {self.duration_s:.1f}s"
         )
         if self.error:
             return f"{head}\nerror: {self.error}"
@@ -548,6 +590,7 @@ class _Run:
         replay: JournalState,
         concurrency: int,
         background: bool,
+        token_budget: int | None = None,
     ) -> None:
         self.run_id = run_id
         self.name = name
@@ -567,6 +610,31 @@ class _Run:
         self.phase: str | None = None
         self.guideline_name, self.guideline_count = size_guideline()
         self.guideline_warned = False
+        # Opt-in: with no budget the run never stops spawning on tokens.
+        self.token_budget = token_budget
+        self.tokens = 0
+        self.budget_noted = False
+        self.size_warning_agents, self.size_warning_tokens = size_warning()
+        self.size_warned = False
+
+    def spend(self, tokens: int) -> None:
+        """Count one agent's tokens; warn once past the size warning's token line."""
+        self.tokens += max(0, tokens)
+        if self.size_warning_tokens is not None and self.tokens >= self.size_warning_tokens:
+            self.warn_size()
+
+    def warn_size(self) -> None:
+        if self.size_warned:
+            return
+        self.size_warned = True
+        self.note(
+            f"this run is large: past {self.size_warning_agents or 'no'} agents or "
+            f"{self.size_warning_tokens or 'no'} tokens ({len(self.records)} agents, "
+            f"{self.tokens} tokens so far)"
+        )
+
+    def budget_spent(self) -> bool:
+        return self.token_budget is not None and self.tokens >= self.token_budget
 
     def note(self, message: str) -> None:
         self.logs.append(message)
@@ -720,6 +788,8 @@ class WorkflowContext:
                 f"this run passed the {run.guideline_name} workflow size guideline "
                 f"({run.guideline_count} agents); it is a guideline, not a limit"
             )
+        if run.size_warning_agents is not None and index > run.size_warning_agents:
+            run.warn_size()
         replay = run.replay
         cached = None if run.live else replay.results.get(key)
         if cached is not None:
@@ -761,6 +831,18 @@ class WorkflowContext:
     ) -> Any:
         run = self._run
         async with run.semaphore:
+            # Claude Code's budget stop: once the spent tokens reach the run's
+            # budget, no new agent starts (a queued one included).
+            if run.budget_spent():
+                record.state = "skipped"
+                record.error = f"the run's token budget ({run.token_budget}) is spent"
+                if not run.budget_noted:
+                    run.budget_noted = True
+                    run.note(
+                        f"token budget reached ({run.tokens} of {run.token_budget}): "
+                        "no new agents start"
+                    )
+                return None
             record.state = "running"
             replay = run.replay
             started = replay.started.get(record.key) or []
@@ -819,6 +901,7 @@ class WorkflowContext:
                     )
                 )
                 record.agent_id = outcome.agent_id
+                run.spend(outcome.tokens)
                 value: Any = None
                 if outcome.text is not None:
                     value = outcome.text
@@ -883,6 +966,7 @@ class WorkflowContext:
                     effort="low",
                 )
             )
+            run.spend(outcome.tokens)
             if outcome.text is None:
                 record.error = outcome.error or "the repair agent returned no result"
                 return None
@@ -1206,6 +1290,7 @@ async def _execute(
     backend: AgentBackend | None,
     background: bool,
     run_id: str,
+    token_budget: int | None = None,
 ) -> WorkflowResult:
     # The resume guard again just before the launch (a run started meanwhile).
     if run_id in _ACTIVE_RUNS:
@@ -1219,6 +1304,10 @@ async def _execute(
         raise WorkflowError(f"no journal found for workflow run {resume_from}, so there is nothing to resume")
     if concurrency is not None and (not isinstance(concurrency, int) or isinstance(concurrency, bool) or concurrency < 1):
         raise TypeError("concurrency must be a positive int")
+    # The run's argument wins over the script's own ``meta`` budget.
+    if token_budget is None:
+        token_budget = meta.get("token_budget")
+    _check_token_budget(token_budget)
     state = _Run(
         run_id=run_id,
         name=str(run_name),
@@ -1227,6 +1316,7 @@ async def _execute(
         replay=replay,
         concurrency=concurrency or _default_concurrency(),
         background=background,
+        token_budget=token_budget,
     )
     source = _script_source(function, script)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1242,6 +1332,8 @@ async def _execute(
         "resumedFrom": resume_from,
         "args": args,
     }
+    if token_budget is not None:
+        record["tokenBudget"] = token_budget
     _write_run_record(run_dir, record)
     _ACTIVE_RUNS.add(run_id)
     context = WorkflowContext(state, args)
@@ -1268,7 +1360,10 @@ async def _execute(
             logs=list(state.logs),
             run_dir=run_dir,
             duration_s=time.time() - started_at,
+            tokens=state.tokens,
         )
+        if token_budget is not None:
+            record["tokens"] = state.tokens
         record.update(
             status=status,
             endedAt=time.time(),
@@ -1292,6 +1387,7 @@ async def run(
     resume_from: str | None = None,
     concurrency: int | None = None,
     backend: AgentBackend | None = None,
+    token_budget: int | None = None,
 ) -> WorkflowResult:
     """Run a workflow script in the foreground and return its :class:`WorkflowResult`.
 
@@ -1299,10 +1395,14 @@ async def run(
     ``resume_from`` re-runs a previous run (same run id, same journal): the
     longest unchanged prefix of its ``agent()`` calls returns the journaled
     results instantly and the first changed call onward runs live.
+    ``token_budget`` (opt-in, else the script's ``meta["token_budget"]``) stops
+    new agents once the agents' tokens reach it; later ``agent()`` calls resolve
+    to ``None``.
     """
     script = _resolve_script(script, name)
     run_id = _resume_id(resume_from) or _new_run_id()
     _refuse_live_resume(run_id)
+    _check_token_budget(token_budget)
     return await _execute(
         script,
         args=args,
@@ -1312,7 +1412,15 @@ async def run(
         backend=backend,
         background=False,
         run_id=run_id,
+        token_budget=token_budget,
     )
+
+
+def _check_token_budget(token_budget: Any) -> None:
+    if token_budget is None:
+        return
+    if not isinstance(token_budget, int) or isinstance(token_budget, bool) or token_budget < 1:
+        raise TypeError("token_budget must be a positive int (tokens), or None for no budget")
 
 
 def _resume_id(resume_from: str | None) -> str | None:
@@ -1385,6 +1493,7 @@ def start(
     concurrency: int | None = None,
     backend: AgentBackend | None = None,
     notify: bool = True,
+    token_budget: int | None = None,
 ) -> WorkflowHandle:
     """Start a workflow in the background and return its :class:`WorkflowHandle` at once.
 
@@ -1394,6 +1503,7 @@ def start(
     script = _resolve_script(script, name)
     run_id = _resume_id(resume_from) or _new_run_id()
     _refuse_live_resume(run_id)
+    _check_token_budget(token_budget)
     function, meta = _load_script(script)
     run_name = str(name or meta.get("name") or getattr(function, "__name__", None) or "workflow")
 
@@ -1408,6 +1518,7 @@ def start(
                 backend=backend,
                 background=True,
                 run_id=run_id,
+                token_budget=token_budget,
             )
         except asyncio.CancelledError:
             outcome = WorkflowResult(run_id=run_id, name=run_name, status="cancelled", error="cancelled", run_dir=_run_dir(run_id))

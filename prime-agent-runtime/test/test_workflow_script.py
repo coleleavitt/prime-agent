@@ -260,6 +260,68 @@ class SemanticsTests(WorkflowTestCase):
         self.assertEqual((await workflow.run(bad, backend=FakeBackend())).result, "ok")
 
 
+class TokenBudgetTests(WorkflowTestCase):
+    """Claude Code's ``budget.total`` (opt-in) and its workflow size warning."""
+
+    @staticmethod
+    def costly(tokens: int) -> FakeBackend:
+        backend = FakeBackend()
+        answer = backend.answer
+        backend.answer = lambda request: ws.AgentOutcome(
+            text=answer(request), agent_id=f"child-{len(backend.calls)}", tokens=tokens
+        )
+        return backend
+
+    async def test_a_spent_budget_stops_new_agents(self) -> None:
+        backend = self.costly(400)
+
+        async def main(wf):
+            return [await wf.agent(f"step {index}") for index in range(4)]
+
+        result = await workflow.run(main, backend=backend, token_budget=1000)
+        # 400 + 400 + 400 reaches 1000 after the third agent: the fourth never starts.
+        self.assertEqual(result.result, ["answer to step 0", "answer to step 1", "answer to step 2", None])
+        self.assertEqual(len(backend.calls), 3)
+        self.assertEqual([record.state for record in result.agents], ["done", "done", "done", "skipped"])
+        self.assertEqual(result.tokens, 1200)
+        self.assertIn("1 skipped by the token budget", result.summary())
+        self.assertEqual(json.loads((result.run_dir / "run.json").read_text())["tokenBudget"], 1000)
+
+    async def test_the_scripts_meta_budget_applies_and_the_argument_wins(self) -> None:
+        async def main(wf):
+            return [await wf.agent(f"step {index}") for index in range(3)]
+
+        main.meta = {"token_budget": 500}
+        from_meta = await workflow.run(main, backend=self.costly(500))
+        self.assertEqual([record.state for record in from_meta.agents], ["done", "skipped", "skipped"])
+        overridden = await workflow.run(main, backend=self.costly(500), token_budget=10_000)
+        self.assertEqual([record.state for record in overridden.agents], ["done"] * 3)
+
+    async def test_no_budget_runs_every_agent(self) -> None:
+        backend = self.costly(10_000_000)
+
+        async def main(wf):
+            return [await wf.agent(f"step {index}") for index in range(3)]
+
+        result = await workflow.run(main, backend=backend)
+        self.assertEqual(len(backend.calls), 3)
+        self.assertNotIn("tokenBudget", json.loads((result.run_dir / "run.json").read_text()))
+        with self.assertRaises(TypeError):
+            await workflow.run(main, backend=backend, token_budget=0)
+
+    async def test_the_size_warning_fires_once_past_its_tokens_or_agents(self) -> None:
+        async def two(wf):
+            return [await wf.agent(f"step {index}") for index in range(2)]
+
+        big = await workflow.run(two, backend=self.costly(1_000_000))
+        self.assertEqual(sum("this run is large" in line for line in big.logs), 1)
+        small = await workflow.run(two, backend=self.costly(10))
+        self.assertFalse(any("this run is large" in line for line in small.logs))
+        with mock.patch.dict(os.environ, {"PRIME_AGENT_WORKFLOW_SIZE_WARNING_AGENTS": "1"}):
+            many = await workflow.run(two, backend=self.costly(10))
+        self.assertEqual(sum("this run is large" in line for line in many.logs), 1)
+
+
 class SchemaTests(WorkflowTestCase):
     async def test_structured_answers_are_parsed_and_validated(self) -> None:
         backend = FakeBackend(lambda request: 'done.\n```json\n{"value": 7}\n```')

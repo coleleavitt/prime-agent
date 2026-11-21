@@ -111,8 +111,10 @@ callable surface; a unit test pins its protocol number to `REPL_PROTOCOL_VERSION
   The factory record and the `rlm.workflow` journal write the id before the spawn; a restarted parent, factory or
   resumed workflow adopts a surviving child (capped at 5, Claude Code's `restartResumes`), takes the interrupted
   path for a lost one (the factory pauses and re-runs it on resume; the workflow agent fails), and pauses for the
-  user on an unknown admission. No token budgets in either flow
-  (removed; goal budgets stay).
+  user on an unknown admission. Token budgets are back as opt-in only: `rlm.workflow.run/start(token_budget=)`
+  (or the script's `meta["token_budget"]`) stops new agents once the agents' tokens reach it, Claude Code's
+  `budget.total`; a run without one has no budget, and the factory has none (goal budgets stay). A workflow
+  past 25 agents or 1.5M tokens logs Claude Code's size warning.
 - Prompt caching follows Claude Code 2.1.328 (`chunk-k90mh50x.js`):
   - **Origin.** Each request states what it is for (`pa_types::ai::RequestOrigin`: main thread, subagent or helper; the pa-core adapter infers main thread from a session id, and the daemon marks a child's turns as subagent).
   - **Lifetime.** pa-ai's `anthropic::cache_policy` picks the cache lifetime: an hour for a subscriber's (OAuth) main conversation unless the rate-limit headers report overage, five minutes otherwise. Overrides: `DISABLE_PROMPT_CACHING`, `FORCE_PROMPT_CACHING_5M`, `{PRIME_AGENT,CLAUDE_CODE}_[SUBAGENT_]PROMPT_CACHE_TTL`, the `promptCacheTtl`/`subagentPromptCacheTtl` settings, `PI_CACHE_RETENTION=long`, `ENABLE_PROMPT_CACHING_1H`. The OAuth body (`pa-anthropic-auth` `pi/convert.rs`) marks its breakpoints with the same lifetime unless the plugin's `/claude-cache` is on.
