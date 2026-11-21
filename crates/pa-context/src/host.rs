@@ -204,7 +204,11 @@ pub(crate) fn flush(session: &ContextSession) -> Value {
         state.flush_requested = true;
         state.queued.len()
     });
-    json!({ "queued": queued, "appliesOn": "the next request" })
+    json!({
+        "queued": queued,
+        "appliesOn": "the next request when the queued drops free at least a fifth of the context; \
+                      otherwise once the cache goes cold or the context passes the execute share"
+    })
 }
 
 /// One request's synchronous handler.

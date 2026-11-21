@@ -191,12 +191,22 @@ mod tests {
             .flat_map(|turn: i64| {
                 [
                     user(&format!("task {turn}"), turn * 10),
-                    tool_result(&format!("c{turn}"), &format!("out {turn}"), turn * 10 + 1),
+                    // The first output is large enough (most of this small
+                    // context) that flushing its drop pays for a warm cache.
+                    tool_result(
+                        &format!("c{turn}"),
+                        &if turn == 0 {
+                            format!("out {turn} {}", "x".repeat(4_000))
+                        } else {
+                            format!("out {turn}")
+                        },
+                        turn * 10 + 1,
+                    ),
                 ]
             })
             .collect();
         let first = hook.transform(messages.clone()).await.unwrap();
-        assert_eq!(crate::message::text(&first[1]), "§2§ out 0");
+        assert!(crate::message::text(&first[1]).starts_with("§2§ out 0 x"));
 
         let call = |request: &'static str, data: serde_json::Value| {
             let handler = handlers.get(request).unwrap().clone();

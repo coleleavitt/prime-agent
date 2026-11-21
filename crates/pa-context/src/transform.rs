@@ -27,6 +27,9 @@ const EMERGENCY_TARGET: f64 = 0.75;
 /// trace: a session parked at 0.78-0.85 rewrote, and broke a 150k-token
 /// cache, every three to five minutes).
 const PRESSURE_TARGET: f64 = 0.5;
+/// The share of the context an explicit `ctx.flush`'s queued drops must free
+/// before it rewrites a warm cache.
+const FLUSH_MIN_SHARE: f64 = 0.2;
 /// Usage at or above which the historian folds older history (execute
 /// minus 2 points, so a fold is ready when queued work applies).
 pub(crate) const HISTORIAN_TRIGGER: f64 = 0.63;
@@ -93,6 +96,12 @@ pub(crate) struct Report {
     pub(crate) pressure_dropped: Vec<u32>,
     /// Estimated tokens the emergency and pressure drops freed.
     pub(crate) freed_tokens: usize,
+    /// This request's bytes differ from what the state sent before (a drop,
+    /// a fold applied or refolded): a warm cache pays for it.
+    pub(crate) changed: bool,
+    /// `ctx.flush` was asked for but held back: its queued drops free too
+    /// little of the context to pay for a warm cache's rewrite.
+    pub(crate) flush_deferred: bool,
     /// Tags dropped on this request because a later run of the same call
     /// superseded them.
     pub(crate) superseded: Vec<u32>,
@@ -161,6 +170,56 @@ fn cut(keys: &[Option<String>], state: &ContextState) -> Option<(usize, usize)> 
 /// Whether `index` lies inside the applied history's range.
 fn inside(cut: Option<(usize, usize)>, index: usize) -> bool {
     cut.is_some_and(|(start, end)| (start..=end).contains(&index))
+}
+
+/// What decides a request's bytes besides its messages: the drops, the
+/// applied compartments and the frozen history's reach.
+fn sent(state: &ContextState) -> (usize, usize, Option<usize>) {
+    (
+        state.dropped.len(),
+        state.applied,
+        state.frozen.as_ref().map(|frozen| frozen.covers),
+    )
+}
+
+/// A permitted request's rewrite: queued drops land, outputs a later run of
+/// the same call replaced drop with them (the newest tags stay, as for
+/// `ctx.reduce`), and every published compartment applies.
+fn apply_queued(
+    messages: &[AgentMessage],
+    tags: &[Option<u32>],
+    state: &mut ContextState,
+    report: &mut Report,
+) {
+    let queued = std::mem::take(&mut state.queued);
+    state.dropped.extend(queued);
+    let newest: std::collections::HashSet<u32> =
+        tags.iter().flatten().rev().take(3).copied().collect();
+    report.superseded = crate::supersede::superseded(messages, tags, &newest)
+        .into_iter()
+        .filter(|tag| state.dropped.insert(*tag))
+        .collect();
+    state.applied = state.compartments.len();
+    state.flush_requested = false;
+}
+
+/// Whether an explicit `ctx.flush` pays for a warm cache's rewrite: its
+/// queued drops free at least [`FLUSH_MIN_SHARE`] of the context. A subagent
+/// flushing a few outputs at 20% full otherwise rewrote a 200-300k-token
+/// cache for a few thousand tokens (2026-11-20 logs). A held-back flush stays
+/// requested and applies once the cache is cold or pressure permits.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "token counts fit an f64 exactly"
+)]
+fn flush_pays(tags: &[Option<u32>], tokens: &[usize], state: &ContextState, usage: usize) -> bool {
+    let queued: usize = tags
+        .iter()
+        .zip(tokens)
+        .filter(|(tag, _)| tag.is_some_and(|tag| state.queued.contains(&tag)))
+        .map(|(_, tokens)| *tokens)
+        .sum();
+    queued as f64 >= usage as f64 * FLUSH_MIN_SHARE
 }
 
 /// Drop the oldest tool outputs outside the history and the protected tail
@@ -265,20 +324,12 @@ pub(crate) fn run(
         ..Report::default()
     };
     let share = report.share();
-    report.permitted = inputs.cold || state.flush_requested || share >= EXECUTE;
+    let before = sent(state);
+    let flush = state.flush_requested && flush_pays(&tags, &tokens, state, report.usage);
+    report.flush_deferred = state.flush_requested && !flush && !inputs.cold && share < EXECUTE;
+    report.permitted = inputs.cold || flush || share >= EXECUTE;
     if report.permitted {
-        let queued = std::mem::take(&mut state.queued);
-        state.dropped.extend(queued);
-        // Outputs a later run of the same call replaced land in the same
-        // rewrite (the newest tags stay, as for `ctx.reduce`).
-        let newest: std::collections::HashSet<u32> =
-            tags.iter().flatten().rev().take(3).copied().collect();
-        report.superseded = crate::supersede::superseded(messages, &tags, &newest)
-            .into_iter()
-            .filter(|tag| state.dropped.insert(*tag))
-            .collect();
-        state.applied = state.compartments.len();
-        state.flush_requested = false;
+        apply_queued(messages, &tags, state, &mut report);
     }
 
     let cut = cut(&keys, state);
@@ -358,6 +409,7 @@ pub(crate) fn run(
     if share >= HISTORIAN_TRIGGER {
         report.job = job(messages, &keys, &tags, &tokens, state, inputs, share);
     }
+    report.changed = before != sent(state);
     (out, report)
 }
 
@@ -619,6 +671,73 @@ mod tests {
             first.iter().map(message::text).collect::<Vec<_>>(),
             second.iter().map(message::text).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_cheap_flush_waits_while_the_cache_is_warm() {
+        let mut state = ContextState::default();
+        // ~51k tokens in a 1M window: 5%, far from pressure.
+        let messages = conversation(20, 10_000);
+        run(&messages, &mut state, &warm(1_000_000));
+        // One ~2.5k-token output queued and flushed: about 5% of the context.
+        state.queued.insert(2);
+        state.flush_requested = true;
+        let (out, report) = run(&messages, &mut state, &warm(1_000_000));
+        assert!(!report.permitted);
+        assert!(report.flush_deferred);
+        assert!(!report.changed);
+        assert!(state.flush_requested && state.queued.contains(&2));
+        assert!(!message::text(&out[2]).contains("[dropped"));
+        // The cache goes cold: the held flush applies for free.
+        let (out, report) = run(
+            &messages,
+            &mut state,
+            &Inputs {
+                window: 1_000_000,
+                cold: true,
+            },
+        );
+        assert!(report.permitted && report.changed);
+        assert_eq!(message::text(&out[2]), "[dropped §2§]");
+    }
+
+    #[test]
+    fn a_flush_that_frees_a_fifth_of_the_context_applies_now() {
+        let mut state = ContextState::default();
+        let messages = conversation(20, 10_000);
+        run(&messages, &mut state, &warm(1_000_000));
+        // Even tags are tool outputs (odd ones are the user messages).
+        for tag in [2, 4, 6, 8, 10] {
+            state.queued.insert(tag);
+        }
+        state.flush_requested = true;
+        let (_, report) = run(&messages, &mut state, &warm(1_000_000));
+        assert!(report.permitted && report.changed && !report.flush_deferred);
+        assert!(!state.flush_requested);
+    }
+
+    #[test]
+    fn a_permitted_request_that_changes_nothing_is_not_a_change() {
+        let mut state = ContextState::default();
+        let messages = conversation(20, 10_000);
+        // Measured past execute every time: the first requests drop what
+        // they can; once nothing droppable is left outside the protected
+        // tail, a request is still permitted but changes nothing (the noisy
+        // `context rewrite` lines of the 2026-11-20 logs).
+        let measured = with_measured_usage(&messages, 50_000);
+        let mut last = None;
+        for _ in 0..12 {
+            let (_, report) = run(&measured, &mut state, &warm(70_000));
+            assert!(report.permitted);
+            let done = !report.changed;
+            last = Some(report);
+            if done {
+                break;
+            }
+        }
+        let last = last.unwrap();
+        assert!(!last.changed, "{last:?}");
+        assert!(last.pressure_dropped.is_empty());
     }
 
     #[test]

@@ -72,13 +72,20 @@ fn tier(body: &str, name: &str) -> String {
 /// The compartments of `reply` for `job`: the first opens the chunk at its
 /// start key, the last closes it at its end key.
 ///
+/// The model's ranges are repaired rather than trusted: a reversed range is
+/// swapped, ranges are clamped into the span and put in tag order, and a
+/// compartment that overlaps its predecessor starts after it (or, when it
+/// lies inside it, is merged into it). Interior boundaries only decide which
+/// summary stands for which tags, and the first and last are pinned to the
+/// span anyway, so a misnumbered reply still folds (the 2026-11-20 logs lost
+/// whole folds to `§293§-§278§` and to an overlap).
+///
 /// # Errors
 ///
-/// When the reply holds no compartment, one lacks its range or `<p1>`, the
-/// ranges leave the span or run out of order.
+/// When the reply holds no compartment, or one lacks a numeric range or
+/// `<p1>`.
 pub(crate) fn parse(reply: &str, job: &Job) -> anyhow::Result<Vec<Compartment>> {
-    let mut compartments = Vec::new();
-    let mut previous_end = job.first_tag.saturating_sub(1);
+    let mut parsed = Vec::new();
     for captures in compartment_pattern().captures_iter(reply) {
         let (attributes, body) = (&captures[1], &captures[2]);
         let range = |name: &str| -> anyhow::Result<u32> {
@@ -86,16 +93,12 @@ pub(crate) fn parse(reply: &str, job: &Job) -> anyhow::Result<Vec<Compartment>> 
                 .and_then(|value| value.trim_matches('§').parse().ok())
                 .ok_or_else(|| anyhow::anyhow!("a compartment has no numeric {name}"))
         };
-        let (start, end) = (range("start")?, range("end")?);
-        if start > end || (!compartments.is_empty() && start <= previous_end) || end > job.last_tag
-        {
-            anyhow::bail!(
-                "compartment §{start}§-§{end}§ is out of order or outside §{}§-§{}§",
-                job.first_tag,
-                job.last_tag
-            );
+        let (mut start, mut end) = (range("start")?, range("end")?);
+        if start > end {
+            std::mem::swap(&mut start, &mut end);
         }
-        previous_end = end;
+        let start = start.clamp(job.first_tag, job.last_tag);
+        let end = end.clamp(job.first_tag, job.last_tag);
         let tiers = [
             tier(body, "p1"),
             tier(body, "p2"),
@@ -105,7 +108,7 @@ pub(crate) fn parse(reply: &str, job: &Job) -> anyhow::Result<Vec<Compartment>> 
         if tiers[0].is_empty() {
             anyhow::bail!("compartment §{start}§-§{end}§ has no <p1>");
         }
-        compartments.push(Compartment {
+        parsed.push(Compartment {
             start_key: None,
             end_key: None,
             start_tag: start,
@@ -118,6 +121,28 @@ pub(crate) fn parse(reply: &str, job: &Job) -> anyhow::Result<Vec<Compartment>> 
             created_ms: 0,
             tiers,
         });
+    }
+    parsed.sort_by_key(|compartment| (compartment.start_tag, compartment.end_tag));
+    let mut compartments: Vec<Compartment> = Vec::with_capacity(parsed.len());
+    for mut compartment in parsed {
+        if let Some(previous) = compartments.last_mut()
+            && compartment.start_tag <= previous.end_tag
+        {
+            if compartment.end_tag <= previous.end_tag {
+                // Inside its predecessor: one summary for the shared tags.
+                for (into, from) in previous.tiers.iter_mut().zip(&compartment.tiers) {
+                    if !from.is_empty() {
+                        if !into.is_empty() {
+                            into.push(' ');
+                        }
+                        into.push_str(from);
+                    }
+                }
+                continue;
+            }
+            compartment.start_tag = previous.end_tag + 1;
+        }
+        compartments.push(compartment);
     }
     let Some(first) = compartments.first_mut() else {
         anyhow::bail!("the historian returned no compartment");
@@ -176,13 +201,36 @@ mod tests {
     #[test]
     fn broken_replies_publish_nothing() {
         assert!(parse("no xml here", &job()).is_err());
-        let backwards = r#"<compartment start="9" end="5"><p1>x</p1></compartment>"#;
-        assert!(parse(backwards, &job()).is_err());
-        let outside = r#"<compartment start="3" end="99"><p1>x</p1></compartment>"#;
-        assert!(parse(outside, &job()).is_err());
-        let overlap = r#"<compartment start="3" end="9"><p1>x</p1></compartment><compartment start="8" end="12"><p1>y</p1></compartment>"#;
-        assert!(parse(overlap, &job()).is_err());
         let empty = r#"<compartment start="3" end="9"><p2>x</p2></compartment>"#;
         assert!(parse(empty, &job()).is_err());
+        let unnumbered = r#"<compartment start="x" end="9"><p1>x</p1></compartment>"#;
+        assert!(parse(unnumbered, &job()).is_err());
+    }
+
+    fn ranges(compartments: &[Compartment]) -> Vec<(u32, u32)> {
+        compartments
+            .iter()
+            .map(|compartment| (compartment.start_tag, compartment.end_tag))
+            .collect()
+    }
+
+    #[test]
+    fn misnumbered_ranges_are_repaired_into_a_tiling_of_the_span() {
+        // Reversed (the live `§293§-§278§` shape) and out of order.
+        let reversed = r#"<compartment start="20" end="13"><p1>b</p1></compartment><compartment start="12" end="3"><p1>a</p1></compartment>"#;
+        let repaired = parse(reversed, &job()).unwrap();
+        assert_eq!(ranges(&repaired), [(3, 12), (13, 20)]);
+        assert_eq!(repaired[0].tiers[0], "a");
+        // An overlap starts after its predecessor.
+        let overlap = r#"<compartment start="3" end="9"><p1>x</p1></compartment><compartment start="8" end="12"><p1>y</p1></compartment>"#;
+        assert_eq!(ranges(&parse(overlap, &job()).unwrap()), [(3, 9), (10, 20)]);
+        // Out of the span: clamped.
+        let outside = r#"<compartment start="1" end="99"><p1>x</p1></compartment>"#;
+        assert_eq!(ranges(&parse(outside, &job()).unwrap()), [(3, 20)]);
+        // Nested inside its predecessor: merged into it.
+        let nested = r#"<compartment start="3" end="15"><p1>outer</p1></compartment><compartment start="5" end="9"><p1>inner</p1></compartment><compartment start="16" end="20"><p1>last</p1></compartment>"#;
+        let merged = parse(nested, &job()).unwrap();
+        assert_eq!(ranges(&merged), [(3, 15), (16, 20)]);
+        assert_eq!(merged[0].tiers[0], "outer inner");
     }
 }

@@ -254,7 +254,15 @@ impl ContextSession {
         // A rewrite on a warm cache costs the provider's cache after the first
         // changed message: each one is logged with what it dropped and how
         // full the window was.
-        if report.permitted && !cold {
+        if report.flush_deferred {
+            tracing::debug!(
+                target: "pa_context",
+                session = %self.session_id,
+                usage = report.usage,
+                "ctx.flush held until the cache is cold or the context passes the execute share"
+            );
+        }
+        if report.permitted && !cold && report.changed {
             tracing::info!(
                 target: "pa_context",
                 session = %self.session_id,
