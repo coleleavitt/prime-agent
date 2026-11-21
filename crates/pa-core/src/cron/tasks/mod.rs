@@ -26,7 +26,7 @@ pub mod session;
 pub mod store;
 
 pub use book::{Fire, FireKind, TaskBook, TickSettle};
-pub use session::{LoopRun, LoopTurn, SessionTasks, TaskFlags};
+pub use session::{ChainEnd, ChainObserver, LoopRun, LoopTurn, SessionTasks, TaskFlags};
 
 /// The injected row a scheduled task's fire starts its turn with.
 pub const SCHEDULED_TASK_FIRE_CUSTOM_TYPE: &str = "scheduled_task_fire";

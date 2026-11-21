@@ -675,6 +675,12 @@ impl TaskBook {
         ids.len()
     }
 
+    /// A fired self-paced wake-up's turn is running (or has not settled).
+    #[must_use]
+    pub fn has_tick_in_flight(&self) -> bool {
+        self.loops.tick_in_flight.is_some()
+    }
+
     /// The user interrupted a turn: pending self-paced wakeups are
     /// cancelled (Claude Code's abort rule; recurring tasks keep running).
     pub fn user_abort(&mut self) -> usize {

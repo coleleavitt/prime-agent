@@ -583,6 +583,18 @@ pub trait SessionFeature: Send + Sync {
         let _ = context;
     }
 
+    /// The session's self-paced wake-up chain ended outside the model's own
+    /// `rlm.schedule_wakeup` calls: a user interrupt cancelled it, or a
+    /// `/loop` the user ran took it over. Called from the abort or command
+    /// path, possibly before the interrupted run settles: it must not block.
+    fn on_wakeup_chain_end(
+        &self,
+        context: &Arc<SessionFeatureContext>,
+        end: crate::cron::tasks::ChainEnd,
+    ) {
+        let _ = (context, end);
+    }
+
     /// The model finished a turn without tool calls and the run is about to
     /// end (no queued steer or follow-up continues it): Claude Code's `Stop`
     /// decision point. Text returned here keeps the agent going: it reaches
@@ -1039,6 +1051,17 @@ pub(crate) fn observe_session_start(
 ) {
     for feature in features {
         feature.on_session_start(context, history);
+    }
+}
+
+/// Tell `features` the session's wake-up chain ended ([`SessionFeature::on_wakeup_chain_end`]).
+pub(crate) fn observe_wakeup_chain_end(
+    features: &[Arc<dyn SessionFeature>],
+    context: &Arc<SessionFeatureContext>,
+    end: crate::cron::tasks::ChainEnd,
+) {
+    for feature in features {
+        feature.on_wakeup_chain_end(context, end);
     }
 }
 

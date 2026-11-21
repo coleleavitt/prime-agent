@@ -1755,6 +1755,19 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         });
     let session_end =
         crate::features::SessionEndNotice::new(crate::features::installed(), &feature_context);
+    // The features hear when a user interrupt or a `/loop` ends the
+    // session's wake-up chain (the `/steward` watch ends on it).
+    if let Some(tasks) = config
+        .cron_store
+        .as_ref()
+        .and_then(|wiring| wiring.session_tasks.as_ref())
+        && !crate::features::installed().is_empty()
+    {
+        let context = Arc::clone(&feature_context);
+        tasks.set_chain_observer(Arc::new(move |end| {
+            crate::features::observe_wakeup_chain_end(crate::features::installed(), &context, end);
+        }));
+    }
     let engine = SessionEngine {
         session,
         skills: resources.skills,

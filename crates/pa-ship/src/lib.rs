@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pa_agent::types::AgentMessage;
+use pa_core::cron::tasks::ChainEnd;
 use pa_core::features::{
     FeatureFuture,
     FeatureNotice,
@@ -586,6 +587,24 @@ impl Shared {
         }
     }
 
+    /// The session's wake-up chain ended outside the watch's own wake-up
+    /// calls: a user interrupt cancelled it (`wakeup_cancelled`). The
+    /// watch ends now, not at its next pass.
+    fn chain_ended(&self, context: &SessionFeatureContext, end: ChainEnd) {
+        let reason = match end {
+            ChainEnd::UserAbort => EndReason::WakeupCancelled,
+            ChainEnd::LoopCommand => return,
+        };
+        let mut sessions = self.sessions();
+        if let Some(watch) = sessions
+            .get_mut(&context.session_id)
+            .and_then(|state| state.watch.as_mut())
+            .filter(|watch| watch.on())
+        {
+            self.end(context, watch, reason);
+        }
+    }
+
     /// The run ended: a pass that armed no wake-up ends the watch.
     fn run_ended(&self, context: &SessionFeatureContext) {
         let mut sessions = self.sessions();
@@ -842,6 +861,10 @@ impl SessionFeature for ShipFeature {
 
     fn on_agent_stop(&self, context: &Arc<SessionFeatureContext>) {
         self.shared.run_ended(context);
+    }
+
+    fn on_wakeup_chain_end(&self, context: &Arc<SessionFeatureContext>, end: ChainEnd) {
+        self.shared.chain_ended(context, end);
     }
 
     fn on_session_end(&self, context: &Arc<SessionFeatureContext>, _reason: &str) {

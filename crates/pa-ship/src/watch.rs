@@ -98,6 +98,7 @@ pub enum EndReason {
     TypedStop,
     NewStart,
     NewConversation,
+    WakeupCancelled,
     ChainEnded,
     Unread,
     FlagOff,
@@ -118,6 +119,7 @@ impl EndReason {
             EndReason::TypedStop => "typed_stop",
             EndReason::NewStart => "new_start",
             EndReason::NewConversation => "new_conversation",
+            EndReason::WakeupCancelled => "wakeup_cancelled",
             EndReason::ChainEnded => "chain_ended",
             EndReason::Unread => "unread",
             EndReason::FlagOff => "flag_off",
@@ -138,7 +140,13 @@ impl EndReason {
             EndReason::TypedStop => "you stopped it".to_string(),
             EndReason::NewStart => "a new watch started".to_string(),
             EndReason::NewConversation => "the conversation changed".to_string(),
-            EndReason::ChainEnded => "another wake-up replaced the watch's".to_string(),
+            EndReason::WakeupCancelled => {
+                "its check-in was cancelled. Esc or Ctrl+C does that".to_string()
+            }
+            EndReason::ChainEnded => {
+                "its check-ins were replaced. Starting a /loop or another wake-up does that"
+                    .to_string()
+            }
             EndReason::Unread => format!("pull request #{pr} could not be read four times in a row"),
             EndReason::FlagOff => "ship and watch was turned off".to_string(),
             EndReason::OtherCheckout => "the pull request's branch is no longer checked out here".to_string(),

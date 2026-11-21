@@ -197,3 +197,50 @@ fn loop_commands_schedule_on_the_host() {
         "No loop is running."
     );
 }
+
+/// The chain observer hears a user interrupt only when it cancelled a
+/// pending wake-up or a fired one was running (Claude Code emits its
+/// signal only then), and a `/loop` that takes the wake-ups over.
+#[test]
+fn the_chain_observer_hears_interrupts_that_cancel_and_loops_that_take_over() {
+    let (tasks, now) = tasks(TaskFlags::default());
+    tasks.bind("s-1", Err("in memory".to_string()));
+    let heard: Arc<std::sync::Mutex<Vec<ChainEnd>>> = Arc::default();
+    tasks.set_chain_observer({
+        let heard = Arc::clone(&heard);
+        Arc::new(move |end| heard.lock().unwrap().push(end))
+    });
+    // Nothing pending: an interrupt is not a chain end.
+    assert_eq!(tasks.user_abort(), 0);
+    // A pending wake-up the interrupt cancels.
+    host::schedule_wakeup(
+        &tasks,
+        &json!({ "delay_seconds": 600, "prompt": "/steward --tend 12", "reason": "checks run" }),
+    )
+    .unwrap();
+    assert_eq!(tasks.user_abort(), 1);
+    // A fired wake-up's turn is running: the interrupt ends the chain.
+    host::schedule_wakeup(
+        &tasks,
+        &json!({ "delay_seconds": 60, "prompt": "/steward --tend 12", "reason": "checks run" }),
+    )
+    .unwrap();
+    now.store(ms("2026-10-17T10:10:00Z"), Ordering::SeqCst);
+    assert_eq!(tasks.take_due().len(), 1);
+    assert_eq!(tasks.user_abort(), 0);
+    // An interval alone does not take the wake-ups over; a prompt does,
+    // and so does a stop that cancelled something.
+    tasks.run_loop_command("10m").unwrap();
+    tasks.run_loop_command("babysit the PR").unwrap();
+    tasks.run_loop_command("stop").unwrap();
+    tasks.run_loop_command("stop").unwrap();
+    assert_eq!(
+        *heard.lock().unwrap(),
+        vec![
+            ChainEnd::UserAbort,
+            ChainEnd::UserAbort,
+            ChainEnd::LoopCommand,
+            ChainEnd::LoopCommand,
+        ]
+    );
+}

@@ -673,6 +673,7 @@ pub(super) const SHIP_ENDED: EventRule = EventRule {
                     "typed_stop",
                     "new_start",
                     "new_conversation",
+                    "wakeup_cancelled",
                     "chain_ended",
                     "unread",
                     "flag_off",

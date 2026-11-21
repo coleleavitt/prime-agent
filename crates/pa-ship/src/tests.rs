@@ -499,3 +499,27 @@ fn the_bundled_skills_are_typed_only_commands_over_the_ship_module() {
         ]
     );
 }
+
+#[test]
+fn an_interrupt_that_cancels_the_check_in_ends_the_watch_at_once() {
+    let fixture = fixture("ship-wakeup-cancelled", "notes.md");
+    fixture.start();
+    fixture.arm(&binding().wake_prompt());
+    // Esc while the check-in is pending: the cron book cancels it and
+    // tells the features before the interrupted run settles.
+    fixture
+        .feature
+        .on_wakeup_chain_end(&fixture.context, ChainEnd::UserAbort);
+    fixture.feature.shared.run_ended(&fixture.context);
+    assert_eq!(
+        fixture.feature.shared.status(&fixture.context)["ended"],
+        json!("wakeup_cancelled")
+    );
+    let ended = fixture.pass();
+    assert_eq!(
+        (ended["active"].clone(), ended["reason"].clone()),
+        (json!(false), json!("wakeup_cancelled"))
+    );
+    assert_eq!(fixture.ended_reasons(), vec!["wakeup_cancelled"]);
+    fixture.assert_catalogued();
+}

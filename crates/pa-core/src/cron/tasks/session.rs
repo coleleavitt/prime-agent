@@ -35,6 +35,21 @@ use super::store::{SCHEDULED_TASKS_FILENAME, read_durable_tasks, write_durable_t
 /// The scheduler's clock (epoch ms); tests inject theirs.
 pub type TaskClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// How the session's self-paced wake-up chain ended outside the model's
+/// own `rlm.schedule_wakeup` calls (Claude Code's two loop signals, which
+/// its `/steward` watch ends on).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainEnd {
+    /// The user interrupted a turn while a wake-up was pending or a fired
+    /// one was running: the interrupt cancelled it (Esc, Ctrl+C).
+    UserAbort,
+    /// A `/loop` the user ran took over the session's wake-ups.
+    LoopCommand,
+}
+
+/// Told of every [`ChainEnd`]; the session engine installs one.
+pub type ChainObserver = Arc<dyn Fn(ChainEnd) + Send + Sync>;
+
 /// `PRIME_AGENT_DISABLE_CRON`: the scheduling surface refuses (Claude
 /// Code's `CLAUDE_CODE_DISABLE_CRON`).
 pub const DISABLE_ENV: &str = "PRIME_AGENT_DISABLE_CRON";
@@ -95,6 +110,7 @@ pub struct SessionTasks {
     durable_path: std::sync::Mutex<Option<PathBuf>>,
     bound_session: std::sync::Mutex<Option<String>>,
     changed: tokio::sync::Notify,
+    chain_observer: std::sync::Mutex<Option<ChainObserver>>,
 }
 
 impl std::fmt::Debug for SessionTasks {
@@ -122,6 +138,7 @@ impl SessionTasks {
             durable_path: std::sync::Mutex::new(None),
             bound_session: std::sync::Mutex::new(None),
             changed: tokio::sync::Notify::new(),
+            chain_observer: std::sync::Mutex::new(None),
         })
     }
 
@@ -279,8 +296,31 @@ impl SessionTasks {
         self.with_book(|book, _, _| book.stop_loops())
     }
 
+    /// The user interrupted a turn: pending self-paced wake-ups end. When
+    /// one was pending or a fired one was running, the chain observer hears
+    /// [`ChainEnd::UserAbort`] (Claude Code emits its signal only then).
     pub fn user_abort(&self) -> usize {
-        self.with_book(|book, _, _| book.user_abort())
+        let (cancelled, ticking) = self.with_book(|book, _, _| {
+            let ticking = book.has_tick_in_flight();
+            (book.user_abort(), ticking)
+        });
+        if cancelled > 0 || ticking {
+            self.chain_ended(ChainEnd::UserAbort);
+        }
+        cancelled
+    }
+
+    /// Install the observer told of every [`ChainEnd`] (one per session
+    /// engine: a later engine replaces it).
+    pub fn set_chain_observer(&self, observer: ChainObserver) {
+        *self.chain_observer.lock_or_recover() = Some(observer);
+    }
+
+    fn chain_ended(&self, end: ChainEnd) {
+        let observer = self.chain_observer.lock_or_recover().clone();
+        if let Some(observer) = observer {
+            observer(end);
+        }
     }
 
     /// Take what is due now. The caller has checked the session is idle.
@@ -333,13 +373,30 @@ impl SessionTasks {
     /// # Errors
     ///
     /// A usage error, the book's refusal, or the disabled message.
+    ///
+    /// A `/loop` that takes over the wake-ups (any but an interval alone,
+    /// Claude Code's rule) and a `/loop stop` that cancelled something
+    /// tell the chain observer [`ChainEnd::LoopCommand`].
     pub fn run_loop_command(&self, args: &str) -> Result<LoopRun, String> {
         self.ensure_enabled()?;
+        let plan = parse_loop(args)?;
+        let takes_over = !matches!(plan, LoopPlan::Stop | LoopPlan::AutonomousFixed { .. });
+        let run = self.run_loop_plan(plan)?;
+        if takes_over {
+            self.chain_ended(ChainEnd::LoopCommand);
+        }
+        Ok(run)
+    }
+
+    fn run_loop_plan(&self, plan: LoopPlan) -> Result<LoopRun, String> {
         let persistent = self.flags.persistent_preamble;
         let days = self.max_age_days();
-        match parse_loop(args)? {
+        match plan {
             LoopPlan::Stop => {
                 let cancelled = self.stop_loops();
+                if cancelled > 0 {
+                    self.chain_ended(ChainEnd::LoopCommand);
+                }
                 Ok(LoopRun {
                     text: if cancelled == 0 {
                         "No loop is running.".to_string()
