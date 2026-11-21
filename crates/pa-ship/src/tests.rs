@@ -523,3 +523,25 @@ fn an_interrupt_that_cancels_the_check_in_ends_the_watch_at_once() {
     assert_eq!(fixture.ended_reasons(), vec!["wakeup_cancelled"]);
     fixture.assert_catalogued();
 }
+
+#[test]
+fn a_loop_the_user_starts_ends_the_watch_at_once() {
+    let fixture = fixture("ship-chain-ended", "notes.md");
+    fixture.start();
+    fixture.arm(&binding().wake_prompt());
+    fixture.feature.shared.run_ended(&fixture.context);
+    // A typed `/loop babysit the deploy` takes the session's wake-ups over.
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Typed);
+    fixture
+        .feature
+        .on_wakeup_chain_end(&fixture.context, ChainEnd::LoopCommand);
+    assert_eq!(
+        fixture.feature.shared.status(&fixture.context)["ended"],
+        json!("chain_ended")
+    );
+    assert_eq!(fixture.ended_reasons(), vec!["chain_ended"]);
+    // The watch's own wake-up, if it still fires, hears why.
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    assert_eq!(fixture.pass()["reason"], json!("chain_ended"));
+    fixture.assert_catalogued();
+}

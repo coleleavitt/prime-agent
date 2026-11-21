@@ -17,7 +17,9 @@
 //! - the integrity pins ([`pins`]) whose change ends a watch;
 //! - the wake-up contract: a pass that ends without arming
 //!   `/steward --tend N` ends the watch (`no_wakeup`), `stop` ends it
-//!   (`model_stop`), another wake-up replacing it ends it (`chain_ended`);
+//!   (`model_stop`), another wake-up or a typed `/loop` replacing it ends
+//!   it (`chain_ended`), an interrupt that cancels it ends it
+//!   (`wakeup_cancelled`);
 //! - the left-behind notice when a session whose watch was on resumes (a
 //!   watch is process state, not carried over);
 //! - the adoption events `ship_started`, `ship_look`, `ship_ended` and
@@ -588,12 +590,13 @@ impl Shared {
     }
 
     /// The session's wake-up chain ended outside the watch's own wake-up
-    /// calls: a user interrupt cancelled it (`wakeup_cancelled`). The
-    /// watch ends now, not at its next pass.
+    /// calls: a user interrupt cancelled it (`wakeup_cancelled`), or a
+    /// `/loop` the user ran took it over (`chain_ended`). The watch ends
+    /// now, not at its next pass.
     fn chain_ended(&self, context: &SessionFeatureContext, end: ChainEnd) {
         let reason = match end {
             ChainEnd::UserAbort => EndReason::WakeupCancelled,
-            ChainEnd::LoopCommand => return,
+            ChainEnd::LoopCommand => EndReason::ChainEnded,
         };
         let mut sessions = self.sessions();
         if let Some(watch) = sessions

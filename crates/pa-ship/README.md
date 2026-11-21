@@ -17,9 +17,10 @@ absent from `--no-default-features`. Design: `docs/design-ship-and-watch.md`.
   credential store; a listed `git merge` passes a pre-merge check (no symbolic link, no never-edit file, at most two
   base merges); `file.edit` never touches the never-edit files; web, MCP, computer use, other agents and skills are
   refused. Only a turn whose origin is `TurnOrigin::Typed` (`pa_core::features::session_turn_origin`) lifts it.
-- The wake-up contract (`after_host_request` on `rlm.schedule_wakeup`, `on_agent_stop`): a pass that ends without
-  arming `/steward --tend N` ends the watch (`no_wakeup`); `stop` ends it (`model_stop`); a wake-up with another
-  prompt ends it (`chain_ended`).
+- The wake-up contract (`after_host_request` on `rlm.schedule_wakeup`, `on_agent_stop`, `on_wakeup_chain_end`): a
+  pass that ends without arming `/steward --tend N` ends the watch (`no_wakeup`); `stop` ends it (`model_stop`); a
+  wake-up with another prompt or a `/loop` the user runs ends it at once (`chain_ended`); Esc or Ctrl+C cancelling
+  the pending check-in ends it at once (`wakeup_cancelled`).
 - The integrity pins (`pins`): git's config and hooks, gh's config, the gh and git programs, shell start-up files,
   the project's agent and Claude Code settings, `.mcp.json`, the steward instructions. A change ends the watch at the
   next pass (`mark_changed`).
