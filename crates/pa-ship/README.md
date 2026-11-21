@@ -14,8 +14,9 @@ absent from `--no-default-features`. Design: `docs/design-ship-and-watch.md`.
   `skills/.features/steward`).
 - The fence over a watch's unattended turns (`review_host_request`): `bash.run` runs only plain shell lines, `gh` and
   `git` only in the forms listed for the binding, no other code host's CLI (`pa_bash::forge`), nothing naming a
-  credential store; a listed `git merge` passes a pre-merge check (no symbolic link, no never-edit file, at most two
-  base merges); `file.edit` never touches the never-edit files; web, MCP, computer use, other agents and skills are
+  credential store; a listed `git merge` passes a pre-merge check (at most two base merges; for the base,
+  `BASEREMOTE/BASE` names the commit GitHub's base branch stands at (`gh api repos/REPO/git/ref/heads/BASE`); no
+  symbolic link, no never-edit file); `file.edit` never touches the never-edit files; web, MCP, computer use, other agents and skills are
   refused. Only a turn whose origin is `TurnOrigin::Typed` (`pa_core::features::session_turn_origin`) lifts it.
 - The wake-up contract (`after_host_request` on `rlm.schedule_wakeup`, `on_agent_stop`, `on_wakeup_chain_end`): a
   pass that ends without arming `/steward --tend N` ends the watch (`no_wakeup`); `stop` ends it (`model_stop`); a
@@ -43,7 +44,6 @@ absent from `--no-default-features`. Design: `docs/design-ship-and-watch.md`.
   checks during unattended passes. The terms tell the user so, and the rules forbid it to the model.
 - Not the cloud PR Steward, ultrareview's remote ship, or the `cc-start` marker. Only github.com pull requests.
 - A watch is not carried over a resume or a worker restart (Claude Code's behavior).
-- The base merge's "is `BASEREMOTE/BASE` where GitHub's base is" check is not made.
 
 ## Public API
 

@@ -731,8 +731,10 @@ impl Shared {
         }
     }
 
-    /// The pre-merge check of a listed merge; a refusal is logged and the
-    /// watch goes on.
+    /// The pre-merge check of a listed merge (the base merge limit, then
+    /// for the base Claude Code's "is `BASEREMOTE/BASE` where GitHub's base
+    /// is" check, then what it would bring in); a refusal is logged and
+    /// the watch goes on.
     async fn review_merge(
         &self,
         context: &SessionFeatureContext,
@@ -746,21 +748,36 @@ impl Shared {
                 .get(&context.session_id)
                 .and_then(|state| state.watch.as_ref())
                 .is_some_and(|watch| watch.base_merges >= watch::MAX_BASE_MERGES);
-        let refusal = if over_limit {
-            Some("limit")
-        } else {
-            fence::merge_refusal(cwd, target).await
-        };
-        if let Some(reason) = refusal {
-            track(
-                context.telemetry.as_ref(),
-                SHIP_MERGE_REFUSED_EVENT,
-                &[
-                    ("kind", Value::from(kind.as_str())),
-                    ("reason", Value::from(reason)),
-                ],
+        if over_limit {
+            return Self::refuse_merge(
+                context,
+                kind,
+                "limit",
+                fence::merge_refused_message(kind, target, "limit"),
             );
-            return FeatureVerdict::Block(fence::merge_refused_message(kind, target, reason));
+        }
+        if kind == MergeKind::Base {
+            let binding = self
+                .sessions()
+                .get(&context.session_id)
+                .and_then(|state| state.watch.as_ref())
+                .map(|watch| watch.binding.clone());
+            if let Some(binding) = binding
+                && let Some(refusal) =
+                    fence::base_refusal(cwd, &binding, target, self.options.path_var.as_deref())
+                        .await
+            {
+                return Self::refuse_merge(context, kind, refusal.reason, refusal.message);
+            }
+        }
+        let refusal = fence::merge_refusal(cwd, target).await;
+        if let Some(reason) = refusal {
+            return Self::refuse_merge(
+                context,
+                kind,
+                reason,
+                fence::merge_refused_message(kind, target, reason),
+            );
         }
         if kind == MergeKind::Base
             && let Some(watch) = self
@@ -771,6 +788,24 @@ impl Shared {
             watch.base_merges += 1;
         }
         FeatureVerdict::Allow
+    }
+
+    /// Refuse a listed merge: the event, then `message` to the model.
+    fn refuse_merge(
+        context: &SessionFeatureContext,
+        kind: MergeKind,
+        reason: &str,
+        message: String,
+    ) -> FeatureVerdict {
+        track(
+            context.telemetry.as_ref(),
+            SHIP_MERGE_REFUSED_EVENT,
+            &[
+                ("kind", Value::from(kind.as_str())),
+                ("reason", Value::from(reason)),
+            ],
+        );
+        FeatureVerdict::Block(message)
     }
 
     /// A resumed session whose record says a watch was on: the watch was

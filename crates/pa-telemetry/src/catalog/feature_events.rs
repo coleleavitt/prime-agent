@@ -702,7 +702,14 @@ pub(super) const SHIP_MERGE_REFUSED: EventRule = EventRule {
         (
             "reason",
             required(enum_rule(
-                &["never_edit", "symlink", "limit", "unread", "other"],
+                &[
+                    "never_edit",
+                    "symlink",
+                    "limit",
+                    "unread",
+                    "base_unconfirmed",
+                    "other",
+                ],
                 "other",
             )),
         ),

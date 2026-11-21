@@ -489,6 +489,104 @@ pub async fn merge_refusal(cwd: &Path, target: &str) -> Option<&'static str> {
     None
 }
 
+/// Whether `text` is a full commit id (SHA-1 or SHA-256).
+fn is_commit_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64)
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Why a merge of the base is refused before anything is read from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseRefusal {
+    /// The `ship_merge_refused` reason (`base_unconfirmed`, `other`).
+    pub reason: &'static str,
+    /// What the model is told.
+    pub message: String,
+}
+
+/// Claude Code's check before a merge of the base: `target`
+/// (`BASEREMOTE/BASE`) must name, in the checkout at `cwd`, the commit
+/// GitHub says the base branch stands at now (`gh api
+/// repos/REPO/git/ref/heads/BASE`), so the merge brings exactly what has
+/// landed there. `gh` resolves through `path_var` when given. `None` when
+/// the two agree.
+pub async fn base_refusal(
+    cwd: &Path,
+    binding: &Binding,
+    target: &str,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<BaseRefusal> {
+    let bounded = |mut command: tokio::process::Command, seconds: u64| async move {
+        command
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        match tokio::time::timeout(std::time::Duration::from_secs(seconds), command.output()).await
+        {
+            Ok(Ok(output)) if output.status.success() => {
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            }
+            Ok(Ok(_) | Err(_)) | Err(_) => String::new(),
+        }
+    };
+    let mut git = tokio::process::Command::new("git");
+    git.args([
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &format!("{target}^{{commit}}"),
+    ])
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .env("GIT_TERMINAL_PROMPT", "0");
+    let mut gh = tokio::process::Command::new("gh");
+    gh.args([
+        "api",
+        "--hostname",
+        &binding.host,
+        &format!("repos/{}/git/ref/heads/{}", binding.repo, binding.base),
+        "--jq",
+        ".object.sha",
+    ])
+    .env("GH_PROMPT_DISABLED", "1")
+    .env("GH_NO_UPDATE_NOTIFIER", "1");
+    if let Some(path_var) = path_var {
+        gh.env("PATH", path_var);
+    }
+    let (local, remote) = tokio::join!(bounded(git, 10), bounded(gh, 8));
+    let base = &binding.base;
+    let (reason, why) = if !is_commit_id(&local) {
+        (
+            "other",
+            format!("git can't say which commit {target} is. Fetch it first"),
+        )
+    } else if !is_commit_id(&remote) {
+        (
+            "base_unconfirmed",
+            format!(
+                "GitHub didn't say where {base} stands, so whether what the merge would bring has landed there can't be told. Try again in a moment. If that fails three times, leave this merge to the user"
+            ),
+        )
+    } else if local != remote {
+        (
+            "base_unconfirmed",
+            format!(
+                "what {target} names in this checkout isn't where {base} stands on GitHub now. It may have moved since your fetch: fetch it again, and run the merge as your very next call. If that fails three times, leave this merge to the user"
+            ),
+        )
+    } else {
+        return None;
+    };
+    Some(BaseRefusal {
+        reason,
+        message: format!(
+            "Merging `{target}` (the base branch) is refused: {why}. The watch goes on."
+        ),
+    })
+}
+
 /// The refusal the model sees for a merge the pre-merge check refused.
 #[must_use]
 pub fn merge_refused_message(kind: MergeKind, target: &str, reason: &str) -> String {

@@ -72,9 +72,53 @@ fn checkout(root: &Path, base_file: &str) -> PathBuf {
     cwd
 }
 
+/// A fake `gh` in `<root>/bin` that prints `<root>/base-sha` (GitHub's
+/// base commit) and fails while that file is missing. Run once here, with
+/// a bounded retry on ETXTBSY (a sibling test's fork can hold the fresh
+/// script's write handle), so the code under test never meets it.
+fn fake_gh(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    std::fs::write(
+        &gh,
+        // Shell builtins only: the fence hands `gh` this folder alone as PATH.
+        "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\nIFS= read -r sha < \"${0%/*}/../base-sha\" || exit 1\nprintf '%s\\n' \"$sha\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for attempt in 0.. {
+        match std::process::Command::new(&gh).arg("--warm").status() {
+            Ok(status) => {
+                assert!(status.success());
+                break;
+            }
+            Err(error) if error.raw_os_error() == Some(26) && attempt < 100 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => panic!("the fake gh runs: {error}"),
+        }
+    }
+    bin
+}
+
+/// What `origin/main` names in `cwd`.
+fn origin_main(cwd: &Path) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(cwd)
+        .args(["rev-parse", "origin/main"])
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
 fn fixture(session_id: &str, base_file: &str) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let cwd = checkout(tmp.path(), base_file);
+    // GitHub's base is where `origin/main` is, unless a test moves it.
+    std::fs::write(tmp.path().join("base-sha"), origin_main(&cwd) + "\n").unwrap();
+    let bin = fake_gh(tmp.path());
     let events: Events = Arc::default();
     let clock = Arc::new(AtomicU64::new(1_000));
     let feature = ShipFeature::with(ShipOptions {
@@ -84,7 +128,7 @@ fn fixture(session_id: &str, base_file: &str) -> Fixture {
             Arc::new(move || clock.load(Ordering::SeqCst))
         },
         home: None,
-        path_var: None,
+        path_var: Some(bin.into_os_string()),
     });
     let telemetry = {
         let events = Arc::clone(&events);
@@ -412,6 +456,50 @@ async fn a_base_merge_that_brings_mcp_json_is_refused_and_the_watch_goes_on() {
             )
             .await,
         FeatureVerdict::Allow
+    );
+}
+
+#[tokio::test]
+async fn a_base_merge_is_refused_unless_the_local_base_is_where_githubs_is() {
+    let fixture = fixture("ship-base-check", "notes.md");
+    fixture.start();
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    let merge = || {
+        fixture.review(
+            "bash.run",
+            json!({
+                "type": "bash.run",
+                "command": "git merge --no-edit origin/main",
+                "cwd": fixture.context.cwd.display().to_string(),
+            }),
+        )
+    };
+    let base_sha = fixture.context.cwd.parent().unwrap().join("base-sha");
+    // The base moved on GitHub since the fetch.
+    std::fs::write(&base_sha, "0123456789abcdef0123456789abcdef01234567\n").unwrap();
+    let moved = merge().await;
+    assert!(
+        matches!(&moved, FeatureVerdict::Block(reason) if reason.contains("isn't where main stands on GitHub now") && reason.contains("fetch it again")),
+        "{moved:?}"
+    );
+    // GitHub did not answer.
+    std::fs::remove_file(&base_sha).unwrap();
+    let unknown = merge().await;
+    assert!(
+        matches!(&unknown, FeatureVerdict::Block(reason) if reason.contains("GitHub didn't say where main stands")),
+        "{unknown:?}"
+    );
+    // They agree: the merge runs.
+    std::fs::write(&base_sha, origin_main(&fixture.context.cwd) + "\n").unwrap();
+    assert_eq!(merge().await, FeatureVerdict::Allow);
+    assert_eq!(
+        fixture.events(SHIP_MERGE_REFUSED_EVENT),
+        vec![json!({ "kind": "base", "reason": "base_unconfirmed" }); 2]
+    );
+    fixture.assert_catalogued();
+    assert_eq!(
+        fixture.feature.shared.status(&fixture.context)["watching"],
+        json!(true)
     );
 }
 
