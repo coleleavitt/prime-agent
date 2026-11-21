@@ -234,21 +234,27 @@ impl SessionLsp {
 }
 
 /// The paths a finished tool call wrote: a `python_repl` cell's
-/// `fileWrites` host fact, or the native `edit` tool's `path`.
+/// `fileWrites` host fact and the files its `bash()` commands changed
+/// (`bashFileWrites`, the bash edit diff's change list), or the native
+/// `edit` tool's `path`.
 fn written_paths(result: &ToolResultObservation, cwd: &Path) -> Vec<PathBuf> {
     if result.is_error && result.tool_name == "edit" {
         return Vec::new();
     }
     if pa_types::ai::is_python_tool_name(&result.tool_name) {
-        return result
-            .host_facts
-            .get("fileWrites")
-            .and_then(Value::as_array)
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for path in ["fileWrites", "bashFileWrites"]
             .into_iter()
+            .filter_map(|fact| result.host_facts.get(fact).and_then(Value::as_array))
             .flatten()
             .filter_map(Value::as_str)
             .map(PathBuf::from)
-            .collect();
+        {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        return paths;
     }
     if result.tool_name == "edit"
         && let Some(path) = result.args.get("path").and_then(Value::as_str)
@@ -450,6 +456,21 @@ mod tests {
                 cwd
             ),
             vec![PathBuf::from("/repo/a.rs")]
+        );
+        // A command's changes count too (a formatter, a generator).
+        assert_eq!(
+            written_paths(
+                &observation(
+                    "python_repl",
+                    json!({"code": "..."}),
+                    json!({
+                        "fileWrites": ["/repo/a.rs"],
+                        "bashFileWrites": ["/repo/a.rs", "/repo/gen.rs"],
+                    })
+                ),
+                cwd
+            ),
+            vec![PathBuf::from("/repo/a.rs"), PathBuf::from("/repo/gen.rs")]
         );
         assert_eq!(
             written_paths(
