@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bash::BashPattern;
 use crate::mode::PermissionMode;
-use crate::paths::{PathAnchors, PathPattern, absolute, is_within};
+use crate::paths::{PathAnchors, PathPattern, absolute, is_within, resolve_links};
 use crate::rule::{BASH_TOOL, RuleBehavior, RuleValue};
 use crate::settings::{Fallback, PermissionSettings, SourceKind, SourcedRule};
 use crate::shell::{self, SimpleCommand, join_raw};
@@ -477,6 +477,14 @@ impl Policy {
             .collect();
         let mut working_dirs = vec![anchors.cwd.clone()];
         working_dirs.extend(settings.additional_directories.iter().cloned());
+        // A working directory reached through a symlink also covers its real
+        // location, where an edit through it lands.
+        for dir in working_dirs.clone() {
+            let real = resolve_links(&dir);
+            if !working_dirs.contains(&real) {
+                working_dirs.push(real);
+            }
+        }
         Policy {
             rules,
             mode,
@@ -589,12 +597,50 @@ impl Policy {
         self.working_dirs.iter().any(|dir| is_within(path, dir))
     }
 
+    /// An edit through a symlink lands at its real path: `Some` for an edit
+    /// whose real path differs from the path it names.
+    fn landing(action: &Action) -> Option<Action> {
+        let Action::Edit { path } = action else {
+            return None;
+        };
+        let real = resolve_links(path);
+        (real != *path).then_some(Action::Edit { path: real })
+    }
+
+    /// Claude Code's auto-mode symlink rule (`tengu_fuzzy_pond`): an edit
+    /// approved without asking (an allow rule, or `acceptEdits` in the
+    /// working directories) whose path goes through a symlink to a place the
+    /// same approval does not cover is refused, naming the real path, so the
+    /// call is made again and judged where the write would land.
+    fn through_symlink(action: &Action, covered: impl Fn(&Action) -> bool) -> Option<Decision> {
+        let landing = Self::landing(action)?;
+        if covered(&landing) {
+            return None;
+        }
+        let (Action::Edit { path }, Action::Edit { path: real }) = (action, &landing) else {
+            return None;
+        };
+        Some(Decision::Deny {
+            reason: format!(
+                "{} goes through a symbolic link to {}, which this permission does not cover. \
+                 Make the same call with {} so it is judged on the real path.",
+                path.display(),
+                real.display(),
+                real.display()
+            ),
+        })
+    }
+
     fn decide_simple(&self, action: &Action) -> Decision {
         let tool = action.tool_name();
-        if let Some(rule) = self
-            .rules_of(RuleBehavior::Deny)
-            .find(|rule| Self::matches(rule, action))
-        {
+        let landing = Self::landing(action);
+        // A deny rule holds for where an edit lands, not only the path it names.
+        if let Some(rule) = self.rules_of(RuleBehavior::Deny).find(|rule| {
+            Self::matches(rule, action)
+                || landing
+                    .as_ref()
+                    .is_some_and(|real| Self::matches(rule, real))
+        }) {
             return Self::deny(action, rule);
         }
         if let Some(rule) = self
@@ -615,15 +661,20 @@ impl Policy {
                 };
             }
             (PermissionMode::AcceptEdits, Action::Edit { path }) if self.in_working_dirs(path) => {
-                return Decision::Allow;
+                return Self::through_symlink(
+                    action,
+                    |real| matches!(real, Action::Edit { path } if self.in_working_dirs(path)),
+                )
+                .unwrap_or(Decision::Allow);
             }
             _ => {}
         }
-        if self
-            .rules_of(RuleBehavior::Allow)
-            .any(|rule| Self::matches(rule, action))
-        {
-            return Decision::Allow;
+        let allowed = |action: &Action| {
+            self.rules_of(RuleBehavior::Allow)
+                .any(|rule| Self::matches(rule, action))
+        };
+        if allowed(action) {
+            return Self::through_symlink(action, allowed).unwrap_or(Decision::Allow);
         }
         if !action.governed() {
             return Decision::Allow;

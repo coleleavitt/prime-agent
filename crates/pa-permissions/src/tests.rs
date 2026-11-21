@@ -874,3 +874,51 @@ fn setting_sources_drop_unselected_files() {
     assert_eq!(kind(&bash(&mut state, "rm x")), "allow");
     assert_eq!(kind(&bash(&mut state, "curl x")), "deny");
 }
+
+/// Claude Code's auto-mode symlink rule: an edit approved without asking
+/// whose path goes through a symlink to a place the approval does not cover
+/// is refused with the real path; a deny rule holds where an edit lands.
+#[cfg(unix)]
+#[test]
+fn an_edit_through_a_symlink_is_judged_where_it_lands() {
+    let tree = Tree::new();
+    let home = tree.paths.home.clone().unwrap();
+    let outside = home.join("dotfiles");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(tree.cwd().join("src")).unwrap();
+    std::os::unix::fs::symlink(&outside, tree.cwd().join("linked")).unwrap();
+    std::os::unix::fs::symlink(tree.cwd().join("src"), tree.cwd().join("alias")).unwrap();
+    tree.user(&json!({ "deny": ["Edit(~/dotfiles/secret)"], "fallback": "ask" }));
+    let mut state = tree.state(true);
+    let edit = |path: PathBuf| Action::Edit { path };
+
+    // A deny rule on the real path holds through the link, in any mode.
+    let denied = state.decide(&edit(tree.cwd().join("linked/secret")));
+    assert_eq!(kind(&denied), "deny");
+
+    state.set_mode(PermissionMode::AcceptEdits).unwrap();
+    assert_eq!(
+        state.decide(&edit(tree.cwd().join("src/a.rs"))),
+        Decision::Allow
+    );
+    // A link that stays inside the working directory is fine.
+    assert_eq!(
+        state.decide(&edit(tree.cwd().join("alias/a.rs"))),
+        Decision::Allow
+    );
+    let real = outside.join("notes.md");
+    assert_eq!(
+        state.decide(&edit(tree.cwd().join("linked/notes.md"))),
+        Decision::Deny {
+            reason: format!(
+                "{} goes through a symbolic link to {}, which this permission does not cover. \
+                 Make the same call with {} so it is judged on the real path.",
+                tree.cwd().join("linked/notes.md").display(),
+                real.display(),
+                real.display()
+            ),
+        }
+    );
+    // The real path itself is outside the working directory: it asks.
+    assert_eq!(kind(&state.decide(&edit(real))), "ask");
+}

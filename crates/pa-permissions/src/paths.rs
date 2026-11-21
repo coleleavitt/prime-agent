@@ -120,6 +120,33 @@ impl PathPattern {
     }
 }
 
+/// `path` with every symlink in its existing part resolved (a missing tail
+/// kept as written): where a write to `path` lands.
+#[must_use]
+pub fn resolve_links(path: &Path) -> PathBuf {
+    let mut existing = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            let mut out = real;
+            for component in tail.iter().rev() {
+                out.push(component);
+            }
+            return out;
+        }
+        match (
+            existing.file_name().map(std::ffi::OsStr::to_os_string),
+            existing.parent(),
+        ) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                existing = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 /// Whether `path` lies in `dir` (or is it).
 #[must_use]
 pub fn is_within(path: &Path, dir: &Path) -> bool {
