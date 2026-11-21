@@ -135,6 +135,14 @@ fn create_session_launch_env(
 }
 
 impl RlmSubagentHost for SupervisorChildSessions {
+    fn stop_children(
+        &self,
+        leave_resumable: bool,
+    ) -> RlmHostFuture<pa_core::session_engine::rlm_stop::StopSweep> {
+        let this = Arc::clone(&self.inner);
+        Box::pin(async move { Ok(this.sweep_for_stop(leave_resumable).await) })
+    }
+
     fn spawn(&self, request: RlmSpawnRequest) -> RlmHostFuture<RlmSpawnHandle> {
         let this = Arc::clone(&self.inner);
         Box::pin(async move {

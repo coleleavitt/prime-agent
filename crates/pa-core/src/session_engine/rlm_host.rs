@@ -336,7 +336,20 @@ pub trait RlmSubagentHost: Send + Sync {
     ) -> RlmHostFuture<Value> {
         Box::pin(async { anyhow::bail!("rlm.session.messages requires a daemon-backed session") })
     }
+    /// End every running child for a sweeping Stop (`/stop`, the ACP stop;
+    /// see [`super::rlm_stop`]); `leave_resumable` is the `resumeAfterStop`
+    /// switch. Only the daemon's supervisor-backed host sweeps: every other
+    /// host refuses with [`STOP_CHILDREN_UNSUPPORTED`], and its children
+    /// keep running through a Stop, so none of them is ever left to resume.
+    fn stop_children(&self, _leave_resumable: bool) -> RlmHostFuture<super::rlm_stop::StopSweep> {
+        Box::pin(async { anyhow::bail!(STOP_CHILDREN_UNSUPPORTED) })
+    }
 }
+
+/// Why a host without a sweeping Stop refuses one: the in-process hosts
+/// (the resident guest, print's inline host) and sessions without children.
+pub const STOP_CHILDREN_UNSUPPORTED: &str = "Stop cannot end background agents hosted in this \
+    process; they keep running, and resuming agents after a Stop needs a daemon session.";
 
 /// Host behavior for sessions with no child runtime: truthful empties and the
 /// TS selector errors, so the kernel surface never silently invents children.

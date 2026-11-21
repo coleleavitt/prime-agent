@@ -1385,9 +1385,20 @@ impl SessionEngine for AgentSessionEngine {
             let Some(children) = &self.children else {
                 return pa_core::session_engine::rlm_stop::StopSweep::default();
             };
-            let sweep = children
-                .sweep_for_stop(self.resume_after_stop_enabled())
-                .await;
+            // Through the host contract: a host without a sweeping Stop
+            // refuses, and its children keep running.
+            let sweep = match pa_core::session_engine::rlm_host::RlmSubagentHost::stop_children(
+                children.as_ref(),
+                self.resume_after_stop_enabled(),
+            )
+            .await
+            {
+                Ok(sweep) => sweep,
+                Err(error) => {
+                    eprintln!("pa-daemon: the Stop left the RLM children running: {error:#}");
+                    return pa_core::session_engine::rlm_stop::StopSweep::default();
+                }
+            };
             if sweep.swept > 0
                 && let Some((client, session_id)) = self.delegation_telemetry()
             {

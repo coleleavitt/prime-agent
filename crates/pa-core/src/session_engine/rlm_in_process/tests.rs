@@ -437,6 +437,22 @@ async fn model_resolution_and_thinking_errors_match_ts() {
     );
 }
 
+/// The in-process host has no sweeping Stop: it refuses, so its children
+/// keep running and none is ever left to resume after a Stop.
+#[tokio::test]
+async fn a_sweeping_stop_is_refused_by_the_in_process_host() {
+    let rig = TestRig::new().await;
+    let error = rig
+        .host
+        .stop_children(/*leave_resumable*/ true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        crate::session_engine::rlm_host::STOP_CHILDREN_UNSUPPORTED
+    );
+}
+
 #[tokio::test]
 async fn create_session_refuses_with_the_ts_error() {
     let rig = TestRig::new().await;
