@@ -5,7 +5,7 @@ branch has none, reviews it, then watches the pull request (CI failures,
 conflicts, review comments) until it is merged or closed; ``/steward`` only
 watches. The watch state and the fence over unattended turns live in the
 host (``ship.*`` host requests); this module gathers what ``gh`` and ``git``
-say and puts the pull request up.
+say, puts the pull request up, and keeps the background look running.
 
 Never merge the pull request. Python run directly in the kernel is not
 checked by the watch's command limits: reach GitHub and git through
@@ -17,13 +17,20 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import sys
+from pathlib import Path
 from typing import Any
 
 from rlm import host_request
 
 _LEVELS = ("low", "medium", "high", "xhigh", "max")
 _STOP_WORDS = ("stop", "cancel", "abort")
+_POLLER = Path(__file__).with_name("poller.py")
 _PR_URL = re.compile(r"^https://github\.com/([^/]+/[^/]+)/pull/(\d+)")
+
+# The background look's monitor id, while one runs.
+_poller_id: str | None = None
+
 
 def _parse(args: str) -> dict[str, Any]:
     words = args.split()
@@ -203,9 +210,10 @@ async def start(
 
     ``reviews`` is true for ``/ship`` (it reviews before the first pass).
     Returns ``started``; when started, ``terms`` (show them to the user
-    verbatim) and ``prompt`` (the first pass's instructions). When not,
-    ``message`` tells the user why.
+    verbatim) and ``prompt`` (the first pass's instructions), and the
+    background look is running. When not, ``message`` tells the user why.
     """
+    global _poller_id
     payload = {
         "binding": prepared["binding"],
         "reviews": reviews,
@@ -214,6 +222,30 @@ async def start(
         "putUp": {key: bool((put_up_outcome or {}).get(key)) for key in ("committed", "pushed", "opened")},
     }
     reply: dict[str, Any] = await host_request("ship.start", payload)
+    if not reply.get("started"):
+        return reply
+    from rlm.monitor import monitor, monitor_stop
+
+    if _poller_id is not None:
+        monitor_stop(_poller_id)
+    binding = prepared["binding"]
+    command = " ".join(
+        shlex.quote(part)
+        for part in (
+            sys.executable,
+            str(_POLLER),
+            "--pr",
+            str(binding["pr"]),
+            "--repo",
+            binding["repo"],
+            "--interval",
+            str(reply.get("pollSeconds", 120)),
+            "--gap",
+            str(reply.get("minWakeGapSeconds", 600)),
+        )
+    )
+    started = await monitor(command, description=f"ship: watching #{binding['pr']}", persistent=True)
+    _poller_id = started.get("id")
     return reply
 
 
@@ -229,6 +261,8 @@ async def tend(pr: int) -> str:
         "branch": branch or None,
     }
     reply: dict[str, Any] = await host_request("ship.pass", report)
+    if not reply.get("active"):
+        _stop_poller()
     return str(reply.get("prompt", ""))
 
 
@@ -247,6 +281,7 @@ async def wait(pr: int, delay_seconds: float, reason: str, *, noop: bool = False
 async def stop() -> dict[str, Any]:
     """End the watch (a typed ``/steward stop`` or a pass that decides to)."""
     reply: dict[str, Any] = await host_request("ship.stop", {})
+    _stop_poller()
     return reply
 
 
@@ -255,3 +290,12 @@ async def status() -> dict[str, Any]:
     reply: dict[str, Any] = await host_request("ship.status", {})
     return reply
 
+
+def _stop_poller() -> None:
+    global _poller_id
+    if _poller_id is None:
+        return
+    from rlm.monitor import monitor_stop
+
+    monitor_stop(_poller_id)
+    _poller_id = None
