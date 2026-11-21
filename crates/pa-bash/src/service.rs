@@ -6,6 +6,15 @@
 //! and follows the job for a short window, so a quick command's whole life is
 //! one request; a longer one continues with `bash.follow`.
 //!
+//! With `editDiff: true` and an absolute `editDiffDir` (both set by the
+//! host, never by the kernel), `bash.run` snapshots the working tree before
+//! the command and the reply that reports its reap (`bash.run` or
+//! `bash.follow`) carries an `editDiff` summary (`changedFiles`, `files`,
+//! `moreFiles`, `snapshotMs`, `unavailable`, `shared`, or `skipped` with a
+//! `skipReason`); the bytes wait in the table for
+//! [`crate::JobTable::take_edit_diff`]. A killed or cancelled command gets
+//! none.
+//!
 //! Every reply carries `status`: `ok`, `refused` (a guard refused; `error`
 //! names the kernel's exception class, `message` its text, `warning` the
 //! one-time late-bypass warning) or `error` (`error` names the Python
@@ -130,7 +139,11 @@ pub fn handle_cancellable(table: &JobTable, request: &Value, cancel: &RunCancel)
             let (events, cursor, done) =
                 job.follow(usize::try_from(cursor).unwrap_or(usize::MAX), wait);
             let events = events_json(&events, spill_dir(request));
-            ok(json!({"events": events, "cursor": cursor, "done": done}))
+            let mut reply = json!({"events": events, "cursor": cursor, "done": done});
+            if done && let Some(summary) = table.edit_diffs().finish(&job.id) {
+                reply["editDiff"] = summary;
+            }
+            ok(reply)
         }),
         "bash.output" => with_job(table, request, |job| output_reply(job, request)),
         "bash.kill" => with_job(table, request, |job| {
@@ -140,6 +153,8 @@ pub fn handle_cancellable(table: &JobTable, request: &Value, cancel: &RunCancel)
                 .and_then(|signal| i32::try_from(signal).ok())
                 .map_or(Signal::TERM, Signal);
             let grace = millis(request, "graceMs").unwrap_or(Duration::from_secs(5));
+            // A killed command gets no diff (a timeout's kill included).
+            table.edit_diffs().cancel(&job.id);
             ok(json!({"killed": job.kill(signal, grace)}))
         }),
         "bash.confirmExit" => with_job(table, request, |job| {
@@ -404,6 +419,10 @@ fn run(table: &JobTable, request: &Value, cancel: &RunCancel) -> Value {
         .and_then(Value::as_u64)
         .and_then(|pid| u32::try_from(pid).ok())
         .unwrap_or_else(std::process::id);
+    // The snapshot before the command, when the host asked for a diff.
+    let edit_diff = table
+        .edit_diffs()
+        .begin(request, &parsed.command, &parsed.context);
     let spawn = SpawnRequest {
         script,
         context: parsed.context.clone(),
@@ -413,6 +432,9 @@ fn run(table: &JobTable, request: &Value, cancel: &RunCancel) -> Value {
         Ok(job) => job,
         Err(error) => return spawn_error(error),
     };
+    if let Some(pending) = edit_diff {
+        table.edit_diffs().register(&job.id, pending);
+    }
     let window = millis(request, "waitMs")
         .unwrap_or(Duration::ZERO)
         .min(MAX_FOLLOW_WAIT);
@@ -432,8 +454,16 @@ fn run(table: &JobTable, request: &Value, cancel: &RunCancel) -> Value {
         "cursor": followed.cursor,
         "done": followed.done,
     });
-    if followed.cancelled {
+    let summary = if followed.cancelled {
         reply["cancelled"] = true.into();
+        table.edit_diffs().cancel(&job.id)
+    } else if followed.done {
+        table.edit_diffs().finish(&job.id)
+    } else {
+        None
+    };
+    if let Some(summary) = summary {
+        reply["editDiff"] = summary;
     }
     ok(reply)
 }

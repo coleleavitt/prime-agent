@@ -123,6 +123,9 @@ pub struct JobTable {
     /// Where each command's output is persisted (`<id>.output`); `None`
     /// keeps output in memory only.
     output_dir: Mutex<Option<std::path::PathBuf>>,
+    /// The diffs of the working-tree changes commands made (requested per
+    /// command by the host).
+    edit_diffs: crate::edit_diff::EditDiffs,
 }
 
 impl JobTable {
@@ -175,6 +178,24 @@ impl JobTable {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// The table's command diffs.
+    pub(crate) fn edit_diffs(&self) -> &crate::edit_diff::EditDiffs {
+        &self.edit_diffs
+    }
+
+    /// The diff of the working-tree changes job `id` made, once its reply
+    /// said one is ready (`editDiff` on a `done` reply). Taken once.
+    #[must_use]
+    pub fn take_edit_diff(&self, id: &str) -> Option<crate::edit_diff::EditDiff> {
+        self.edit_diffs.take(id)
+    }
+
+    /// Forget every command diff and remove the snapshots' private
+    /// directories (the kernel is going away).
+    pub fn clear_edit_diffs(&self) {
+        self.edit_diffs.clear();
     }
 
     /// Remember `env` under `key` (the one key a later request may name).

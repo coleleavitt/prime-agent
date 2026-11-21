@@ -11,7 +11,6 @@
 
 pub mod cc_hook;
 mod context;
-#[expect(dead_code, reason = "bash.run wires the snapshots in with the diff")]
 mod edit_diff;
 mod guards;
 mod model;
@@ -32,6 +31,7 @@ mod test_support;
 mod verdict;
 
 pub use context::{GuardContext, is_truthy_env_value};
+pub use edit_diff::{ChangeStatus, EditDiff, FileChange};
 pub use pipeline::{Allowances, check, check_guard};
 pub use run::RunCancel;
 pub use runner::{ActivityError, JobTable, SpawnError, SpawnRequest};

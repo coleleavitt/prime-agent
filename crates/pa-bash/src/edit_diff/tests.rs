@@ -177,3 +177,213 @@ fn a_tampered_private_directory_gives_up_the_snapshot() {
     );
     assert!(!planted.exists());
 }
+
+mod commands {
+    use serde_json::{Value, json};
+
+    use super::Fixture;
+    use crate::edit_diff::{ChangeStatus, EditDiff, FileChange};
+    use crate::runner::JobTable;
+    use crate::service::handle;
+
+    fn run(table: &JobTable, fixture: &Fixture, command: &str, wait_ms: u64) -> Value {
+        handle(
+            table,
+            &json!({
+                "type": "bash.run",
+                "command": command,
+                "script": command,
+                "cwd": fixture.repo,
+                "env": {
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": fixture.home,
+                    "GIT_CONFIG_GLOBAL": "/dev/null",
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "TZ": "UTC",
+                },
+                "kernelPid": std::process::id(),
+                "allow": [],
+                "waitMs": wait_ms,
+                "editDiff": true,
+                "editDiffDir": fixture.base,
+            }),
+        )
+    }
+
+    /// Run `command` to its reap; the reply that said `done`.
+    fn run_to_end(table: &JobTable, fixture: &Fixture, command: &str) -> Value {
+        let reply = run(table, fixture, command, 10_000);
+        assert_eq!(reply["status"], "ok", "{reply}");
+        assert_eq!(reply["done"], true, "{reply}");
+        reply
+    }
+
+    fn diff_of(table: &JobTable, reply: &Value) -> EditDiff {
+        let id = reply["job"]["id"].as_str().expect("job id");
+        table.take_edit_diff(id).expect("a diff")
+    }
+
+    #[test]
+    fn a_command_that_edits_a_tracked_file_reports_its_before_and_after() {
+        let fixture = Fixture::new(&[("notes.txt", "one\ntwo\n"), ("other.txt", "same\n")]);
+        let table = JobTable::new();
+        let reply = run_to_end(&table, &fixture, "printf 'one\\nTWO\\n' > notes.txt");
+        let path = fixture.repo.join("notes.txt");
+        assert_eq!(reply["editDiff"]["changedFiles"], json!([path]), "{reply}");
+        assert_eq!(
+            diff_of(&table, &reply),
+            EditDiff {
+                repo_root: fixture.repo.clone(),
+                files: vec![FileChange {
+                    path: path.clone(),
+                    status: ChangeStatus::Modified,
+                    before: "one\ntwo\n".into(),
+                    after: "one\nTWO\n".into(),
+                }],
+                more_files: 0,
+                changed_files: vec![path],
+                unavailable: false,
+                shared: false,
+            }
+        );
+        // Taken once.
+        let id = reply["job"]["id"].as_str().expect("job id");
+        assert_eq!(table.take_edit_diff(id), None);
+    }
+
+    #[test]
+    fn a_created_and_a_deleted_file_are_reported_with_their_status() {
+        let fixture = Fixture::new(&[("old.txt", "gone\n")]);
+        let table = JobTable::new();
+        let reply = run_to_end(
+            &table,
+            &fixture,
+            "rm old.txt && printf 'fresh\\n' > new.txt",
+        );
+        let diff = diff_of(&table, &reply);
+        let mut files = diff.files.clone();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            files,
+            vec![
+                FileChange {
+                    path: fixture.repo.join("new.txt"),
+                    status: ChangeStatus::Created,
+                    before: String::new(),
+                    after: "fresh\n".into(),
+                },
+                FileChange {
+                    path: fixture.repo.join("old.txt"),
+                    status: ChangeStatus::Deleted,
+                    before: "gone\n".into(),
+                    after: String::new(),
+                },
+            ]
+        );
+        assert_eq!(diff.more_files, 0);
+    }
+
+    #[test]
+    fn an_ignored_file_written_by_a_command_is_not_reported() {
+        let fixture = Fixture::new(&[(".gitignore", "target/\n*.log\n")]);
+        let table = JobTable::new();
+        let reply = run_to_end(
+            &table,
+            &fixture,
+            "mkdir -p target && echo built > target/out && echo log > run.log",
+        );
+        assert_eq!(reply["editDiff"]["changedFiles"], json!([]), "{reply}");
+        let diff = diff_of(&table, &reply);
+        assert!(
+            diff.files.is_empty() && diff.changed_files.is_empty(),
+            "{diff:?}"
+        );
+    }
+
+    #[test]
+    fn a_git_checkout_command_is_skipped() {
+        let fixture = Fixture::new(&[("a.txt", "a\n")]);
+        let table = JobTable::new();
+        let reply = run_to_end(&table, &fixture, "git checkout -q -b topic");
+        assert_eq!(
+            reply["editDiff"],
+            json!({"skipped": true, "skipReason": "git_operation"})
+        );
+        let id = reply["job"]["id"].as_str().expect("job id");
+        assert_eq!(table.take_edit_diff(id), None);
+        // Not every git command: a read-only one is diffed (and changes nothing).
+        let reply = run_to_end(&table, &fixture, "git status --short");
+        assert!(reply["editDiff"].get("skipped").is_none(), "{reply}");
+    }
+
+    #[test]
+    fn a_command_answered_through_follow_still_gets_its_diff() {
+        let fixture = Fixture::new(&[("a.txt", "a\n")]);
+        let table = JobTable::new();
+        // No follow window: the run answers before the command ends.
+        let reply = run(&table, &fixture, "sleep 0.3; echo b > a.txt", 0);
+        assert_eq!(reply["done"], false, "{reply}");
+        assert!(reply.get("editDiff").is_none(), "{reply}");
+        let id = reply["job"]["id"].clone();
+        let mut cursor = reply["cursor"].clone();
+        let summary = loop {
+            let reply = handle(
+                &table,
+                &json!({"type": "bash.follow", "id": id, "cursor": cursor, "waitMs": 10_000}),
+            );
+            cursor = reply["cursor"].clone();
+            if reply["done"] == true {
+                break reply["editDiff"].clone();
+            }
+        };
+        assert_eq!(summary["changedFiles"], json!([fixture.repo.join("a.txt")]));
+        let diff = table
+            .take_edit_diff(id.as_str().expect("id"))
+            .expect("a diff");
+        assert_eq!(diff.files[0].after, "b\n");
+    }
+
+    #[test]
+    fn a_tampered_private_directory_makes_the_next_diff_unavailable() {
+        let fixture = Fixture::new(&[("a.txt", "a\n")]);
+        let table = JobTable::new();
+        run_to_end(&table, &fixture, "true");
+        let dir = super::private_dirs(&fixture.base)
+            .pop()
+            .expect("private dir");
+        let planted = fixture.temp.path().join("planted");
+        std::fs::write(
+            dir.join("objects/info/alternates"),
+            format!("{}\n", planted.display()),
+        )
+        .expect("tamper");
+        let reply = run_to_end(&table, &fixture, "echo b > a.txt");
+        assert_eq!(reply["editDiff"]["unavailable"], true, "{reply}");
+        assert_eq!(
+            diff_of(&table, &reply),
+            EditDiff::unavailable(fixture.repo.clone(), false)
+        );
+        assert!(!planted.exists());
+    }
+
+    #[test]
+    fn a_command_without_the_request_field_gets_no_diff() {
+        let fixture = Fixture::new(&[("a.txt", "a\n")]);
+        let table = JobTable::new();
+        let reply = handle(
+            &table,
+            &json!({
+                "type": "bash.run",
+                "command": "echo b > a.txt",
+                "cwd": fixture.repo,
+                "env": {"PATH": "/usr/bin:/bin"},
+                "allow": [],
+                "waitMs": 10_000,
+                "editDiffDir": fixture.base,
+            }),
+        );
+        assert_eq!(reply["done"], true, "{reply}");
+        assert!(reply.get("editDiff").is_none(), "{reply}");
+        assert!(!fixture.base.exists());
+    }
+}

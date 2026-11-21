@@ -104,8 +104,11 @@ through the `prime-agent --prime-agent-bash-host` sidecar (`serve_stdio`).
   rules count and relax the guards with it);
   `Script`, `Allowances`, `GuardContext`, `GuardKind`, `Refusal`
 - `JobTable` (`new`, `set_sandbox`, `sandbox`, `set_output_dir`,
-  `output_dir`, `kill_all`, `activity`, `inventory`), `JobSandbox`, `SpawnRequest`,
-  `SpawnError`, `ActivityError`
+  `output_dir`, `kill_all`, `activity`, `inventory`, `take_edit_diff`,
+  `clear_edit_diffs`), `JobSandbox`, `SpawnRequest`, `SpawnError`, `ActivityError`
+- `EditDiff`, `FileChange`, `ChangeStatus`: a command's working-tree changes
+  (at most 5 files with before/after text, at most 200 changed paths), for
+  display and hooks, never the model
 - `handle(&JobTable, &Value) -> Value`, `handle_cancellable(.., &RunCancel)`,
   `RunCancel`, `REQUEST_TYPES`, `serve_stdio(JobSandbox)`
 - `child_env`, `resolve_shell`, `ShellError`, `is_truthy_env_value`
@@ -118,7 +121,7 @@ job ids),
 `memchr` (the marker and cargo-lock searches over every output read),
 `process-wrap` (safe `setsid` in the child and Windows job objects, which std
 cannot express without `unsafe`), `rustix` on POSIX (group signals, `poll`,
-`FIONREAD`), and `pa-os-sandbox` (the confinement the kernel's commands run
+`FIONREAD`, the snapshot's `O_NOFOLLOW` open), and `pa-os-sandbox` (the confinement the kernel's commands run
 under; a leaf crate, so pa-bash stays below pa-core).
 
 ## Design: refuse on evidence
