@@ -16,7 +16,7 @@ use pa_types::session::CustomMessage;
 use serde_json::json;
 
 use super::agent_messaging::sanitize_message_header_value;
-use super::messages::{TaskNotification, task_notification};
+use super::messages::{AGENT_RESULT_MAX_BYTES, TaskNotification, task_notification};
 
 /// A child run that failed (TS `rlm_child_failure`).
 pub const RLM_CHILD_FAILURE_CUSTOM_TYPE: &str = "rlm_child_failure";
@@ -27,11 +27,10 @@ pub const RLM_CHILD_TERMINAL_NOTICE_CUSTOM_TYPE: &str = "rlm_child_terminal_noti
 /// `local_agent`).
 pub const RLM_CHILD_TASK_TYPE: &str = "local_agent";
 
-/// The note a no-reply completion carries: where the full answer is and
-/// how to continue the child.
-const NO_REPLY_NOTE: &str = "The agent ended its task without replying through \
-    agent_message.send; the result is its last assistant text. rlm.collect reads the full \
-    answer, and rlm.send_message continues the agent in the same context.";
+/// The note a completion carries: the result is the agent's final
+/// message, and how to continue the child.
+const NO_REPLY_NOTE: &str = "The result is the agent's final message. rlm.send_message \
+    continues the agent in the same context.";
 
 /// The parent generation and child identity are immutable through rebind.
 #[must_use]
@@ -63,11 +62,16 @@ pub enum RlmChildTerminalNotice {
         resumable: bool,
         unread_messages: bool,
     },
-    /// The child finished its task without sending an agent message back.
+    /// The child finished its task without sending an agent message back:
+    /// its final message is the result (Claude Code's completed agent).
     CompletedWithoutReply {
         child_id: String,
         session_name: String,
+        /// The compact one-line preview the transcript row shows.
         last_assistant_text_preview: Option<String>,
+        /// The full final answer the model reads as `<result>`; `None`
+        /// falls back to the preview.
+        final_answer: Option<String>,
     },
 }
 
@@ -159,6 +163,7 @@ fn child_notification(
         note,
         result,
         trailer: Some(&trailer),
+        result_max_bytes: AGENT_RESULT_MAX_BYTES,
     })
 }
 
@@ -234,15 +239,18 @@ pub fn create_rlm_child_terminal_notice_with(
             child_id,
             session_name,
             last_assistant_text_preview,
+            final_answer,
         } => {
             let name = sanitize_message_header_value(session_name);
-            let summary = format!("Agent \"{name}\" finished without replying");
+            let summary = format!("Agent \"{name}\" completed");
             let content = child_notification(
                 child_id,
                 "completed",
                 &summary,
                 Some(NO_REPLY_NOTE),
-                last_assistant_text_preview.as_deref(),
+                final_answer
+                    .as_deref()
+                    .or(last_assistant_text_preview.as_deref()),
                 extras,
             );
             let details = json!({
@@ -337,6 +345,7 @@ mod tests {
             child_id: "sub-8fb5284a".to_string(),
             session_name: "f20-worker".to_string(),
             last_assistant_text_preview: Some("done with the task".to_string()),
+            final_answer: Some("done with the task\n\nFull findings:\n- a.rs:3".to_string()),
         };
         let message = create_rlm_child_terminal_notice(&notice, 1_000);
         assert_eq!(message.custom_type, "rlm_child_terminal_notice");
@@ -345,8 +354,9 @@ mod tests {
             text(&message),
             format!(
                 "<task-notification>\n<task-id>sub-8fb5284a</task-id>\n<task-type>local_agent</task-type>\n\
-                 <status>completed</status>\n<summary>Agent \"f20-worker\" finished without replying</summary>\n\
-                 <note>{NO_REPLY_NOTE}</note>\n<result>done with the task</result>\n</task-notification>"
+                 <status>completed</status>\n<summary>Agent \"f20-worker\" completed</summary>\n\
+                 <note>{NO_REPLY_NOTE}</note>\n<result>done with the task\n\nFull findings:\n- a.rs:3</result>\n\
+                 </task-notification>"
             )
         );
         assert_eq!(
@@ -358,9 +368,26 @@ mod tests {
                 "lastAssistantTextPreview": "done with the task",
                 "taskType": "local_agent",
                 "status": "completed",
-                "summary": "Agent \"f20-worker\" finished without replying",
+                "summary": "Agent \"f20-worker\" completed",
             })
         );
+    }
+
+    /// The final message is the result: an answer past the generic
+    /// notification bound (2 KB) reaches the parent whole.
+    #[test]
+    fn a_long_final_answer_is_the_whole_result() {
+        let answer = "finding\n".repeat(1_000);
+        let message = create_rlm_child_terminal_notice(
+            &RlmChildTerminalNotice::CompletedWithoutReply {
+                child_id: "sub-1".to_string(),
+                session_name: "w".to_string(),
+                last_assistant_text_preview: Some("finding finding".to_string()),
+                final_answer: Some(answer.clone()),
+            },
+            1,
+        );
+        assert!(text(&message).contains(&format!("<result>{}</result>", answer.trim())));
     }
 
     #[test]

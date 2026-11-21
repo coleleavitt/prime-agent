@@ -2105,7 +2105,7 @@ async fn a_busy_fresh_parent_forces_buffered_rows_and_the_notice_to_disk() {
     assert!(
         rows[0]
             .content
-            .contains("Agent \"fresher\" finished without replying")
+            .contains("Agent \"fresher\" completed")
     );
     // The busy parent is untouched: no user turn, no run end.
     assert!(
@@ -2161,7 +2161,7 @@ async fn a_killed_parent_replays_the_unconsumed_notice_without_a_user_prompt() {
     // assistant row follows, which is exactly the crash interval.
     rig.engine.session.agent().abort();
     let parent_provider = rig.catalog.provider("glm-5.3");
-    let notice_header = json_marker("Agent \"fresher\" finished without replying");
+    let notice_header = json_marker("Agent \"fresher\" completed");
     eventually("the notice-only turn at the idle transition", move || {
         let provider = Arc::clone(&parent_provider);
         let header = notice_header.clone();
@@ -2213,7 +2213,7 @@ async fn a_killed_parent_replays_the_unconsumed_notice_without_a_user_prompt() {
         .expect("the restored context serializes");
     assert!(context_text.contains("hold the line"));
     assert!(
-        context_text.contains(&json_marker("Agent \"fresher\" finished without replying")),
+        context_text.contains(&json_marker("Agent \"fresher\" completed")),
         "the unbound engine retains the unconsumed notice"
     );
     // The binding replays it: one notice-only turn, no user prompt.
@@ -2233,7 +2233,7 @@ async fn a_killed_parent_replays_the_unconsumed_notice_without_a_user_prompt() {
     assert!(
         request_ends_with_notice(
             calls.last().expect("the replay turn's request"),
-            &json_marker("Agent \"fresher\" finished without replying")
+            &json_marker("Agent \"fresher\" completed")
         ),
         "the replay turn ends on the notice"
     );
@@ -2244,7 +2244,7 @@ async fn a_killed_parent_replays_the_unconsumed_notice_without_a_user_prompt() {
     assert_eq!(
         context_text
             .matches(&json_marker(
-                "<summary>Agent \"fresher\" finished without replying"
+                "<summary>Agent \"fresher\" completed"
             ))
             .count(),
         1,
@@ -2274,7 +2274,7 @@ async fn a_killed_parent_replays_the_unconsumed_notice_without_a_user_prompt() {
     let context_text = serde_json::to_string(&engine.session.agent().state().await.messages)
         .expect("the restored context serializes");
     assert!(
-        context_text.contains(&json_marker("Agent \"fresher\" finished without replying")),
+        context_text.contains(&json_marker("Agent \"fresher\" completed")),
         "the consumed notice rides the restored context"
     );
     let lines_before = raw_lines(&facts.session_file).len();
@@ -2384,7 +2384,7 @@ async fn a_faulted_notice_admission_stays_pending_and_recovers_to_one_row() {
     assert!(
         request_ends_with_notice(
             calls.last().expect("the notice turn's request"),
-            &json_marker("Agent \"stalled\" finished without replying")
+            &json_marker("Agent \"stalled\" completed")
         ),
         "the recovered admission delivered the notice as the newest context row"
     );
@@ -2694,7 +2694,7 @@ async fn a_grandchilds_terminal_notice_targets_its_own_parent_file() {
     assert!(
         rows[0]
             .content
-            .contains("Agent \"grand\" finished without replying")
+            .contains("Agent \"grand\" completed")
     );
     // Nothing leaked to the top parent while the child stays busy.
     assert!(raw_notice_rows(&parent_file).is_empty());
@@ -2713,7 +2713,7 @@ async fn a_grandchilds_terminal_notice_targets_its_own_parent_file() {
                 .last()
                 .and_then(|context| serde_json::to_string(context).ok())
                 .is_some_and(|text| {
-                    text.contains(&json_marker("Agent \"grand\" finished without replying"))
+                    text.contains(&json_marker("Agent \"grand\" completed"))
                 })
         }
     })
@@ -3080,7 +3080,7 @@ async fn close_children_waits_the_mid_flight_winner_then_settles_once() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].kind, "completed_without_reply");
     let provider = rig.catalog.provider("glm-5.3");
-    let notice_header = json_marker("Agent \"closing\" finished without replying");
+    let notice_header = json_marker("Agent \"closing\" completed");
     eventually("the notice-only turn's request", move || {
         let provider = Arc::clone(&provider);
         let header = notice_header.clone();
@@ -3290,7 +3290,7 @@ async fn a_marker_miss_kill_replays_the_notice_at_least_once() {
     let context_text = serde_json::to_string(&engine.session.agent().state().await.messages)
         .expect("the restored context serializes");
     assert!(
-        context_text.contains(&json_marker("Agent \"noted\" finished without replying")),
+        context_text.contains(&json_marker("Agent \"noted\" completed")),
         "the unbound engine retains the unconsumed notice"
     );
     facts
@@ -3307,7 +3307,7 @@ async fn a_marker_miss_kill_replays_the_notice_at_least_once() {
     );
     assert!(request_ends_with_notice(
         facts.catalog.provider("glm-5.3").calls().last().unwrap(),
-        &json_marker("Agent \"noted\" finished without replying")
+        &json_marker("Agent \"noted\" completed")
     ));
     // The binding stripped the retained row and re-admitted it exactly
     // once: the live context holds ONE copy, never two.
@@ -3316,7 +3316,7 @@ async fn a_marker_miss_kill_replays_the_notice_at_least_once() {
     assert_eq!(
         context_text
             .matches(&json_marker(
-                "<summary>Agent \"noted\" finished without replying"
+                "<summary>Agent \"noted\" completed"
             ))
             .count(),
         1,
@@ -3432,7 +3432,7 @@ async fn a_kill_between_the_response_and_the_assistant_row_replays_once() {
     );
     assert!(request_ends_with_notice(
         facts.catalog.provider("glm-5.3").calls().last().unwrap(),
-        &json_marker("Agent \"crashed\" finished without replying")
+        &json_marker("Agent \"crashed\" completed")
     ));
     assert_eq!(
         raw_notice_rows(&facts.session_file).len(),
@@ -3490,7 +3490,7 @@ async fn a_partial_prewrite_is_reconciled_to_one_canonical_row() {
     assert!(
         rows[0]
             .content
-            .contains("Agent \"torn\" finished without replying")
+            .contains("Agent \"torn\" completed")
     );
     assert_eq!(rows[0].child_id, handle.rlm_child_id);
 }
@@ -3535,7 +3535,7 @@ async fn a_sync_failure_after_a_landed_line_is_resynced_once() {
     assert!(
         rows[0]
             .content
-            .contains("Agent \"synced\" finished without replying")
+            .contains("Agent \"synced\" completed")
     );
     assert_eq!(rows[0].child_id, handle.rlm_child_id);
 }
@@ -4417,7 +4417,7 @@ async fn a_forced_assistant_persistence_failure_leaves_the_notice_pending() {
     );
     assert!(request_ends_with_notice(
         facts.catalog.provider("glm-5.3").calls().last().unwrap(),
-        &json_marker("Agent \"persist-failed\" finished without replying")
+        &json_marker("Agent \"persist-failed\" completed")
     ));
     assert_eq!(
         raw_notice_rows(&facts.session_file).len(),
@@ -4684,7 +4684,7 @@ async fn an_existing_file_dir_sync_fault_keeps_one_row_and_the_retry_resyncs() {
     assert!(
         rows[0]
             .content
-            .contains("Agent \"dirsynced\" finished without replying")
+            .contains("Agent \"dirsynced\" completed")
     );
     let parent_id = rig.engine.session.session_id().await;
     assert_eq!(

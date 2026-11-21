@@ -80,6 +80,10 @@ pub const FACTORY_RUN_TASK_TYPE: &str = "factory_run";
 pub const FACTORY_RUN_NOTICE_PREVIEW_LABEL: &str = "Factory run";
 /// The bound on a `<task-notification>`'s `<result>` body, in UTF-8 bytes.
 pub const TASK_NOTIFICATION_RESULT_MAX_BYTES: usize = 2048;
+/// The bound on a child agent's `<result>`: its final message is its
+/// result (Claude Code delivers it whole), so the bound is the full
+/// answer's own cap rather than a preview's.
+pub const AGENT_RESULT_MAX_BYTES: usize = 65_536;
 
 /// One background-task completion, in Claude Code's single notification
 /// shape: every background lane (factory runs here; detached bash next)
@@ -98,9 +102,12 @@ pub struct TaskNotification<'a> {
     /// One line of guidance read before the result (Claude Code's
     /// `<note>`).
     pub note: Option<&'a str>,
-    /// A short result or error; trimmed and bounded to
-    /// [`TASK_NOTIFICATION_RESULT_MAX_BYTES`].
+    /// A short result or error; trimmed and bounded to `result_max_bytes`.
     pub result: Option<&'a str>,
+    /// The `<result>` bound in UTF-8 bytes
+    /// ([`TASK_NOTIFICATION_RESULT_MAX_BYTES`] for every lane but a child
+    /// agent's, [`AGENT_RESULT_MAX_BYTES`]).
+    pub result_max_bytes: usize,
     /// Pre-rendered elements after the result (an agent's `<usage>` and
     /// `<worktree>`), one per line, emitted verbatim.
     pub trailer: Option<&'a str>,
@@ -151,7 +158,7 @@ pub fn task_notification(notice: &TaskNotification<'_>) -> String {
         field("note", note);
     }
     if let Some(result) = notice.result.map(str::trim).filter(|body| !body.is_empty()) {
-        field("result", &bounded_result(result));
+        field("result", &bounded_result(result, notice.result_max_bytes));
     }
     if let Some(trailer) = notice
         .trailer
@@ -167,12 +174,12 @@ pub fn task_notification(notice: &TaskNotification<'_>) -> String {
 
 /// Cut a result body at [`TASK_NOTIFICATION_RESULT_MAX_BYTES`] on a char
 /// boundary, marking the cut.
-fn bounded_result(result: &str) -> String {
+fn bounded_result(result: &str, max_bytes: usize) -> String {
     const MARKER: &str = "\n[truncated]";
-    if result.len() <= TASK_NOTIFICATION_RESULT_MAX_BYTES {
+    if result.len() <= max_bytes {
         return result.to_string();
     }
-    let mut end = TASK_NOTIFICATION_RESULT_MAX_BYTES - MARKER.len();
+    let mut end = max_bytes.saturating_sub(MARKER.len());
     while !result.is_char_boundary(end) {
         end -= 1;
     }
@@ -1378,6 +1385,7 @@ state
             note: Some(" read it "),
             result: Some("  boom  "),
             trailer: Some("<usage><duration_ms>5</duration_ms></usage>\n"),
+            result_max_bytes: TASK_NOTIFICATION_RESULT_MAX_BYTES,
         });
         assert_eq!(
             text,
@@ -1403,6 +1411,7 @@ state
             note: None,
             result: Some("   "),
             trailer: None,
+            result_max_bytes: TASK_NOTIFICATION_RESULT_MAX_BYTES,
         });
         assert_eq!(
             bare,
@@ -1424,6 +1433,7 @@ state
             note: None,
             result: Some(&long),
             trailer: None,
+            result_max_bytes: TASK_NOTIFICATION_RESULT_MAX_BYTES,
         });
         let body = text
             .split("<result>")

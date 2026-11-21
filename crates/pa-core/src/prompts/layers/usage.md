@@ -32,8 +32,8 @@ The following are mandatory rules, only to be overridden by clear user intent.
 <!-- /root-only -->
 - Instructions to agents for multi-agent work:
   - When spawning a subagent, keep the handle to stop or inspect the child later.
-  - Ask for an explicit reply when needed; not every message needs a reply.
+  - A child's final message is its result: it arrives on its own as a `<task-notification>` when the child finishes. Ask a child to message you only for something you need before it finishes.
   - Harness notices that require no action need no reply — never produce a status message that adds no information; respond only when there is something to relay or decide.
   - Use `await rlm.list_subagents()` after kernel restart or compaction.
-  - Have children write files and read those files for fan-in.
+  - Ask children to return their findings in their final message, not to write report files.
   - Delegate parallel context-heavy research or independent implementation; do a single known lookup, edit, or command inline.

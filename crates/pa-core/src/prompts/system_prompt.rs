@@ -334,9 +334,10 @@ fn session_role_section(options: &BuildSystemPromptOptions, has_ipython: bool) -
             lines.push(
                 "Your final message is this state's output, which the factory reads; do not message the parent.".to_string(),
             );
-        } else if has_ipython {
+        } else {
             lines.push(
-                "When a task calls for an answer, reply explicitly with `await agent_message.send(message, receiver_role=\"parent\")`. Not every message or task needs a reply; continue cleanup after sending and go idle normally.".to_string(),
+                "Your final message is your result: your parent receives it when you finish."
+                    .to_string(),
             );
         }
         if has_ipython {
@@ -539,7 +540,7 @@ index"
 
     #[test]
     fn factory_child_gets_the_factory_line_instead_of_the_reply_line() {
-        const REPLY: &str = "reply explicitly with `await agent_message.send(";
+        const REPLY: &str = "your parent receives it when you finish";
         const FACTORY: &str = "Your final message is this state's output";
         let mut child = base_options();
         child.rlm_depth = Some(1);

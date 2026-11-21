@@ -923,7 +923,7 @@ async fn a_settled_child_without_a_reply_delivers_the_terminal_notice() {
     assert!(
         content.starts_with(&format!(
             "<task-notification>\n<task-id>{}</task-id>\n<task-type>local_agent</task-type>\n\
-             <status>completed</status>\n<summary>Agent \"f20-worker\" finished without replying</summary>\n",
+             <status>completed</status>\n<summary>Agent \"f20-worker\" completed</summary>\n",
             handle.rlm_child_id
         )),
         "{content}"

@@ -685,6 +685,7 @@ async fn settle_child(child: &Arc<InlineChild>, run_error: Option<String>) {
                             .answer_text
                             .as_deref()
                             .map(compact_rlm_text),
+                        final_answer: state.answer_text.clone(),
                     },
                     &extras,
                     super::now_ms(),

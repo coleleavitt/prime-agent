@@ -17,6 +17,7 @@ pub(super) fn terminal_row(
     kind: NoticeKind,
     error: Option<&str>,
     preview: Option<String>,
+    answer: Option<String>,
     extras: &RlmChildNoticeExtras,
 ) -> Option<pa_types::session::CustomMessage> {
     match kind {
@@ -25,6 +26,7 @@ pub(super) fn terminal_row(
                 child_id: record.rlm_child_id.clone(),
                 session_name: record.session_name.clone(),
                 last_assistant_text_preview: preview,
+                final_answer: answer,
             },
             extras,
             now_ms(),

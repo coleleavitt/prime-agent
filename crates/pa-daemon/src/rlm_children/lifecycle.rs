@@ -882,6 +882,7 @@ impl SupervisorChildSessionsInner {
                     child_id: record.rlm_child_id.clone(),
                     session_name: record.session_name.clone(),
                     last_assistant_text_preview: record.answer_preview.clone(),
+                    final_answer: record.answer_text.clone(),
                 };
                 create_rlm_child_terminal_notice_with(&notice, &record.notice_extras(), now_ms())
             }

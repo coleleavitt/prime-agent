@@ -136,6 +136,7 @@ impl FactoryNotice {
             note: None,
             result: Some(&result),
             trailer: None,
+            result_max_bytes: crate::session_engine::messages::TASK_NOTIFICATION_RESULT_MAX_BYTES,
         })
     }
 

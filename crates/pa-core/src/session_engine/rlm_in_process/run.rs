@@ -264,10 +264,11 @@ async fn finish_run(
             }
         }
     }
-    let (preview, extras) = {
+    let (preview, answer, extras) = {
         let state = record.state().await;
         (
             state.answer_preview.clone(),
+            state.answer_text.clone(),
             crate::session_engine::rlm_notices::RlmChildNoticeExtras {
                 subagent_tokens: Some(state.subagent_tokens.total()),
                 tool_uses: Some(state.tool_use_count),
@@ -277,7 +278,7 @@ async fn finish_run(
         )
     };
     if let Some(row) =
-        super::notices::terminal_row(record, kind, error.as_deref(), preview, &extras)
+        super::notices::terminal_row(record, kind, error.as_deref(), preview, answer, &extras)
         && !super::notices::admit_claimed_row(
             record,
             parent.expect("notice has parent"),
@@ -786,6 +787,7 @@ pub(super) fn delete_subagent(
                     NoticeKind::Cancelled,
                     None,
                     None,
+                    None,
                     &crate::session_engine::rlm_notices::RlmChildNoticeExtras::default(),
                 )
                 .expect("cancelled notice");
@@ -832,6 +834,7 @@ pub(super) fn delete_subagent(
                     let row = super::notices::terminal_row(
                         &record,
                         NoticeKind::Cancelled,
+                        None,
                         None,
                         None,
                         &crate::session_engine::rlm_notices::RlmChildNoticeExtras::default(),
