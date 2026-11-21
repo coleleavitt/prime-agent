@@ -472,7 +472,7 @@ impl SessionWeb {
                 ("outcome", "page".into()),
                 ("kind", page.kind.as_str().into()),
                 ("status_code", page.status.into()),
-                ("cached", cached.into()),
+                ("cached", cached.is_some().into()),
                 ("truncated", (!response["next_offset"].is_null()).into()),
                 ("prompt", prompt_outcome.into()),
                 ("duration_ms", duration_ms(started.elapsed())),

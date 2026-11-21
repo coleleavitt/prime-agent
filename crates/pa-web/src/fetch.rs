@@ -171,7 +171,9 @@ pub struct FetchedPage {
 pub enum FetchOutcome {
     Page {
         page: Arc<FetchedPage>,
-        cached: bool,
+        /// The age of the stored copy it was served from; `None` for a fresh
+        /// fetch.
+        cached: Option<Duration>,
     },
     /// A redirect to another host, not followed.
     Redirect {
@@ -444,14 +446,16 @@ impl Fetcher {
         &self.options
     }
 
-    fn cached(&self, key: &str) -> Option<Arc<FetchedPage>> {
+    fn cached(&self, key: &str) -> Option<(Arc<FetchedPage>, Duration)> {
         let mut cache = self
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ttl = self.options.cache_ttl;
         cache.retain(|_, entry| entry.stored.elapsed() < ttl);
-        cache.get(key).map(|entry| Arc::clone(&entry.page))
+        cache
+            .get(key)
+            .map(|entry| (Arc::clone(&entry.page), entry.stored.elapsed()))
     }
 
     fn store(&self, key: String, page: Arc<FetchedPage>) {
@@ -500,8 +504,11 @@ impl Fetcher {
     ) -> Result<FetchOutcome, FetchError> {
         let url = validate_url(raw, &self.options)?;
         let key = url.to_string();
-        if let Some(page) = self.cached(&key) {
-            return Ok(FetchOutcome::Page { page, cached: true });
+        if let Some((page, age)) = self.cached(&key) {
+            return Ok(FetchOutcome::Page {
+                page,
+                cached: Some(age),
+            });
         }
         let outcome = self.fetch_with_backend(url, browser, cancel).await?;
         if let FetchOutcome::Page { page, .. } = &outcome {
@@ -649,7 +656,7 @@ impl Fetcher {
                 kind,
                 content,
             }),
-            cached: false,
+            cached: None,
         })
     }
 
@@ -742,7 +749,7 @@ impl Fetcher {
                     kind,
                     content,
                 }),
-                cached: false,
+                cached: None,
             });
         }
         Err(FetchError::TooManyRedirects)
