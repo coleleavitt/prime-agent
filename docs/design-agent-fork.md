@@ -270,3 +270,160 @@ tags and drops) can make `M` differ; a parent mid-compaction copies its pre-comp
 - A live check of the cache hit against the Anthropic API: the tests prove the request prefix
   (system prompt, tools, messages) on the provider seam; the hit itself shows in the fork's first
   response `cacheRead` usage.
+
+## 6. Bubble permission routing
+
+Added 2026-11-21. Claude Code's fork type is `permissionMode: "bubble"` (seg:123889); this section
+ports what that mode does for a fork's permission prompts.
+
+### 6.1 What Claude Code does
+
+**Where the mode is applied.** `Hi` (chunk@330243223:2759-2830) derives a subagent's
+`toolPermissionContext` from the parent's on every `getAppState` read (`Io`, chunk@330243223:3040;
+the agent runner `GH` at 2961 passes `canRouteToLeaderDialog: toolUseContext.requestDialog !==
+undefined` and the caller's `canShowPermissionPrompts`). For `agentPermissionMode === "bubble"`:
+
+- **The mode a fork runs in.** The declared mode applies only when the parent's mode is not one of
+  `bypassPermissions`/`acceptEdits`/`auto`/`plan` (`YIo`, chunk@311396776, minified): a fork of a
+  parent in those modes keeps the parent's mode. A parent in `plan` or `dontAsk` hands its mode to a
+  bubble child (2784: `v40 === "bubble" && (mode === "plan" || mode === "dontAsk")`). Otherwise the
+  child's mode is `"bubble"`, which every permission check treats like `"default"`: `WUo`'s mode
+  switch (seg:246045-246061) puts `"bubble"` with `default`/`dontAsk`/`acceptEdits`/
+  `bypassPermissions`; `d0i` (seg:245622) counts it as a manual-approval mode. It is not a user
+  mode: a remote session never pushes `bubble` as its `set_permission_mode` (chunk c321563043,
+  minified), and a workflow or remote agent maps it to "no mode" (`Ks`, chunk@339038711:3415-3419;
+  `jjt`, seg:230329).
+- **Prompts are not suppressed.** `ve` (2797) is the "avoid permission prompts" verdict:
+  `canShowPermissionPrompts !== undefined ? !canShowPermissionPrompts : (bubble || canRouteToLeaderDialog
+  || hostApprover) ? false : isAsync`. An ordinary background agent gets
+  `shouldAvoidPermissionPrompts: true` (its asks are auto-denied, `pYt`, seg:2716-2720); a bubble
+  agent does not, even when async. An async agent that may prompt gets
+  `awaitAutomatedChecksBeforeDialog: true` (2803): hooks and the classifier answer first, the
+  dialog only after.
+- **Whose dialog.** A subagent's tool-use context is built by `ito` (seg:122718-122830): it shares
+  the parent's `requestDialog` (seg:122826) and `setSessionToolPermissionContext` (seg:122799), and
+  reads app state through the parent's `getAppState`. So a bubble child's ask is shown on the same
+  dialog surface the parent uses, which is the root REPL's for a child of a child too (each level
+  copies the field). **(inferred)** The dialog is the parent's tool-use confirm queue; the queue
+  item carries the child's tool use, so the user sees the child's tool and input. No separate
+  "agent X asks" label was found in 2.1.330 for in-process subagents; teammates (swarm workers) do
+  get one (`${name} needs permission for ${tool}`, `worker_permission_prompt`, chunk c321563043).
+- **When nobody can answer.** `UUo` (seg:245849-245860): a prompt is attended only when the session
+  is not non-interactive and the live context does not avoid prompts; otherwise the ask is not
+  shown and the tool call is denied (print mode, `-p`). There is no further hop: the root's dialog
+  is the end of the chain.
+- **Always-allow.** The child's `setSessionToolPermissionContext` is the parent's (seg:122799), and
+  the child's context is re-derived from the parent's state on every read (`Io`), so a "don't ask
+  again" answer given on a bubbled prompt lands in the root session's rules and applies to the
+  parent and every child from then on. **(inferred)** A rule saved to a settings file follows the
+  same destination logic as a main-thread answer (the update path itself was not traced).
+
+### 6.2 prime-agent today
+
+- An `Ask` verdict (a hook's, a plugin's, a `pa-permissions` rule's) calls
+  `pa_core::features::confirm_offering(session_id, ...)` (`features/confirm.rs:289`): the session's
+  permission reviewer answers first (`permission_request::review`), else the question is queued on
+  `session_id`'s own surface and published as that session's `confirmation` feature status. With no
+  surface the answer is `Unavailable` and the call is refused.
+- Daemon: every worker's engine gets the worker's feature status sink, which registers the surface
+  (`SessionEngine::set_feature_status_sink`, `engine/operations.rs:14`, applied in
+  `agent_engine/lifecycle.rs:1383`). A child's question waits on the child's own status; the user
+  sees it only by opening the child (the roster summary carries it) and answers with
+  `answer_feature_confirmation` addressed to the child (capability `feature_confirmation`).
+- Resident in-process host: child engines get no status sink (`rlm_in_process/spawn.rs`
+  `admission`), so a child's `Ask` ends `Unavailable` and is refused.
+- Print runtime: refuses forks (3.1), and has no surface.
+
+### 6.3 Design
+
+**One seam in pa-core, `features::confirm`.** A session may have a *confirmation route*: where its
+questions go instead of its own surface.
+
+- `ConfirmationRequest` gains `agent: Option<String>`, the agent asking when that is not the session
+  publishing the question (serialized as `agent`, omitted when `None`). The status line reads
+  `waiting for your confirmation (<agent>): <action>`.
+- `route_confirmations(session_id, route) -> ConfirmationRoute` registers a route while the guard
+  lives. A route is `Fn(ConfirmationRequest, Duration) -> FeatureFuture<Option<ConfirmationAnswer>>`;
+  `None` means the target could not be reached, and the question falls back to the session's own
+  surface with the time left.
+- `confirm_offering` runs the session's own permission reviewer first (Claude Code's "automated
+  checks before the dialog"), then the route if one is registered, else its surface.
+- `ask_confirmation(session_id, request, timeout)` puts an already-built question to `session_id`'s
+  user without a second review: re-identified with a fresh id (ids are unique per process only),
+  through `session_id`'s own route if it has one, else its surface. A bubbled question therefore
+  goes where the parent's own question would go; a parent that is itself routed passes it on, which
+  is Claude Code's "the dialog of the root" for any chain of bubbling sessions.
+
+**Who is routed.** The engine registers the route only for a fork (`SessionEngineConfig::fork` is
+set) and only when the host supplies one (`SessionEngineConfig::confirmation_route`): the policy
+("a fork bubbles") is in pa-core, the hosts supply the channel. Plain children keep today's
+behavior. A fork of a fork is refused (3.1), so a chain is one hop unless a future change lets other
+agents bubble.
+
+**Resident in-process host.** `admission` passes a route that calls
+`ask_confirmation(parent_session_id, request with agent = child name)`. The parent engine's surface
+is in the same process, so the question appears on the parent's `confirmation` status and the
+parent's `answer_pending` settles the child's request.
+
+**Daemon.** The child is another worker process. The child worker passes a route that sends a new
+session-plane command to its parent (`parentActiveSessionId`, known from the create's
+`runtimeMetadata`) over its supervisor link:
+
+```json
+{"type": "ask_parent_confirmation", "activeSessionId": "<parent>", "childActiveSessionId": "<fork>",
+ "action": "...", "reason": "...", "remember": "Bash(npm test *)", "timeoutMs": 300000}
+```
+
+The parent worker accepts it only from one of its own fork children: it looks the child up in its
+`SupervisorChildSessions` registry by active session id and takes the child's name from its own
+record (the payload's claim names no label). It then runs `ask_confirmation` on its own durable
+session id and answers `{"answer": "allowed" | "allowedAlways" | "denied" | "unavailable" |
+"timedOut"}`. The child maps that back to `ConfirmationAnswer`; a transport failure, an unknown
+child, or an older worker that does not know the command returns `None` and the question falls
+back to the fork's own surface (today's behavior). The child's link timeout is the question's
+timeout plus a grace, so the parent's own timeout ends the question first.
+
+**What the user sees and answers.** The parent's `confirmation` status lists the fork's question
+with `agent` set to the fork's name; the TUI's yes/no panel shows "<agent> asks:" above the action
+(a client that does not know `agent` still shows the action and answers it). Answering on the
+parent (`answer_feature_confirmation` to the parent) settles the fork's waiting call.
+
+**Always-allow.** The parent's panel offers the fork's `remember` rule; taking it returns
+`AllowedAlways` to the fork, whose `pa-permissions` state saves the rule exactly as for its own
+question: into the project's `.prime/agent/settings.local.json` when the workspace is trusted
+(other sessions, the parent among them, pick it up through the file stamp check on their next
+decision), else as a session rule of the fork. Claude Code's rule lands in the root session's
+context; prime-agent's local-file rule reaches the parent too, a session-only rule (untrusted
+workspace) stays the fork's. Noted, not changed: making a fork's session rules the parent's would
+need a cross-process rule channel.
+
+**Not interactive.** A daemon parent always has a surface; an unwatched parent times the question
+out after `CONFIRMATION_TIMEOUT` like any other. The print runtime refuses forks. A resident parent
+with no surface answers `Unavailable`, and the fork's call is refused, Claude Code's
+non-interactive deny.
+
+### 6.4 Wire and protocol impact (`.claude/rules/security.md`)
+
+| surface | change | class |
+|---|---|---|
+| `confirmation` feature status | each confirmation may carry `agent` | backward-compatible, additive (clients ignore unknown keys) |
+| daemon wire (protocol 7) | new session-plane command `ask_parent_confirmation`, capability `parent_confirmation` | capability-gated; sent only worker to worker (one binary); an older peer answers "unknown command", which falls back |
+| kernel JSONL (protocol 6) | none | unchanged |
+| `pa_core::features` (pub) | `ConfirmationRequest::agent`, `route_confirmations`, `ConfirmationRoute`, `ask_confirmation` | in-workspace API change |
+| `SessionEngineConfig` (pub) | `confirmation_route` | in-workspace API change |
+
+Trust: the command is session-plane like `answer_feature_confirmation`; anyone who can reach the
+socket is the user. The parent names the asking agent from its own child registry and refuses a
+session that is not its fork child, so a session cannot label a question as another agent's.
+
+### 6.5 Out of scope
+
+- Structured questions (`rlm.ask_user`, plan approval) stay on the asking session's surface; Claude
+  Code's bubble covers permission prompts.
+- MCP project-server approvals: a child never asks them (`ask_project_mcp_approvals`).
+- Bubbling for plain children or typed agents (`permissionMode` in a definition is not mapped to
+  routing).
+- Claude Code's mode inheritance for bubble (a parent in `plan`/`dontAsk`/`acceptEdits`/
+  `bypassPermissions` hands its mode to the fork): prime-agent children already run under the
+  parent's permission mode through `pa-permissions`' settings, unchanged here.
+- The print runtime's inline host (refuses forks).
