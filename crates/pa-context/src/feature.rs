@@ -67,15 +67,36 @@ impl RequestContextHook for Hook {
     fn transform(
         &self,
         messages: Vec<AgentMessage>,
+        model: &pa_agent::types::Model,
     ) -> FeatureFuture<anyhow::Result<Vec<AgentMessage>>> {
         let session = Arc::clone(&self.0);
-        Box::pin(async move { Ok(session.transform(messages)) })
+        let target = (
+            model.provider.clone(),
+            model.id.clone(),
+            usize::try_from(model.context_window).unwrap_or(usize::MAX),
+        );
+        Box::pin(async move {
+            Ok(session.transform(
+                messages,
+                Some((target.0.as_str(), target.1.as_str(), target.2)),
+            ))
+        })
     }
 }
 
 impl SessionFeature for ContextFeature {
     fn name(&self) -> &'static str {
         "context"
+    }
+
+    /// A reply the provider refused as too long tells the session the real
+    /// limit and how full the refused request was.
+    fn on_message_end(&self, context: &Arc<SessionFeatureContext>, message: &AgentMessage) {
+        if let AgentMessage::Standard(pa_agent::types::Message::Assistant(reply)) = message
+            && let Some(session) = self.existing(&context.session_id)
+        {
+            session.observe_reply(reply);
+        }
     }
 
     fn request_context_hook(
@@ -172,7 +193,7 @@ mod tests {
         assert!(feature.session_skill_visible(&child, CTX_SKILL));
         assert!(!feature.session(&child).has_historian());
         let messages = vec![user("task", 0), tool_result("c0", "out", 1)];
-        let sent = hook.transform(messages).await.unwrap();
+        let sent = hook.transform(messages, &child.model).await.unwrap();
         assert_eq!(crate::message::text(&sent[1]), "§2§ out");
     }
 
@@ -205,7 +226,7 @@ mod tests {
                 ]
             })
             .collect();
-        let first = hook.transform(messages.clone()).await.unwrap();
+        let first = hook.transform(messages.clone(), &ctx.model).await.unwrap();
         assert!(crate::message::text(&first[1]).starts_with("§2§ out 0 x"));
 
         let call = |request: &'static str, data: serde_json::Value| {
@@ -219,12 +240,12 @@ mod tests {
         let reply = call(host::REDUCE_REQUEST, serde_json::json!({"tags": "2"})).await;
         assert_eq!(reply["queued"], serde_json::json!([2]));
         call(host::FLUSH_REQUEST, serde_json::json!({})).await;
-        let second = hook.transform(messages.clone()).await.unwrap();
+        let second = hook.transform(messages.clone(), &ctx.model).await.unwrap();
         assert_eq!(crate::message::text(&second[1]), "[dropped §2§]");
 
         let resumed = ContextFeature::new();
         let resumed_hook = resumed.request_context_hook(&ctx).unwrap();
-        let third = resumed_hook.transform(messages).await.unwrap();
+        let third = resumed_hook.transform(messages, &ctx.model).await.unwrap();
         assert_eq!(third, second, "a resumed session renders the same bytes");
     }
 }

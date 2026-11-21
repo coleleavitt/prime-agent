@@ -34,11 +34,13 @@ pub type ConvertToLlmFn = Arc<
 >;
 
 /// AgentMessage-level transform applied before `convert_to_llm` (context
-/// pruning, external injection).
+/// pruning, external injection). The `Model` is the one the request goes
+/// to, which a model switch changes before any reply from it exists.
 pub type TransformContextFn = Arc<
     dyn Fn(
             Vec<AgentMessage>,
             AbortSignal,
+            Model,
         ) -> crate::BoxFut<'static, anyhow::Result<Vec<AgentMessage>>>
         + Send
         + Sync,

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use futures::FutureExt as _;
 use pa_agent::agent_loop::TransformContextFn;
-use pa_agent::types::AgentMessage;
+use pa_agent::types::{AgentMessage, Model};
 
 use super::{FeatureFuture, SessionFeature, SessionFeatureContext};
 
@@ -19,11 +19,13 @@ use super::{FeatureFuture, SessionFeature, SessionFeatureContext};
 pub trait RequestContextHook: Send + Sync {
     /// The messages to send instead of `messages`. Called before every
     /// model request of the session (tool continuations included), so the
-    /// result must be a pure function of `messages` and the feature's own
-    /// state, or the provider's prompt cache misses.
+    /// result must be a pure function of `messages`, `model` and the
+    /// feature's own state, or the provider's prompt cache misses. `model`
+    /// is the one the request goes to (its window bounds what fits).
     fn transform(
         &self,
         messages: Vec<AgentMessage>,
+        model: &Model,
     ) -> FeatureFuture<anyhow::Result<Vec<AgentMessage>>>;
 }
 
@@ -42,10 +44,14 @@ pub(crate) fn session_request_context_hooks(
 pub(crate) async fn apply(
     hooks: &[Arc<dyn RequestContextHook>],
     mut messages: Vec<AgentMessage>,
+    model: &Model,
 ) -> Vec<AgentMessage> {
     for hook in hooks {
         let input = messages.clone();
-        match AssertUnwindSafe(hook.transform(input)).catch_unwind().await {
+        match AssertUnwindSafe(hook.transform(input, model))
+            .catch_unwind()
+            .await
+        {
             Ok(Ok(transformed)) => messages = transformed,
             Ok(Err(error)) => tracing::warn!(
                 error = %format!("{error:#}"),
@@ -62,9 +68,9 @@ pub(crate) async fn apply(
 /// The session's transform: `hooks` in order, or a pass-through without any.
 pub(crate) fn transform_fn(hooks: Vec<Arc<dyn RequestContextHook>>) -> TransformContextFn {
     let hooks = Arc::new(hooks);
-    Arc::new(move |messages, _signal| {
+    Arc::new(move |messages, _signal, model| {
         let hooks = Arc::clone(&hooks);
-        Box::pin(async move { Ok(apply(&hooks, messages).await) })
+        Box::pin(async move { Ok(apply(&hooks, messages, &model).await) })
     })
 }
 
@@ -98,6 +104,7 @@ mod tests {
         fn transform(
             &self,
             messages: Vec<AgentMessage>,
+            _model: &Model,
         ) -> FeatureFuture<anyhow::Result<Vec<AgentMessage>>> {
             let suffix = self.0;
             Box::pin(async move {
@@ -115,6 +122,7 @@ mod tests {
         fn transform(
             &self,
             _messages: Vec<AgentMessage>,
+            _model: &Model,
         ) -> FeatureFuture<anyhow::Result<Vec<AgentMessage>>> {
             Box::pin(async { anyhow::bail!("broken") })
         }
@@ -126,6 +134,7 @@ mod tests {
         fn transform(
             &self,
             _messages: Vec<AgentMessage>,
+            _model: &Model,
         ) -> FeatureFuture<anyhow::Result<Vec<AgentMessage>>> {
             Box::pin(async { panic!("hook bug") })
         }
@@ -140,14 +149,22 @@ mod tests {
             Arc::new(Suffix("-b")),
         ];
         let transform = transform_fn(hooks);
-        let out = transform(vec![user("x")], pa_agent::abort::AbortSignal::default())
-            .await
-            .unwrap();
+        let out = transform(
+            vec![user("x")],
+            pa_agent::abort::AbortSignal::default(),
+            Model::unknown(),
+        )
+        .await
+        .unwrap();
         assert_eq!(out.iter().map(text).collect::<Vec<_>>(), ["x-a-b"]);
         let none = transform_fn(Vec::new());
-        let out = none(vec![user("y")], pa_agent::abort::AbortSignal::default())
-            .await
-            .unwrap();
+        let out = none(
+            vec![user("y")],
+            pa_agent::abort::AbortSignal::default(),
+            Model::unknown(),
+        )
+        .await
+        .unwrap();
         assert_eq!(out, vec![user("y")]);
     }
 }

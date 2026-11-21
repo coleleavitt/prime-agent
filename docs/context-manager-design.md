@@ -54,6 +54,18 @@ kernel's state are never touched: only the request's copy changes.
    `[dropped §N§]`; a dropped user message becomes the placeholder.
 6. **Emergency.** At the force band with nothing queued, the oldest tool results outside the protected tail are
    dropped (oldest first) until the estimate is under 75%.
+   - **Window.** Shares are of the window of the model the request goes to (`TransformContextFn` and
+     `RequestContextHook::transform` carry it), so a switch to a smaller model shrinks the window on its first
+     request, before that model has replied (magic-context's proactive model-shrink arm). A pass that is not a
+     request uses the last request's model.
+   - **Overflow.** A reply the provider refused as too long (`on_message_end`, pa-ai's overflow phrasings,
+     magic-context's limit and input parsing) records the reported limit for that model, which caps its catalog
+     window from then on, and makes the refused input the next request's usage floor, so that request lands in
+     the force band and drops at once (magic-context's overflow recovery, without its 95% bump: the floor is the
+     measured size).
+   - **Compaction.** pa-core's compaction summarizer folds a history larger than its model's window in chunks
+     that each fit, carrying the summary so far (`compact_session/chunked.rs`); one request of 423k tokens to a
+     200k model was how the 2026-11-21 overflow compaction failed.
 7. **Historian trigger.** At 63% (execute minus 2) with at least 12 messages and 6k tokens older than the
    protected tail, a background run folds that range (capped at 100k tokens) into compartments.
 

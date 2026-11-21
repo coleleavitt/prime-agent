@@ -339,7 +339,12 @@ pub async fn complete_forked(
     // long" (2026-11-20).
     let mut messages = match parent.transform_context() {
         Some(transform) => {
-            transform(state.messages, pa_agent::abort::AbortSignal::default()).await?
+            transform(
+                state.messages,
+                pa_agent::abort::AbortSignal::default(),
+                state.model.clone(),
+            )
+            .await?
         }
         None => state.messages,
     };

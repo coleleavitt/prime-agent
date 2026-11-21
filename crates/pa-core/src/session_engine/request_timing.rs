@@ -245,7 +245,7 @@ impl RequestTimingWiring {
 /// Exists to mark the turn's dispatch moment.
 #[must_use]
 pub fn pass_through_transform() -> TransformContextFn {
-    Arc::new(|messages, _signal| Box::pin(async move { Ok(messages) }))
+    Arc::new(|messages, _signal, _model| Box::pin(async move { Ok(messages) }))
 }
 
 /// Instruments the transform seam — the entry timestamp is the turn's
@@ -254,15 +254,15 @@ pub fn instrument_transform_context(
     wiring: Arc<RequestTimingWiring>,
     transform: TransformContextFn,
 ) -> TransformContextFn {
-    Arc::new(move |messages, signal| {
+    Arc::new(move |messages, signal, model| {
         let wiring = Arc::clone(&wiring);
         let transform = Arc::clone(&transform);
         Box::pin(async move {
             if !wiring.enabled() {
-                return transform(messages, signal).await;
+                return transform(messages, signal, model).await;
             }
             let started_at = Instant::now();
-            let result = transform(messages, signal).await?;
+            let result = transform(messages, signal, model).await?;
             wiring.mark_dispatch(started_at);
             Ok(result)
         })

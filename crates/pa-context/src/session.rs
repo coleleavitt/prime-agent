@@ -65,6 +65,15 @@ pub(crate) struct ContextSession {
     registry_dirs: Option<(PathBuf, PathBuf)>,
     /// Windows already looked up, by `provider/id` (0: unknown).
     windows: Mutex<std::collections::HashMap<String, usize>>,
+    /// Limits providers reported when they refused a request as too long,
+    /// by `provider/id`: they cap the catalog's window for that model.
+    detected: Mutex<std::collections::HashMap<String, usize>>,
+    /// The last request's model (`provider/id`, catalog window), for a pass
+    /// that is not a request (`ctx.*` recomputes).
+    last_target: Mutex<Option<(String, usize)>>,
+    /// The input a provider refused as too long, until the next request
+    /// takes it as its usage floor (which puts it in the emergency band).
+    overflow_floor: AtomicU64,
     pub(crate) state: Mutex<ContextState>,
     pub(crate) last: Mutex<Option<Snapshot>>,
     last_request_ms: AtomicU64,
@@ -132,6 +141,9 @@ impl ContextSession {
             measured_model: Mutex::new(String::new()),
             registry_dirs: None,
             windows: Mutex::new(std::collections::HashMap::new()),
+            detected: Mutex::new(std::collections::HashMap::new()),
+            last_target: Mutex::new(None),
+            overflow_floor: AtomicU64::new(0),
             state: Mutex::new(state),
             last: Mutex::new(None),
             last_request_ms: AtomicU64::new(0),
@@ -158,12 +170,66 @@ impl ContextSession {
         result
     }
 
-    /// The window to measure `messages` against, and its model: the model
-    /// that answered the newest reply (a live model switch changes the window:
-    /// the 2026-11-20 session started on a 200k model, switched to a 1M one,
-    /// and kept rewriting history as if 165k tokens were 82% full), else the
-    /// session's own.
-    fn current_window(&self, messages: &[AgentMessage]) -> (usize, String) {
+    /// The window to measure `messages` against, and its model.
+    ///
+    /// The model the request goes to (`target`: `provider/id` and its
+    /// catalog window) decides: a model switch changes the window before any
+    /// reply from the new model exists. Going by the newest reply's model,
+    /// the 2026-11-21 session switched from a 1M to a 200k model and its
+    /// next request measured 269k tokens against 1M and went out unreduced,
+    /// to be refused. Without a target (a pass that is not a request) the
+    /// last request's target decides; before any request, the newest
+    /// reply's model (the 2026-11-20 200k->1M switch), else the session's.
+    /// A limit a provider reported for the model caps its window.
+    fn current_window(
+        &self,
+        messages: &[AgentMessage],
+        target: Option<(&str, &str, usize)>,
+    ) -> (usize, String) {
+        let (window, id) = self.catalog_window(messages, target);
+        let detected = self
+            .detected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .copied();
+        match detected {
+            Some(limit) if window == 0 || limit < window => (limit, id),
+            _ => (window, id),
+        }
+    }
+
+    fn catalog_window(
+        &self,
+        messages: &[AgentMessage],
+        target: Option<(&str, &str, usize)>,
+    ) -> (usize, String) {
+        if let Some((provider, model, catalog)) = target {
+            let id = format!("{provider}/{model}");
+            let window = if id == self.model_id {
+                self.window
+            } else {
+                match self.window_of(provider, model, &id) {
+                    0 => catalog,
+                    window => window,
+                }
+            };
+            if window > 0 {
+                *self
+                    .last_target
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some((id.clone(), window));
+                return (window, id);
+            }
+        }
+        if let Some((id, window)) = self
+            .last_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return (window, id);
+        }
         let latest = messages.iter().rev().find_map(|message| match message {
             AgentMessage::Standard(Message::Assistant(reply)) => Some(reply),
             _ => None,
@@ -178,6 +244,44 @@ impl ContextSession {
             }
         }
         (self.window, self.model_id.clone())
+    }
+
+    /// A finished reply: when a provider refused the request as too long,
+    /// remember the limit it reported for that model and the input it
+    /// refused, so the next request measures against the real limit and
+    /// starts at least that full (magic-context's overflow recovery: the
+    /// emergency drop and the historian run on the next pass instead of the
+    /// same request being refused again).
+    pub(crate) fn observe_reply(&self, reply: &pa_agent::types::AssistantMessage) {
+        if reply.stop_reason != pa_agent::types::StopReason::Error {
+            return;
+        }
+        let Some(overflow) = reply
+            .error_message
+            .as_deref()
+            .and_then(crate::overflow::detect)
+        else {
+            return;
+        };
+        let id = format!("{}/{}", reply.provider, reply.model);
+        if let Some(limit) = overflow.limit {
+            self.detected
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.clone(), limit);
+        }
+        if let Some(input) = overflow.input {
+            self.overflow_floor
+                .store(u64::try_from(input).unwrap_or(u64::MAX), Ordering::SeqCst);
+        }
+        tracing::warn!(
+            target: "pa_context",
+            session = %self.session_id,
+            model = %id,
+            limit = overflow.limit,
+            input = overflow.input,
+            "provider refused the request as too long; the next request runs the emergency drop against the reported limit"
+        );
     }
 
     /// A model's window from the session's model registry (models.json and
@@ -215,14 +319,25 @@ impl ContextSession {
         window
     }
 
-    /// One request's messages.
-    pub(crate) fn transform(self: &Arc<Self>, messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
+    /// One pass over `messages`: a request to `target` (`provider`, `id`,
+    /// catalog window), or a recompute (`None`).
+    pub(crate) fn transform(
+        self: &Arc<Self>,
+        messages: Vec<AgentMessage>,
+        target: Option<(&str, &str, usize)>,
+    ) -> Vec<AgentMessage> {
         let now = now_ms();
         let previous = self.last_request_ms.swap(now, Ordering::SeqCst);
         let lifetime =
             pa_ai::conversation_cache::lifetime_ms(&self.session_id).unwrap_or(CACHE_IDLE_MS);
         let cold = previous == 0 || now.saturating_sub(previous) >= lifetime;
-        let (window, model_id) = self.current_window(&messages);
+        let (window, model_id) = self.current_window(&messages, target);
+        // Only a request consumes the floor a refused request left.
+        let min_usage = if target.is_some() {
+            usize::try_from(self.overflow_floor.swap(0, Ordering::SeqCst)).unwrap_or(usize::MAX)
+        } else {
+            0
+        };
         {
             let mut measured = self
                 .measured_model
@@ -245,7 +360,15 @@ impl ContextSession {
         let (out, report) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let before = state.clone();
-            let result = transform::run(&raw, &mut state, &Inputs { window, cold });
+            let result = transform::run(
+                &raw,
+                &mut state,
+                &Inputs {
+                    window,
+                    cold,
+                    min_usage,
+                },
+            );
             if *state != before {
                 self.save(&state);
             }
@@ -439,7 +562,7 @@ mod tests {
             .insert("test/m".to_string(), 1_000_000);
         let messages = [assistant("hi", None, 1)];
         assert_eq!(
-            session.current_window(&messages),
+            session.current_window(&messages, None),
             (1_000_000, "test/m".to_string())
         );
     }
@@ -449,12 +572,108 @@ mod tests {
         let session = session("old/start", 200_000);
         let messages = [assistant("hi", None, 1)];
         assert_eq!(
-            session.current_window(&messages),
+            session.current_window(&messages, None),
             (200_000, "old/start".to_string())
         );
         assert_eq!(
-            session.current_window(&[]),
+            session.current_window(&[], None),
             (200_000, "old/start".to_string())
+        );
+    }
+
+    /// The refused reply of the 2026-11-21 switch: `provider/model` and the
+    /// provider's error text.
+    fn refused(provider: &str, model: &str, error: &str) -> pa_agent::types::AssistantMessage {
+        let AgentMessage::Standard(Message::Assistant(mut reply)) = assistant("", None, 9) else {
+            unreachable!("the helper builds an assistant message")
+        };
+        reply.provider = provider.to_string();
+        reply.model = model.to_string();
+        reply.stop_reason = pa_agent::types::StopReason::Error;
+        reply.error_message = Some(error.to_string());
+        reply
+    }
+
+    #[test]
+    fn the_request_model_decides_the_window_before_it_has_replied() {
+        // The newest reply came from a 1M model; the request goes to a 200k one.
+        let session = session("big/start", 1_000_000);
+        session
+            .windows
+            .lock()
+            .unwrap()
+            .insert("test/m".to_string(), 1_000_000);
+        let messages = [assistant("hi", None, 1)];
+        assert_eq!(
+            session.current_window(&messages, Some(("small", "s", 200_000))),
+            (200_000, "small/s".to_string())
+        );
+        // A recompute between requests measures against the last request's model.
+        assert_eq!(
+            session.current_window(&messages, None),
+            (200_000, "small/s".to_string())
+        );
+    }
+
+    #[test]
+    fn a_limit_the_provider_reported_caps_the_catalog_window() {
+        let small = session("small/s", 1_000_000);
+        small.observe_reply(&refused(
+            "small",
+            "s",
+            "Provider rejected the request (invalid_request_error, 400): prompt is too long: 423441 tokens > 200000 maximum",
+        ));
+        assert_eq!(
+            small.current_window(&[], Some(("small", "s", 1_000_000))),
+            (200_000, "small/s".to_string())
+        );
+        assert_eq!(small.overflow_floor.load(Ordering::SeqCst), 423_441);
+        // Another error is no overflow.
+        let other = session("x/y", 1_000);
+        other.observe_reply(&refused("x", "y", "Model refused to respond (refusal)"));
+        assert_eq!(other.overflow_floor.load(Ordering::SeqCst), 0);
+        assert!(other.detected.lock().unwrap().is_empty());
+    }
+
+    /// A refused request's size is the next request's usage floor: it lands
+    /// in the emergency band and drops old outputs at once, though its own
+    /// estimate (a few large outputs against a 1M catalog window) is low.
+    #[test]
+    fn an_overflow_makes_the_next_request_run_the_emergency_drop() {
+        let session = Arc::new(session("small/s", 1_000_000));
+        let mut messages = Vec::new();
+        for turn in 0..12_i64 {
+            let call = format!("c{turn}");
+            messages.push(crate::message::tests::user(
+                &format!("task {turn}"),
+                turn * 10,
+            ));
+            messages.push(assistant("working", Some(&call), turn * 10 + 1));
+            messages.push(crate::message::tests::tool_result(
+                &call,
+                &"o".repeat(40_000),
+                turn * 10 + 2,
+            ));
+        }
+        let target = Some(("small", "s", 1_000_000));
+        session.transform(messages.clone(), target);
+        let calm = session.snapshot().unwrap().report;
+        assert!(calm.emergency_dropped.is_empty(), "{calm:?}");
+
+        session.observe_reply(&refused(
+            "small",
+            "s",
+            "prompt is too long: 260000 tokens > 200000 maximum",
+        ));
+        session.transform(messages, target);
+        let report = session.snapshot().unwrap().report;
+        assert_eq!(report.window, 200_000);
+        assert!(report.usage >= 260_000);
+        assert!(!report.emergency_dropped.is_empty(), "{report:?}");
+        assert_eq!(
+            session.overflow_floor.load(Ordering::SeqCst),
+            0,
+            "the floor applies once"
         );
     }
 
@@ -463,7 +682,7 @@ mod tests {
         let session = session("test/m", 200_000);
         let messages = [assistant("hi", None, 1)];
         assert_eq!(
-            session.current_window(&messages),
+            session.current_window(&messages, None),
             (200_000, "test/m".to_string())
         );
         assert!(session.windows.lock().unwrap().is_empty());

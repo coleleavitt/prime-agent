@@ -427,12 +427,13 @@ async fn a_forked_side_call_sends_the_transformed_conversation() {
     provider.push_text_turn("<suggestion>run the tests</suggestion>");
     // The transform keeps only the newest two messages, like a context
     // manager that folded everything older.
-    let keep_last_two: pa_agent::agent_loop::TransformContextFn = Arc::new(|messages, _signal| {
-        Box::pin(async move {
-            let skip = messages.len().saturating_sub(2);
-            Ok(messages.into_iter().skip(skip).collect())
-        })
-    });
+    let keep_last_two: pa_agent::agent_loop::TransformContextFn =
+        Arc::new(|messages, _signal, _model| {
+            Box::pin(async move {
+                let skip = messages.len().saturating_sub(2);
+                Ok(messages.into_iter().skip(skip).collect())
+            })
+        });
     let agent = Arc::new(Agent::new(AgentOptions {
         initial_state: AgentInitialState {
             system_prompt: Some("the session prompt".to_string()),

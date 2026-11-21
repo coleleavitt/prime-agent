@@ -55,6 +55,10 @@ pub(crate) struct Inputs {
     /// The provider's cache is cold anyway (first request of the process,
     /// or idle past the cache lifetime): queued work may apply.
     pub(crate) cold: bool,
+    /// The least the request's usage is taken to be: the input a provider
+    /// just refused as too long (0 otherwise). The estimate can sit far
+    /// under it when the window was wrong; the refusal is a measurement.
+    pub(crate) min_usage: usize,
 }
 
 /// One undropped tool output, for nudges and `ctx.status`.
@@ -319,7 +323,7 @@ pub(crate) fn run(
         .collect();
 
     let mut report = Report {
-        usage: usage(messages, &tokens),
+        usage: usage(messages, &tokens).max(inputs.min_usage),
         window: inputs.window,
         ..Report::default()
     };
@@ -567,6 +571,7 @@ mod tests {
         Inputs {
             window,
             cold: false,
+            min_usage: 0,
         }
     }
 
@@ -608,6 +613,7 @@ mod tests {
             &Inputs {
                 window: 1_000_000,
                 cold: true,
+                min_usage: 0,
             },
         );
         assert!(report.permitted);
@@ -695,6 +701,7 @@ mod tests {
             &Inputs {
                 window: 1_000_000,
                 cold: true,
+                min_usage: 0,
             },
         );
         assert!(report.permitted && report.changed);
@@ -750,6 +757,7 @@ mod tests {
             &Inputs {
                 window: 70_000,
                 cold: true,
+                min_usage: 0,
             },
         );
         assert!(report.permitted);
@@ -785,6 +793,7 @@ mod tests {
             &Inputs {
                 window: 1_000_000,
                 cold: true,
+                min_usage: 0,
             },
         );
         assert_eq!(out.len(), messages.len() - 12 + 1);
@@ -827,6 +836,7 @@ mod tests {
             &Inputs {
                 window: 1_000_000,
                 cold: true,
+                min_usage: 0,
             },
         );
         assert_eq!(cold_report.superseded, [2]);

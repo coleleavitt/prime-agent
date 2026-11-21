@@ -253,7 +253,7 @@ mod tests {
             messages.push(assistant("working", Some(&call), turn * 10 + 1));
             messages.push(tool_result(&call, &format!("output {turn}"), turn * 10 + 2));
         }
-        session.transform(messages);
+        session.transform(messages, None);
         session
     }
 
