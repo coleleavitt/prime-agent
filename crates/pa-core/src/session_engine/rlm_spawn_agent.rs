@@ -156,6 +156,11 @@ pub(crate) fn prepare_worktree(
         hooks: None,
     })
     .map_err(|error| anyhow!("rlm.spawn isolation=\"worktree\": {error}"))?;
+    // A new agent worktree is when stale ones of this repository are swept
+    // (Claude Code sweeps at startup; agent worktrees only appear here).
+    if let Some(repo_root) = &worktree.repo_root {
+        crate::worktree::sweep_in_background(repo_root.clone(), Some(worktree.path.clone()));
+    }
     request.cwd = Some(
         crate::worktree::matching_cwd(&worktree, Path::new(&cwd))
             .to_string_lossy()

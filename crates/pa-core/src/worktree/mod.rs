@@ -33,13 +33,17 @@
 mod git;
 pub mod include;
 mod name;
+pub mod owner;
+pub mod sweep;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub use include::{WORKTREE_INCLUDE_FILE, copy_included_files};
 pub use name::{BRANCH_PREFIX, MAX_NAME_LEN, branch_for, flatten, random_name, validate_name};
+pub use owner::{LockState, Owner};
 use serde::{Deserialize, Serialize};
+pub use sweep::{SweepEntry, SweepOptions, SweepVerdict, sweep, sweep_in_background};
 
 /// The managed worktrees' directory, relative to the repository root.
 pub const WORKTREES_DIR: &str = ".prime/worktrees";
@@ -77,6 +81,12 @@ pub enum WorktreeError {
     BranchCheckedOut { name: String, branch: String },
     #[error("{command} failed: {stderr}")]
     Git { command: String, stderr: String },
+    #[error(
+        "Kept the worktree at {path}: it is locked by another tool or a person{}. Unlock it \
+         (`git worktree unlock`) or remove it yourself.",
+        if reason.is_empty() { String::new() } else { format!(" ({reason})") }
+    )]
+    Locked { path: PathBuf, reason: String },
     #[error("WorktreeCreate hook: {0}")]
     Hook(String),
     #[error("Could not {what}: {error}")]
@@ -314,6 +324,12 @@ pub fn create(request: &CreateRequest) -> Result<Worktree, WorktreeError> {
     if let Some(base) = &base_commit {
         write_base_marker(&path, base);
     }
+    // The owner marker: a git lock naming this session and process.
+    let session_id = request
+        .hooks
+        .as_ref()
+        .and_then(|context| context.session_id.as_deref());
+    owner::lock(&repo_root, &path, &Owner::current(session_id));
     let copied = copy_included_files(&repo_root, &path);
     Ok(Worktree {
         name,
@@ -585,12 +601,36 @@ pub fn remove(
     }
     if worktree.path.exists() {
         match changes(&worktree.path, worktree.base_commit.as_deref()) {
-            Ok(found) if !found.is_clean() && !discard => return Ok(RemoveOutcome::Kept(found)),
+            Ok(found) if !found.is_clean() && !discard => {
+                tracing::info!(
+                    path = %worktree.path.display(),
+                    "worktree: kept, it has {}",
+                    found.describe(worktree.branch.as_deref())
+                );
+                return Ok(RemoveOutcome::Kept(found));
+            }
             Err(error) if !discard => return Err(error),
             // Clean, or the caller discards whatever is there.
             Ok(_) | Err(_) => {}
         }
     }
+    // The lock: prime-agent's own is released here (the caller holds the
+    // worktree it made); another tool's or a person's lock keeps the
+    // worktree unless the caller discards (git then needs `--force` twice).
+    let released = match owner::lock_state(repo_root, &worktree.path) {
+        Ok(LockState::Foreign(reason)) if !discard => {
+            tracing::info!(path = %worktree.path.display(), reason, "worktree: kept, locked by another tool or a person");
+            return Err(WorktreeError::Locked {
+                path: worktree.path.clone(),
+                reason,
+            });
+        }
+        Ok(LockState::Ours(owner)) => {
+            owner::unlock(repo_root, &worktree.path)?;
+            Some(owner)
+        }
+        Ok(LockState::Unlocked | LockState::Foreign(_)) | Err(_) => None,
+    };
     let tip = worktree
         .branch
         .as_deref()
@@ -602,10 +642,18 @@ pub fn remove(
             args.extend(["--force", "--force"]);
         }
         args.push(&path_text);
-        git::run(repo_root, &args)?.ok("git worktree remove")?;
+        let removed =
+            git::run(repo_root, &args).and_then(|output| output.ok("git worktree remove"));
+        if let Err(error) = removed {
+            if let Some(owner) = &released {
+                owner::lock(repo_root, &worktree.path, owner);
+            }
+            return Err(error);
+        }
     } else {
         let _ = git::run(repo_root, &["worktree", "prune"]);
     }
+    tracing::info!(path = %worktree.path.display(), discard, "worktree: removed");
     let branch_deleted = match (worktree.branch.as_deref(), tip) {
         (Some(branch), Some(tip)) if branch.starts_with(BRANCH_PREFIX) => {
             (discard || reachable_elsewhere(repo_root, branch, &tip))
