@@ -118,6 +118,18 @@ callable surface; a unit test pins its protocol number to `REPL_PROTOCOL_VERSION
   - **Lifetime.** pa-ai's `anthropic::cache_policy` picks the cache lifetime: an hour for a subscriber's (OAuth) main conversation unless the rate-limit headers report overage, five minutes otherwise. Overrides: `DISABLE_PROMPT_CACHING`, `FORCE_PROMPT_CACHING_5M`, `{PRIME_AGENT,CLAUDE_CODE}_[SUBAGENT_]PROMPT_CACHE_TTL`, the `promptCacheTtl`/`subagentPromptCacheTtl` settings, `PI_CACHE_RETENTION=long`, `ENABLE_PROMPT_CACHING_1H`. The OAuth body (`pa-anthropic-auth` `pi/convert.rs`) marks its breakpoints with the same lifetime unless the plugin's `/claude-cache` is on.
   - **Break diagnosis.** `anthropic::cache_watch` fingerprints each conversation request's wire body and logs `[PROMPT CACHE] break` with its causes when the cache read drops: system/tools/model/betas/params/lifetime changed, messages rewritten (with the first changed index), else an expired lifetime or a server-side drop.
   - **Keepalive.** `pa-anthropic-auth` `cache_touch` implements Claude Code's server keepalive: the beta `cache-keepalive-2026-09-03` on an hour-cached main request; an `anthropic-cache-keepalive: active` answer arms `POST /v1/messages/cache_touch` every 30 s while the conversation saw a request within 60 min; a refused beta is re-sent without it. Switch: `PRIME_AGENT_CACHE_KEEPALIVE=0`.
+- Claude Code 2.1.330 gates ported (`docs/claude-code-2.1.329-330-flags.md`, `docs/claude-code-worktrees.md`):
+  managed worktrees carry an owner lock (`git worktree lock`, reason `prime-agent session <id> pid <pid> start
+  <id>`; `pa_core::worktree::owner`), `remove` releases prime-agent's own lock and keeps a worktree another tool
+  or person locked, and creating a child's worktree sweeps the repository's stale `agent-<8 hex>` worktrees in the
+  background (`worktree::sweep`: older than 30 days, owner gone, no process inside per `/proc`, clean; every
+  decision logged; `PRIME_AGENT_DISABLE_WORKTREE_SWEEP`, `PRIME_AGENT_WORKTREE_SWEEP_DAYS`). pa-bash's
+  `root_delete` guard refuses `rm` of `/`, a system folder, `/home`, `/root` or the home folder itself, many
+  entries directly inside one (`~/*`, 20+ paths) and `"$EMPTY/"` (`allow_root_delete=True` /
+  `PI_BASH_ALLOW_ROOT_DELETE=1`; also in the Claude Code hook, `# allow-root-delete`). pa-permissions judges an
+  edit where it lands: a deny rule matches the real path, and an edit approved without asking whose symlinked
+  path lands outside that approval is refused with the real path. pa-web marks a cached page as a stored copy
+  with its age.
 - Spawn hardening: ETXTBSY-tolerant spawns (`platform::process::{status,spawn}_retrying_text_busy`) for the runtime
   probe, `uv`, and staged-update version probes; runtime-probe memo invalidation scoped to the failed interpreter.
 - Resume follows Claude Code's picker: `--resume <selector>` / `/resume <selector>` resolve in `pa-cli`
