@@ -584,6 +584,11 @@ pub(super) const SUBAGENT_RESUME_AFTER_STOP: EventRule = EventRule {
                     "changed_in_set_up",
                 ],
                 "check_failed",
+            )),
+        ),
+    ],
+};
+
 /// `ship_started` (v11): one `/ship` or `/steward` start (`pa-ship`): a
 /// watch, a review without one, or neither, why no watch started, the
 /// review's level and what the put-up did. Never a repository, branch,
