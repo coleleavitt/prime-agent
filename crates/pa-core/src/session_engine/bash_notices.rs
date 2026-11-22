@@ -19,7 +19,12 @@ use super::messages::{
     FACTORY_PROGRESS_PREVIEW_LABEL,
 };
 use super::{SessionAgentMessage, session_message_to_loop};
-use crate::kernel::shared::{BASH_COMPLETED_REQUEST_TYPE, HostRequestHandlers, host_handler};
+use crate::kernel::shared::{
+    BASH_BACKGROUND_REQUEST_TYPE,
+    BASH_COMPLETED_REQUEST_TYPE,
+    HostRequestHandlers,
+    host_handler,
+};
 
 /// One kernel notice the host admits as a steering row (TS
 /// `_promptInjectedMessage` with `streamingBehavior: "steer"`,
@@ -106,6 +111,14 @@ pub fn register_kernel_notice_host_handlers(
                 Ok(serde_json::json!({}))
             })
         }),
+    );
+    // The kernel asks before a command that may run git goes on in the
+    // background (its `bash(timeout=)` expired): the session's features review the request, and a
+    // refusal makes the kernel kill the command instead. Allowed, it needs
+    // nothing more from the host.
+    handlers.register(
+        BASH_BACKGROUND_REQUEST_TYPE,
+        host_handler(|_payload| Box::pin(async { Ok(serde_json::json!({})) })),
     );
     handlers.register(
         "bash.consumed",

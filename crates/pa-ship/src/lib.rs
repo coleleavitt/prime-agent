@@ -34,7 +34,7 @@ pub mod pins;
 pub mod prompts;
 pub mod watch;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -698,6 +698,18 @@ impl Shared {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 match fence::refused_edit(&context.cwd, Path::new(path)) {
+                    Some(reason) => Box::pin(async move { FeatureVerdict::Block(reason) }),
+                    None => allow(),
+                }
+            }
+            "bash.background" => {
+                let command = request
+                    .data
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let guard = pa_bash::GuardContext::new(context.cwd.clone(), BTreeMap::new());
+                match fence::background_refusal(command, &guard) {
                     Some(reason) => Box::pin(async move { FeatureVerdict::Block(reason) }),
                     None => allow(),
                 }

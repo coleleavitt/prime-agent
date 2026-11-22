@@ -61,6 +61,10 @@ pub const TRANSCRIPT_READ_DISPLAY_MIME: &str = "application/vnd.prime-agent.tran
 /// (`bash_notices`), and the provisioner keys the bounded-await bootstrap
 /// default on its presence.
 pub const BASH_COMPLETED_REQUEST_TYPE: &str = "bash.completed";
+/// The kernel's question before a command that may run git goes on in the
+/// background (`{id, pid, command, reason}`); a refusal
+/// (`bash.background refused: ...`) makes it kill the command instead.
+pub const BASH_BACKGROUND_REQUEST_TYPE: &str = "bash.background";
 
 /// The kernel host request that ends the turn from inside a cell
 /// (`rlm.end_turn()`). The host-request dispatch answers it by marking

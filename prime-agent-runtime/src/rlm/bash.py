@@ -778,6 +778,9 @@ class _Launch:
     interrupt: KeyboardInterrupt | None = None
 
 
+# How long the timer thread waits for the host's answer to `bash.background`.
+_BACKGROUND_ASK_SECONDS = 10.0
+
 # bash() hands its launch to the BashHandle it builds next on this thread.
 _handoff = threading.local()
 
@@ -788,6 +791,45 @@ _handoff = threading.local()
 _background_purpose: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "rlm_bash_background_purpose", default=None
 )
+
+
+# A command that may run git (the word, or a path ending in it): only such a
+# command asks the host before it goes on in the background.
+_MAY_RUN_GIT = re.compile(r"(?<![\w.-])git(?![\w-])")
+
+# The host refusal of a `bash.background` request starts with this.
+_BACKGROUND_REFUSED = "bash.background refused"
+
+
+def _background_request(handle: BashHandle, reason: str) -> dict[str, Any] | None:
+    """The `bash.background` request for ``handle`` going on in the background
+    for ``reason``, or None when nothing asks (no kernel host, or a command
+    that cannot run git)."""
+    if not _MAY_RUN_GIT.search(handle.command):
+        return None
+    try:
+        from . import repl
+
+        if not repl.is_active():
+            return None
+    except (ImportError, RuntimeError):
+        return None
+    return {
+        "type": "bash.background",
+        "id": handle._activity_id,
+        "pid": handle._pid,
+        "command": _capped(handle.command),
+        "reason": reason,
+    }
+
+
+def _background_refusal(reply: object) -> str | None:
+    """The host's refusal in ``reply``, or None when it allowed the move (an
+    older host that does not serve the request allows it too)."""
+    if not isinstance(reply, dict) or reply.get("status") == "ok":
+        return None
+    error = str(reply.get("error") or "")
+    return error if error.startswith(_BACKGROUND_REFUSED) else None
 
 
 @contextlib.contextmanager
@@ -992,6 +1034,8 @@ class BashHandle:
         self._span_context = contextvars.copy_context()
         self._killed = False
         self._timed_out = False
+        # Why the host refused to let the command go on in the background.
+        self._background_refused: str | None = None
         self._timeout_seconds: float | None = None
         self._on_timeout: Literal["background", "kill"] = "kill"
         self._interim: BashResult | None = None
@@ -1154,8 +1198,13 @@ class BashHandle:
         if self._done.is_set() or self._reaped:
             return
         if self._on_timeout == "background":
-            self._move_to_background()
-            return
+            refusal = self._ask_background("timeout")
+            if refusal is None:
+                self._move_to_background()
+                return
+            # The host keeps this command out of the background (a watch
+            # pass's git): the timeout kills it instead.
+            self._background_refused = refusal
         self._timed_out = True
         self._killed = True
         with contextlib.suppress(BaseException):
@@ -1167,6 +1216,20 @@ class BashHandle:
                     "graceMs": int(_TIMEOUT_TERM_GRACE * 1000),
                 }
             )
+
+    def _ask_background(self, reason: str) -> str | None:
+        """The timer thread: ask the host whether this command may go on in the
+        background; its refusal, or None."""
+        request = _background_request(self, reason)
+        if request is None:
+            return None
+        from . import repl
+
+        try:
+            reply = repl.host_request_blocking(request, timeout_s=_BACKGROUND_ASK_SECONDS)
+        except BaseException:  # noqa: BLE001 - no answer is no refusal
+            return None
+        return _background_refusal(reply)
 
     def _created_by_an_earlier_cell(self) -> bool:
         """Whether the cell that started this command has finished (the handle
@@ -1306,6 +1369,8 @@ class BashHandle:
             timed_out = self._timed_out
             if timed_out and self._timeout_seconds is not None:
                 note = f"Command timed out after {_format_seconds(self._timeout_seconds)}"
+                if self._background_refused is not None:
+                    note += f" and was killed, not moved to the background: {self._background_refused}"
                 output = f"{output}\n{note}" if output and not output.endswith("\n") else f"{output}{note}"
             self._result = BashResult(exit_code=exit_code, output=output, duration=duration, timed_out=timed_out)
             self._done.set()

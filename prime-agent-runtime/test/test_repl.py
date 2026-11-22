@@ -1524,6 +1524,43 @@ class ReplTest(unittest.TestCase):
             (notice["type"], notice["exitCode"], notice["outputTail"]), ("bash.completed", 0, "done")
         )
 
+    def _timeout_with_background_answer(self, rid: str, answer: dict) -> tuple[dict, list[dict]]:
+        """Run a command that names git past its timeout; answer the kernel's
+        `bash.background` question with ``answer``; the question and the
+        cell's events."""
+        self.repl.send(
+            {
+                "type": "execute",
+                "id": rid,
+                "code": "from rlm import bash\n"
+                "result = await bash('sleep 0.6; echo git', timeout=0.1)\n"
+                "(result.backgrounded, result.timed_out, result.output)",
+            }
+        )
+        question = wait_for_host_request(self.repl, [])
+        self.repl.send({"type": "host_reply", "id": question["id"], "data": answer})
+        return question["data"], self.repl.until_done(rid)
+
+    def test_a_timeout_asks_before_a_git_command_goes_to_the_background(self):
+        question, events = self._timeout_with_background_answer("timeout-git-allowed", {"status": "ok", "result": {}})
+        self.assertEqual(
+            {key: question[key] for key in ("type", "command", "reason")},
+            {"type": "bash.background", "command": "sleep 0.6; echo git", "reason": "timeout"},
+        )
+        self.assertTrue(one(events, "result")["text"].startswith("(True, False, "))
+
+    def test_a_refused_move_to_the_background_kills_the_command_at_its_timeout(self):
+        _, events = self._timeout_with_background_answer(
+            "timeout-git-refused",
+            {"status": "error", "error": "bash.background refused: git does not run in the background"},
+        )
+        text = one(events, "result")["text"]
+        self.assertTrue(text.startswith("(False, True, "), text)
+        self.assertIn(
+            "killed, not moved to the background: bash.background refused: git does not run in the background",
+            text,
+        )
+
     def test_result_read_before_notice_acceptance_withdraws_at_acceptance(self):
         started = self.repl.execute("early", "from rlm import bash\nhandle = bash('printf early')\nhandle.pid")
         notice = wait_for_host_request(self.repl, started)

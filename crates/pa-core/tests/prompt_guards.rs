@@ -246,6 +246,9 @@ const INTERNAL_HOST_REQUESTS: &[&str] = &[
     "bash.consumed",
     "telemetry.emit",
     "bash.completed",
+    // The kernel's question before a command that may run git goes on in
+    // the background (a policy may refuse it: the command is then killed).
+    "bash.background",
     "bash.progress",
     "monitor.event",
     "cell.completed",

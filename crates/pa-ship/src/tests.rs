@@ -782,3 +782,36 @@ async fn git_does_not_run_in_the_background_on_an_unattended_turn() {
         FeatureVerdict::Allow
     );
 }
+
+#[tokio::test]
+async fn git_that_would_go_on_in_the_background_is_refused_on_an_unattended_turn() {
+    let fixture = fixture("ship-background-ask", "notes.md");
+    let ask = |command: &str, reason: &str| {
+        fixture.review(
+            "bash.background",
+            json!({ "type": "bash.background", "id": "j1", "pid": 7, "command": command, "reason": reason }),
+        )
+    };
+    // No watch: nothing to refuse.
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    assert_eq!(
+        ask("git fetch origin main", "timeout").await,
+        FeatureVerdict::Allow
+    );
+    fixture.start();
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    let refused = ask("git fetch origin main", "timeout").await;
+    assert!(
+        matches!(&refused, FeatureVerdict::Block(reason) if reason.contains("in the background")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        ask("gh pr checks 12 --json name,bucket,link", "timeout").await,
+        FeatureVerdict::Allow
+    );
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Typed);
+    assert_eq!(
+        ask("git fetch origin main", "timeout").await,
+        FeatureVerdict::Allow
+    );
+}
