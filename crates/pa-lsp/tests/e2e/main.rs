@@ -351,6 +351,34 @@ async fn writes_deliver_new_diagnostics_once() {
     assert_eq!(fixture.starts().len(), 1);
 }
 
+/// A cell's `bash()` command can delete a file the session wrote before
+/// (a branch switch, `git rm`): its change list names the deleted file,
+/// which is closed on its server instead of synced (the sync could only
+/// fail: "could not sync a written file", 20 times on 2026-11-22).
+async fn a_deleted_file_is_closed_not_synced() {
+    let fixture = Fixture::new();
+    let context = fixture.context("deleted");
+    let (feature, handlers) = feature(fixture.config(&json!({}), &[]), &context);
+    let path = fixture.write("gone.fake", "fn vanishing\n  ERROR here\n");
+    let _ = feature.after_tool_call(&context, &wrote(&[&path])).await;
+    assert!(feature.after_tool_batch(&context, &batch()).await.is_some());
+    let symbols = json!({"query": "vanishing"});
+    assert_eq!(
+        text(&handlers, "lsp.workspace_symbols", symbols.clone()).await,
+        "Found 1 symbol in workspace:\n\ngone.fake:\n  vanishing (Function) - Line 1 in toy"
+    );
+
+    std::fs::remove_file(&path).expect("delete");
+    let _ = feature.after_tool_call(&context, &wrote(&[&path])).await;
+    assert_eq!(feature.after_tool_batch(&context, &batch()).await, None);
+    let after = text(&handlers, "lsp.workspace_symbols", symbols).await;
+    assert!(
+        !after.contains("vanishing"),
+        "the deleted file is still open on its server: {after}"
+    );
+    assert_eq!(fixture.starts().len(), 1);
+}
+
 async fn explicit_diagnostics_are_not_delivered_again() {
     let fixture = Fixture::new();
     let context = fixture.context("read");
@@ -533,6 +561,9 @@ fn tests() -> Vec<(&'static str, Test)> {
         }),
         ("writes_deliver_new_diagnostics_once", || {
             Box::pin(writes_deliver_new_diagnostics_once())
+        }),
+        ("a_deleted_file_is_closed_not_synced", || {
+            Box::pin(a_deleted_file_is_closed_not_synced())
         }),
         ("explicit_diagnostics_are_not_delivered_again", || {
             Box::pin(explicit_diagnostics_are_not_delivered_again())

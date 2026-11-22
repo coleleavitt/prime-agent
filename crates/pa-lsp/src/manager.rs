@@ -10,6 +10,9 @@
 //! recently used first). Unlike Claude Code, a request also re-sends a
 //! document whose content changed on disk since it was sent (a `bash()`
 //! command can rewrite files the kernel never reports).
+//! A written file that is gone (a `bash()` command's change list names the
+//! files it deleted) is closed and reported deleted
+//! (`workspace/didChangeWatchedFiles`) to a running server, never synced.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -408,7 +411,8 @@ impl SessionServers {
     }
 
     /// The model wrote `path`: forget what was delivered for it, then
-    /// change and save it on its server. `None` when no server handles it.
+    /// change and save it on its server, or close it there when the write
+    /// deleted it. `None` when no server handles it, or the file is gone.
     ///
     /// # Errors
     ///
@@ -419,8 +423,50 @@ impl SessionServers {
         }
         if let Some(uri) = path_to_uri(path) {
             lock(&self.diagnostics).forget_file(&uri);
+            // A `bash()` command's changes include the files it deleted (a
+            // branch switch, `git rm`, a generator's cleanup): one that is
+            // gone is closed, not synced.
+            if let Err(error) = tokio::fs::symlink_metadata(path).await
+                && error.kind() == std::io::ErrorKind::NotFound
+            {
+                self.file_deleted(path, &uri).await;
+                return Ok(None);
+            }
         }
         Ok(self.sync(path, true).await?.ok())
+    }
+
+    /// `path` was deleted: close its document where it is open and tell
+    /// its running server (`workspace/didChangeWatchedFiles`, `Deleted`).
+    /// A server that is not running is not started for it.
+    async fn file_deleted(&self, path: &Path, uri: &str) {
+        let closed = {
+            let mut documents = lock(&self.documents);
+            documents.order.retain(|known| known != uri);
+            documents.open.remove(uri)
+        };
+        let Some(server) = self.server_for(path) else {
+            return;
+        };
+        if !server.is_running().await {
+            return;
+        }
+        if let Some(document) = closed
+            && let Some(owner) = self.server_named(&document.server)
+        {
+            let _ = owner
+                .notify(
+                    "textDocument/didClose",
+                    json!({"textDocument": {"uri": uri}}),
+                )
+                .await;
+        }
+        let _ = server
+            .notify(
+                "workspace/didChangeWatchedFiles",
+                json!({"changes": [{"uri": uri, "type": 3}]}),
+            )
+            .await;
     }
 
     /// Wait until each synced file got a publish after its sync, or the
