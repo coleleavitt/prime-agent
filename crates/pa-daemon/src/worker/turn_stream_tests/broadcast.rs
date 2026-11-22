@@ -417,8 +417,8 @@ async fn a_retried_turn_broadcasts_one_agent_end_per_run() {
     let first = &events[agent_ends[0]];
     assert_eq!(
         roles_of(first),
-        ["custom", "custom", "user", "assistant"],
-        "the failed run's message set (the session context and deferred digest rows ride first): {events:?}"
+        ["user", "custom", "custom", "assistant"],
+        "the failed run's message set (the session context and deferred digest rows follow the user row): {events:?}"
     );
     assert_eq!(
         first["messages"][3]["stopReason"],

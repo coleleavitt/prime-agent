@@ -226,11 +226,6 @@ pub struct AgentSessionEngine {
     pub(crate) quota_park: std::sync::Arc<std::sync::Mutex<Option<QuotaParkState>>>,
     /// Whether the settled turn parked: the park's pause, not the goal's death.
     pub(crate) quota_parked_this_run: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// The staged context rows the turn's run-opening frames journaled
-    /// ahead of its accepted row (their session wire form): the loop's own
-    /// `message_end` for each is not journaled a second time.
-    pub(crate) journaled_turn_rows:
-        std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// The queue delivery modes: seeded from the start config, switched live;
     /// `None` keeps the default ("one-at-a-time").
     queue_modes: std::sync::Mutex<(Option<String>, Option<String>)>,

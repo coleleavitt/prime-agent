@@ -224,7 +224,7 @@ pub struct AgentSession {
         crate::features::FeatureNotes,
     )>,
     /// TS `_pendingNextTurnMessages`: custom rows the NEXT admitted
-    /// turn carries ahead of its own prompt row.
+    /// turn carries right after its own input rows.
     pending_next_turn_rows: std::sync::Arc<std::sync::Mutex<Vec<pa_types::session::CustomMessage>>>,
     /// The skill inventory `/skill:<name>` submissions expand against.
     skills: Vec<crate::skills::Skill>,
@@ -278,15 +278,10 @@ pub struct AgentSession {
     /// How this session's automatic refine reviews ask and what an
     /// approval runs; `None` is the native policy.
     auto_refine_policy: Option<std::sync::Arc<dyn crate::refinement::executor::AutoRefinePolicy>>,
-    /// The session context and reminder rows an admitted turn carries ahead
-    /// of its prompt; `None` until the engine wiring installs them (a
+    /// The session context and reminder rows an admitted turn carries after
+    /// its input rows; `None` until the engine wiring installs them (a
     /// session built directly sends none).
     context_rows: Option<Arc<context_rows::SessionContextRows>>,
-    /// The next admitted turn's context and reminder rows, computed ahead
-    /// of its admission ([`AgentSession::stage_turn_context_rows`]): the
-    /// daemon worker journals them before the turn's accepted row, so the
-    /// turn must carry exactly these rows, not a second computation.
-    staged_turn_rows: std::sync::Mutex<Option<Vec<pa_agent::types::AgentMessage>>>,
     /// Serializes notice admissions with parent input and generation close.
     terminal_admission: tokio::sync::Mutex<TerminalAdmission>,
     /// Agent-message reply IDs pre-synced by the parent inbox. Ordinary
@@ -416,7 +411,6 @@ impl AgentSession {
             refinement_gate: None,
             auto_refine_policy: None,
             context_rows: None,
-            staged_turn_rows: std::sync::Mutex::new(None),
             terminal_admission: tokio::sync::Mutex::new(TerminalAdmission::default()),
             pre_synced_reply_ids,
             terminal_pump_shutdown,

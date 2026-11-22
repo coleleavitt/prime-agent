@@ -143,7 +143,6 @@ impl AgentSessionEngine {
             let tx = tx.clone();
             let pending_model_changes = pending_model_changes.clone();
             let boundary_passed = std::sync::Arc::clone(&boundary_passed);
-            let journaled_turn_rows = std::sync::Arc::clone(&self.journaled_turn_rows);
             let autonomous_state = std::sync::Arc::clone(&self.autonomous);
             let autonomous_driver =
                 std::sync::Arc::clone(&*self.autonomous_driver.read_or_recover());
@@ -152,7 +151,6 @@ impl AgentSessionEngine {
                     let tx = tx.clone();
                     let pending_model_changes = pending_model_changes.clone();
                     let boundary_passed = std::sync::Arc::clone(&boundary_passed);
-                    let journaled_turn_rows = std::sync::Arc::clone(&journaled_turn_rows);
                     let autonomous_state = std::sync::Arc::clone(&autonomous_state);
                     let autonomous_driver = std::sync::Arc::clone(&autonomous_driver);
                     let goal_runtime = goal_runtime.clone();
@@ -307,24 +305,24 @@ impl AgentSessionEngine {
                                         }
                                     }
                                     // The hidden rows the request carries (the
-                                    // session context, reminders, the features'
-                                    // context) are journaled as sent, in any run,
-                                    // except the run-opening ones already
-                                    // journaled ahead of the accepted row
-                                    // (`staged_rows`).
-                                    pa_agent::types::AgentMessage::Custom(row) => {
-                                        let custom_type = row
+                                    // session context and reminders, the
+                                    // features' context, the deferred digest,
+                                    // plan mode's and ultracode's rows) are
+                                    // journaled as the loop settles them, in
+                                    // any run. They follow the turn's input
+                                    // rows, which the worker journaled when it
+                                    // accepted the turn, so the file holds the
+                                    // order the request sends.
+                                    pa_agent::types::AgentMessage::Custom(row)
+                                        if row
                                             .payload
                                             .get("customType")
                                             .and_then(Value::as_str)
-                                            .unwrap_or_default();
-                                        if let Some(value) = session_wire_value(agent_message)
-                                            && super::staged_rows::journals_hidden_row(
-                                                &journaled_turn_rows,
-                                                custom_type,
-                                                &value,
-                                            )
-                                        {
+                                            .is_some_and(
+                                                pa_core::session_engine::context_rows::is_journaled_hidden_row_type,
+                                            ) =>
+                                    {
+                                        if let Some(value) = session_wire_value(agent_message) {
                                             let _ = tx.send(EngineEvent::CustomMessage(value));
                                         }
                                     }

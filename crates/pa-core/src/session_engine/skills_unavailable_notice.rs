@@ -34,7 +34,7 @@ pub fn notice_content(errors: &UnavailablePythonSkills) -> String {
 }
 
 /// The next-turn notice row: display true, `details.skills` naming the failed imports;
-/// the row rides the next admitted turn ahead of its prompt.
+/// the row rides the next admitted turn, after its prompt.
 #[must_use]
 pub fn notice_message(errors: &UnavailablePythonSkills) -> CustomMessage {
     CustomMessage {

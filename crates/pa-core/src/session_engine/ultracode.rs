@@ -1,6 +1,6 @@
 //! Ultracode: Claude Code's opt-in to multi-agent orchestration.
 //!
-//! Two ways in, both delivered as hidden reminder rows riding ahead of the
+//! Two ways in, both delivered as hidden reminder rows riding after the
 //! user's prompt (never a system-prompt change, so the cached prefix stays
 //! stable):
 //!

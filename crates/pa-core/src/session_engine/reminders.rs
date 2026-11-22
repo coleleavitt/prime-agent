@@ -1,5 +1,5 @@
 //! Per-turn reminders (Claude Code's per-turn attachments): short notes the
-//! harness adds between tool calls and ahead of a user turn, all in one
+//! harness adds between tool calls and after a user turn, all in one
 //! hidden `<system-reminder>` row.
 //!
 //! - **Changed files**: a file the model read changed on disk since

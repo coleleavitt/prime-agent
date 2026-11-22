@@ -1152,18 +1152,18 @@ fn provider_failure_recovered_by_retry_settles_the_turn() {
     };
     assert_eq!(
         roles_of(agent_ends[0]),
-        ["custom", "custom", "user", "assistant"],
-        "the initial run's message set (the session context and deferred harness digest rows ride first): {agent_ends:?}"
-    );
-    assert_eq!(
-        agent_ends[0]["messages"][0]["customType"],
-        json!("session_context"),
-        "the session context row is the run's first message"
+        ["user", "custom", "custom", "assistant"],
+        "the initial run's message set (the session context and deferred harness digest rows follow the user row): {agent_ends:?}"
     );
     assert_eq!(
         agent_ends[0]["messages"][1]["customType"],
+        json!("session_context"),
+        "the session context row follows the user row"
+    );
+    assert_eq!(
+        agent_ends[0]["messages"][2]["customType"],
         json!("harness_digest"),
-        "the deferred digest row follows it"
+        "the deferred digest row follows the context"
     );
     assert_eq!(
         agent_ends[0]["messages"][3]["stopReason"],

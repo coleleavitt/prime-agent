@@ -380,10 +380,10 @@ impl EmitState {
         context: &EmitContext,
     ) -> Option<SessionActionSnapshot> {
         // A hidden context row (the session context, a reminder, the
-        // features' context) is journaled as the request sends it, ahead of
-        // the accepted row or within the run; it is no batch row and moves
-        // no phase, so the batch's accepted-row count stays the rows the
-        // delivery picked.
+        // features' context, the digest, plan mode's and ultracode's rows) is
+        // journaled as the loop settles it, after the turn's accepted rows;
+        // it is no batch row and moves no phase, so the batch's accepted-row
+        // count stays the rows the delivery picked.
         if let EngineEvent::CustomMessage(row) = event
             && is_hidden_context_row(row)
         {

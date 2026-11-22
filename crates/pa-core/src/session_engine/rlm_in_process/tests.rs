@@ -5159,10 +5159,15 @@ async fn a_fork_child_starts_from_the_parents_request() {
         wire_json(&expected),
         "the fork's request starts with the parent's"
     );
-    let directive = serde_json::to_string(child.messages.last().unwrap()).unwrap();
+    // The directive is the fork's input row after the parent's conversation
+    // (the turn's hidden rows follow it).
+    let directive = child.messages[expected.len()..]
+        .iter()
+        .map(|message| serde_json::to_string(message).unwrap())
+        .find(|message| message.contains("You are a worker fork"))
+        .expect("the fork's directive");
     assert!(
-        directive.contains("You are a worker fork")
-            && directive.contains("Directive: check the lane"),
+        directive.contains("Directive: check the lane"),
         "{directive}"
     );
 

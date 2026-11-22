@@ -383,8 +383,8 @@ impl pa_core::session_engine::steering_fold::SteeringFold for QueuedSteers {
 }
 
 /// A queued steer joins the running turn at its boundary through the same
-/// admission as a busy-session steer: the feature's context rides ahead of
-/// it, and the steer the feature refuses goes back to the embedding.
+/// admission as a busy-session steer: the feature's context follows it, and
+/// the steer the feature refuses goes back to the embedding.
 #[tokio::test]
 async fn queued_steers_join_the_running_turn_through_admission() {
     install_policy();
@@ -454,12 +454,12 @@ async fn queued_steers_join_the_running_turn_through_admission() {
     assert_eq!(
         tail,
         [
-            "context",
             "start",
+            "context",
             "assistant",
             "tool result",
-            "context",
             "fold me in",
+            "context",
             "assistant"
         ]
     );

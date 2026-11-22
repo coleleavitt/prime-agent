@@ -508,8 +508,8 @@ async fn prompt_rides_digest_row_into_the_run() {
         .iter()
         .map(pa_agent::types::AgentMessage::role)
         .collect();
-    assert_eq!(roles, vec!["custom", "user", "assistant"]);
-    let AgentMessage::Custom(custom) = &end_messages[0] else {
+    assert_eq!(roles, vec!["user", "custom", "assistant"]);
+    let AgentMessage::Custom(custom) = &end_messages[1] else {
         panic!("expected digest custom row");
     };
     assert_eq!(
@@ -519,29 +519,29 @@ async fn prompt_rides_digest_row_into_the_run() {
             .and_then(serde_json::Value::as_str),
         Some(crate::session_engine::headless::HARNESS_DIGEST_CUSTOM_TYPE)
     );
-    // The message pair streamed ahead of the user prompt's pair.
+    // The message pair streamed after the user prompt's pair.
     assert_eq!(
         kinds,
         vec![
             "turn_start",
-            "custom",
-            "custom",
             "user",
             "user",
+            "custom",
+            "custom",
             "assistant",
             "assistant"
         ]
     );
 
-    // The provider request carries the digest as a user turn ahead of
-    // the prompt (the engine-level conversion at the LLM boundary).
+    // The provider request carries the digest as a user turn after the
+    // prompt (the engine-level conversion at the LLM boundary).
     let calls = provider.calls();
     assert_eq!(calls.len(), 1);
-    assert!(user_text(&calls[0].messages[0]).contains("[harness-digest]"));
-    assert_eq!(user_text(&calls[0].messages[1]), "hi there");
+    assert_eq!(user_text(&calls[0].messages[0]), "hi there");
+    assert!(user_text(&calls[0].messages[1]).contains("[harness-digest]"));
 
-    // The digest persisted exactly once (the loop's message_end), ahead
-    // of the user row.
+    // The digest persisted exactly once (the loop's message_end), after
+    // the user row.
     let entries = session.entries().await;
     let digest_rows = entries
         .iter()

@@ -418,23 +418,23 @@ fn settled_turn_emits_the_run_agent_end_payload() {
         .collect::<Vec<&str>>();
     assert_eq!(
         roles,
-        ["custom", "custom", "user", "assistant"],
-        "the run's message set (the session context row, then the deferred harness digest)"
+        ["user", "custom", "custom", "assistant"],
+        "the run's message set (the user row, then the session context row and the deferred harness digest)"
     );
     assert_eq!(
-        messages[0]["customType"],
-        json!("session_context"),
-        "the session context row is the run's first message"
+        messages[0]["content"],
+        json!([{ "type": "text", "text": "plain turn" }]),
+        "the accepted user row is the run's first message"
     );
     assert_eq!(
         messages[1]["customType"],
-        json!("harness_digest"),
-        "the deferred digest row follows it"
+        json!("session_context"),
+        "the session context row follows it"
     );
     assert_eq!(
-        messages[2]["content"],
-        json!([{ "type": "text", "text": "plain turn" }]),
-        "the accepted user row rides the payload"
+        messages[2]["customType"],
+        json!("harness_digest"),
+        "the deferred digest row follows the context"
     );
     assert_eq!(
         messages[3]["content"],
@@ -516,8 +516,8 @@ fn retried_run_restarts_with_its_own_agent_frames() {
         .collect::<Vec<&str>>();
     assert_eq!(
         roles,
-        ["custom", "custom", "user", "assistant"],
-        "the failed run's message set (the session context and digest rows ride first)"
+        ["user", "custom", "custom", "assistant"],
+        "the failed run's message set (the session context and digest rows follow the user row)"
     );
     assert_eq!(
         first[3]["stopReason"],

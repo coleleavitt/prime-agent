@@ -904,7 +904,7 @@ mod tests {
         json!({ "compaction": { "enabled": false } })
     }
 
-    /// The context row lands ahead of the user row (its slot still zero), and the
+    /// The context row follows the user row (its slot still zero), and the
     /// seed never announces.
     #[tokio::test]
     async fn seed_rides_the_first_turn_and_stays_silent() {
@@ -954,13 +954,13 @@ mod tests {
         }
         assert_eq!(
             kinds.first().map(String::as_str),
-            Some("goal_context:0"),
-            "the seeded context row leads the turn"
+            Some("message"),
+            "the user prompt leads the turn"
         );
         assert_eq!(
             kinds.get(1).map(String::as_str),
-            Some("message"),
-            "the user prompt follows the seeded row"
+            Some("goal_context:0"),
+            "the seeded context row follows the user prompt"
         );
         assert_eq!(
             kinds.get(2).map(String::as_str),
@@ -1263,8 +1263,8 @@ mod tests {
                         .unwrap_or_default();
                     marks.push((payload.custom_type.clone(), slot));
                 }
-                // The session context and reminder rows ride ahead of every
-                // turn; the order under test is the goal's.
+                // The session context and reminder rows ride every turn;
+                // the order under test is the goal's.
                 pa_types::session::FileEntry::CustomMessage { payload, .. }
                     if matches!(
                         payload.custom_type.as_str(),

@@ -22,8 +22,9 @@ use super::{AgentSessionEngine, EngineEvent, TurnPrompt, json};
 use crate::engine::PromptBatchRow;
 
 /// The durable context row carrying one delegation's description (the
-/// daemon persists it as a `custom_message` entry and the loop admits it
-/// ahead of the turn's prompt, so the parent's provider request sees it).
+/// daemon persists it as a `custom_message` entry after the turn's accepted
+/// row and the loop admits it right after the turn's prompt, the same
+/// order, so the parent's provider request sees it).
 pub(crate) const IMAGE_DELEGATION_CUSTOM_TYPE: &str = "image_delegation";
 
 /// The one-line stand-in an image-block custom row's LLM-admitted copy
@@ -136,7 +137,7 @@ impl AgentSessionEngine {
     /// The image-turn delegation dispatch (the daemon-backed image-model
     /// route): one child on the resolved image model reads the turn's
     /// images, and the parent's turn runs text-only with the child's
-    /// description row queued ahead of it. The caller resolves the route
+    /// description row queued after its prompt. The caller resolves the route
     /// (the resolver/refusal seam is [`Self::resolve_image_turn_route`]);
     /// this seam never runs for a batch the route does not serve.
     pub(crate) fn run_image_delegation(
@@ -173,7 +174,7 @@ impl AgentSessionEngine {
             } => {
                 // The description row: ONE representation, durable and
                 // rendered (the daemon persists the emitted custom row) and
-                // model context (queued ahead of the turn's prompt, so the
+                // model context (queued right after the turn's prompt, so the
                 // parent's provider request carries it as a user text row).
                 let row = pa_types::session::CustomMessage {
                     custom_type: IMAGE_DELEGATION_CUSTOM_TYPE.to_string(),
@@ -239,7 +240,7 @@ impl AgentSessionEngine {
     }
 
     /// Queue the description row onto the session's next-turn rows so the
-    /// parent's provider request carries it ahead of the delegated prompt.
+    /// parent's provider request carries it right after the delegated prompt.
     ///
     /// Sync-context discipline (the caller is the worker's prompt thread,
     /// never a runtime async context): `ensure_core_session` and the

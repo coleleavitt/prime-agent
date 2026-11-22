@@ -1,5 +1,3 @@
-use pa_types::sync::MutexExt;
-
 use super::slash_commands::parse_session_command;
 use super::{
     AgentSession,
@@ -32,8 +30,9 @@ impl AgentSession {
     }
 
     /// The injected turn's prompt messages (TS `_promptInjectedMessage`'s
-    /// prepared rows): the pending first-turn digest row, any next-turn
-    /// rows parked on the session, and the injected custom row. The
+    /// prepared rows): the injected custom row, then any next-turn rows
+    /// parked on the session, then the hidden rows (the session context and
+    /// reminders, the pending first-turn digest row, plan mode's row). The
     /// dispatch-time routing decision fires for every dispatched turn (TS
     /// `_startPreparedTurnActions` runs it per prepared turn action): an
     /// injected row never carries images, so it clears a route left
@@ -45,12 +44,6 @@ impl AgentSession {
         self.note_turn_origin(crate::features::TurnOrigin::of_custom_row(
             &message.custom_type,
         ));
-        let mut prompt_messages = self.context_turn_rows().await;
-        if let Some(digest_row) = self.pending_digest_prompt_row().await? {
-            prompt_messages.push(digest_row);
-        }
-        prompt_messages.extend(self.take_next_turn_rows().await);
-        prompt_messages.extend(self.plan_mode_context_row());
         let custom_row = session_message_to_loop(&SessionAgentMessage::Custom(message.clone()))
             .ok_or_else(|| anyhow::anyhow!("injected custom message conversion failed"))?;
         // The dispatch-time routing fires for every dispatched turn; injected
@@ -58,7 +51,16 @@ impl AgentSession {
         // images ride the row's content and the row runs on the session's
         // model), so a route left by the previous turn clears here.
         self.apply_image_model_routing(&[], &[]).await?;
-        prompt_messages.push(custom_row);
+        // The injected row first, then the next-turn and hidden rows: the
+        // order the daemon worker's durable file holds them
+        // (`context_rows::JOURNALED_HIDDEN_ROW_TYPES`).
+        let mut prompt_messages = vec![custom_row];
+        prompt_messages.extend(self.take_next_turn_rows().await);
+        prompt_messages.extend(self.context_turn_rows().await);
+        if let Some(digest_row) = self.pending_digest_prompt_row().await? {
+            prompt_messages.push(digest_row);
+        }
+        prompt_messages.extend(self.plan_mode_context_row());
         Ok(prompt_messages)
     }
 
@@ -91,10 +93,7 @@ impl AgentSession {
         message: &pa_types::session::CustomMessage,
     ) -> anyhow::Result<PromptOutcome> {
         let admission = self.terminal_admission.lock().await;
-        if let Err(error) = self.refuse_if_busy().await {
-            self.discard_staged_turn_context_rows();
-            return Err(error);
-        }
+        self.refuse_if_busy().await?;
         let prompt_messages = self.injected_prompt_messages(message).await?;
         let agent_admission = self.agent.admission().await;
         let turn = self
@@ -231,8 +230,7 @@ impl AgentSession {
         // double-persist.
 
         // Installed features review the prompt before it is queued or run:
-        // a refusal never reaches the model, and their context rides ahead
-        // of it.
+        // a refusal never reaches the model, and their context follows it.
         let feature_row = self.feature_prompt_row(&normalized).await?;
         let ultracode_rows = self.ultracode_rows(text).await;
         // A prompt queued behind a running turn joins it (or the next run)
@@ -245,15 +243,14 @@ impl AgentSession {
                 .unwrap_or(crate::features::TurnOrigin::Program)
         });
         if busy {
-            // Rows staged for an idle turn do not ride a queued one.
-            self.discard_staged_turn_context_rows();
-            let message = user_prompt_message(&normalized, &images);
-            let mut rows: Vec<_> = feature_row.into_iter().collect();
+            // The prompt first, its hidden rows after it, as an idle turn
+            // carries them (`context_rows::JOURNALED_HIDDEN_ROW_TYPES`).
+            let mut rows = vec![user_prompt_message(&normalized, &images)];
             rows.extend(ultracode_rows);
-            let message: pa_agent::agent::AgentMessageBatch = if rows.is_empty() {
-                message.into()
+            rows.extend(feature_row);
+            let message: pa_agent::agent::AgentMessageBatch = if rows.len() == 1 {
+                rows.remove(0).into()
             } else {
-                rows.push(message);
                 rows.into()
             };
             match options.streaming_behavior {
@@ -268,18 +265,15 @@ impl AgentSession {
             // downgrading the images to placeholders.
             self.apply_image_model_routing(&images, &options.batch)
                 .await?;
-            // The turn's prompt messages: the deferred first-turn harness
-            // digest rides first when one is due, streamed ahead of the user
-            // prompt and carried on `agent_end`. The session context (full
-            // on the first turn, a delta after) and the due reminders lead.
-            let mut prompt_messages = self.context_turn_rows().await;
-            if let Some(digest_row) = self.pending_digest_prompt_row().await? {
-                prompt_messages.push(digest_row);
-            }
-            prompt_messages.extend(self.take_next_turn_rows().await);
-            prompt_messages.extend(self.plan_mode_context_row());
-            prompt_messages.extend(ultracode_rows);
-            prompt_messages.push(user_prompt_message(&normalized, &images));
+            // The turn's prompt messages: its user rows first (the primary,
+            // then each batched action's row), then the rows queued for the
+            // next turn, then the hidden rows the harness adds: the session
+            // context (full on the first turn, a delta after) and the due
+            // reminders, the deferred first-turn harness digest, plan mode,
+            // ultracode, and the features' context about the prompt
+            // (Claude Code's attachments after the user turn). See
+            // `context_rows::JOURNALED_HIDDEN_ROW_TYPES`.
+            let mut prompt_messages = vec![user_prompt_message(&normalized, &images)];
             // Each batched action contributes its user row after the
             // primary, through the same admission normalization (TS
             // normalizes each submission at queue time; this engine
@@ -299,11 +293,13 @@ impl AgentSession {
                 };
                 prompt_messages.push(user_prompt_message(&row_text, &row.images));
             }
-            // The features' context about the prompt follows it (Claude
-            // Code's attachments after the user turn). The daemon worker
-            // journals the turn's accepted rows before admission and this
-            // row when the loop settles it, so after the prompt is where the
-            // durable file can put it: a resume rebuilds the order sent.
+            prompt_messages.extend(self.take_next_turn_rows().await);
+            prompt_messages.extend(self.context_turn_rows().await);
+            if let Some(digest_row) = self.pending_digest_prompt_row().await? {
+                prompt_messages.push(digest_row);
+            }
+            prompt_messages.extend(self.plan_mode_context_row());
+            prompt_messages.extend(ultracode_rows);
             prompt_messages.extend(feature_row);
             // A refinement committing at the idle boundary holds the agent's
             // admission: the prompt waits it out instead of reading busy.
@@ -373,37 +369,9 @@ impl AgentSession {
         self.context_rows.as_ref()
     }
 
-    /// The context and reminder rows an admitted turn carries first: the
-    /// staged ones when [`Self::stage_turn_context_rows`] computed them for
-    /// this turn, else computed now.
+    /// The context and reminder rows an admitted turn carries after its
+    /// input rows.
     async fn context_turn_rows(&self) -> Vec<pa_agent::types::AgentMessage> {
-        if let Some(staged) = self.staged_turn_rows.lock_or_recover().take() {
-            return staged;
-        }
-        self.compute_context_turn_rows().await
-    }
-
-    /// Compute the next idle turn's context and reminder rows now and keep
-    /// them for its admission, which carries exactly these rows (the
-    /// reminders consume what they report, so a second computation would
-    /// differ). The daemon worker journals the returned rows ahead of the
-    /// turn's accepted row: the durable file then holds the rows in the
-    /// order the request sends them, and a resumed session rebuilds the
-    /// conversation the model saw (`context_rows::announced` finds the
-    /// journaled `session_context`). A turn that is not admitted idle (a busy
-    /// session queues it) discards them.
-    pub async fn stage_turn_context_rows(&self) -> Vec<pa_agent::types::AgentMessage> {
-        let rows = self.compute_context_turn_rows().await;
-        *self.staged_turn_rows.lock_or_recover() = Some(rows.clone());
-        rows
-    }
-
-    /// Drop rows staged for a turn that will not be admitted idle.
-    pub fn discard_staged_turn_context_rows(&self) {
-        self.staged_turn_rows.lock_or_recover().take();
-    }
-
-    async fn compute_context_turn_rows(&self) -> Vec<pa_agent::types::AgentMessage> {
         let Some(rows) = self.context_rows.as_ref() else {
             return Vec::new();
         };
@@ -469,7 +437,7 @@ impl AgentSession {
     }
 
     /// The installed features' answer for a prompt this session is admitting:
-    /// `Ok` with the hidden context row the turn carries ahead of the prompt
+    /// `Ok` with the hidden context row the turn carries after the prompt
     /// (`None` without one), `Err` when a feature refuses the prompt.
     async fn feature_prompt_row(
         &self,
@@ -516,7 +484,8 @@ impl AgentSession {
     }
 
     /// Queue one custom row for the next admitted turn: the row rides the
-    /// turn's prompt messages ahead of the prompt's own user row.
+    /// turn's prompt messages right after its input rows (the prompt's user
+    /// rows, or the injected row).
     pub fn queue_next_turn_row(&self, message: pa_types::session::CustomMessage) {
         self.pending_next_turn_rows
             .lock()

@@ -105,8 +105,9 @@ impl FoldAdmission {
             &self.cwd,
         )
         .await;
-        let mut rows = Vec::new();
-        if !self.features.is_empty() {
+        let feature_row = if self.features.is_empty() {
+            None
+        } else {
             match crate::features::review_prompt(
                 &self.features,
                 &self.feature_context,
@@ -120,19 +121,22 @@ impl FoldAdmission {
                 }
                 crate::features::PromptDecision::Continue {
                     context: Some(context),
-                } => rows.extend(session_message_to_loop(&SessionAgentMessage::Custom(
+                } => session_message_to_loop(&SessionAgentMessage::Custom(
                     super::plan_mode::hidden_row(FEATURE_CONTEXT_CUSTOM_TYPE, &context),
-                ))),
-                crate::features::PromptDecision::Continue { context: None } => {}
+                )),
+                crate::features::PromptDecision::Continue { context: None } => None,
             }
-        }
+        };
+        // The user row first, its hidden rows after it, as an admitted turn
+        // carries them (`context_rows::JOURNALED_HIDDEN_ROW_TYPES`).
+        let mut rows = vec![user_prompt_message(&normalized, &[])];
         rows.extend(
             self.ultracode
                 .steer_rows(text)
                 .into_iter()
                 .filter_map(|row| session_message_to_loop(&SessionAgentMessage::Custom(row))),
         );
-        rows.push(user_prompt_message(&normalized, &[]));
+        rows.extend(feature_row);
         let batch = if rows.len() == 1 {
             rows.remove(0).into()
         } else {

@@ -784,7 +784,7 @@ fn print_mode_stale_overflow_recovers_before_the_next_prompt_after_a_resume() {
 // The json event stream's TS parity surface (verified against the TS binary).
 
 /// The harness digest pair (TS commit-time injection): the first turn
-/// streams the digest pair between `turn_start` and the user pair.
+/// streams the digest pair after the user pair.
 #[test]
 fn print_mode_json_streams_the_harness_digest_pair() {
     let home = isolated_home();
@@ -812,7 +812,7 @@ fn print_mode_json_streams_the_harness_digest_pair() {
         .iter()
         .position(|event| event["type"] == "message_start" && event["message"]["role"] == "user")
         .expect("the user message pair");
-    assert!(turn_start_at < digest_at && digest_at < user_at);
+    assert!(turn_start_at < user_at && user_at < digest_at);
     let digest = &events[digest_at]["message"];
     assert!(digest["content"].is_string());
     assert!(

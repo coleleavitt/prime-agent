@@ -74,7 +74,7 @@ pub fn notice_content(result: &RestoreResult) -> String {
 }
 
 /// The next-turn notice row: display true, `details.restored` flagging whether anything
-/// revived; the row rides the next admitted turn ahead of its prompt.
+/// revived; the row rides the next admitted turn, after its prompt.
 #[must_use]
 pub fn notice_message(result: &RestoreResult) -> CustomMessage {
     CustomMessage {

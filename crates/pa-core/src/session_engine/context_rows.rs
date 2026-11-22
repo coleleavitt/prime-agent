@@ -6,8 +6,8 @@
 //! ([`crate::prompts::session_context`]) is compared with what the
 //! conversation already announced: with no full `session_context` row in the
 //! live context (a fresh session, a resumed one from before this row
-//! existed, a compaction that summarized it away) the full row rides ahead
-//! of the prompt; otherwise only a `session_context_update` row with what
+//! existed, a compaction that summarized it away) the full row follows the
+//! prompt; otherwise only a `session_context_update` row with what
 //! changed, or nothing. Every row carries the fingerprint of what it
 //! announced, so the comparison needs no state beyond the conversation.
 //!
@@ -37,14 +37,31 @@ pub const SESSION_CONTEXT_CUSTOM_TYPE: &str = "session_context";
 pub const SESSION_CONTEXT_UPDATE_CUSTOM_TYPE: &str = "session_context_update";
 
 /// The hidden rows a turn sends that an embedding with its own durable
-/// file must journal (the daemon worker), in request order, so a resumed
-/// session rebuilds the conversation the model saw: the session context and
-/// its updates, the reminders, and the installed features' context.
-pub const JOURNALED_HIDDEN_ROW_TYPES: [&str; 4] = [
+/// file must journal (the daemon worker) as the loop settles them, so a
+/// resumed session rebuilds the conversation the model saw: the session
+/// context and its updates, the reminders, the installed features' context,
+/// the deferred harness digest, plan mode's and ultracode's rows.
+///
+/// A turn's input rows lead its request and these follow them (the prompt
+/// and its batched rows, or an injected row, then the rows queued for the
+/// next turn, then these): the worker journals a turn's input rows when it
+/// accepts the turn (a folded steer's as the loop settles it), before these
+/// reach the loop, so this is the order its file holds, on a built session
+/// or a lazily built one, for a prompt, an injected row or a folded steer
+/// alike. Before 2026-11-22 the
+/// worker journaled none of them (a subagent's requests carried 163
+/// messages where its file rebuilt 109).
+pub const JOURNALED_HIDDEN_ROW_TYPES: [&str; 10] = [
     SESSION_CONTEXT_CUSTOM_TYPE,
     SESSION_CONTEXT_UPDATE_CUSTOM_TYPE,
     super::reminders::SYSTEM_REMINDER_CUSTOM_TYPE,
     super::admission::FEATURE_CONTEXT_CUSTOM_TYPE,
+    super::headless::HARNESS_DIGEST_CUSTOM_TYPE,
+    super::plan_mode::PLAN_MODE_CONTEXT_CUSTOM_TYPE,
+    super::plan_mode::PLAN_MODE_EXITED_CUSTOM_TYPE,
+    super::ultracode::ULTRACODE_KEYWORD_CUSTOM_TYPE,
+    super::ultracode::ULTRACODE_REMINDER_CUSTOM_TYPE,
+    super::ultracode::ULTRACODE_EXIT_CUSTOM_TYPE,
 ];
 
 /// Whether a custom row of `custom_type` is one of
@@ -260,7 +277,7 @@ impl SessionContextRows {
         (self.source)().render_full()
     }
 
-    /// The rows an admitted turn carries ahead of its prompt: the context
+    /// The rows an admitted turn carries after its input rows: the context
     /// row (full or delta) and the reminder row, each when due. Blocking.
     #[must_use]
     pub fn turn_start_rows(&self, messages: &[AgentMessage]) -> Vec<CustomMessage> {
