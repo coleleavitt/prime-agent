@@ -462,4 +462,35 @@ mod commands {
             ]
         );
     }
+
+    /// Six changed files of nearly 1 MB each: their before and after
+    /// blobs together pass one git answer's output cap, so they are read
+    /// in batches and the diff still shows the first five.
+    #[test]
+    fn changed_files_whose_blobs_pass_one_git_answer_are_still_shown() {
+        // Distinct contents: git stores identical files as one blob.
+        let names = ["f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt", "f6.txt"];
+        let contents: Vec<String> = names
+            .iter()
+            .map(|name| format!("{name}{}\n", "x".repeat(93)).repeat(10_000))
+            .collect();
+        let files: Vec<(&str, &str)> = names
+            .iter()
+            .zip(&contents)
+            .map(|(name, text)| (*name, text.as_str()))
+            .collect();
+        let fixture = Fixture::new(&files);
+        let table = JobTable::new();
+        let reply = run_to_end(
+            &table,
+            &fixture,
+            "for f in f1 f2 f3 f4 f5 f6; do printf 'y\\n' >> $f.txt; done",
+        );
+        assert!(reply["editDiff"].get("unavailable").is_none(), "{reply}");
+        let diff = diff_of(&table, &reply);
+        assert!(!diff.unavailable, "{diff:?}");
+        assert_eq!(diff.files.len(), 5);
+        assert_eq!(diff.more_files, 1);
+        assert!(diff.files.iter().all(|file| file.after.ends_with("y\n")));
+    }
 }

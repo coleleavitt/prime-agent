@@ -359,19 +359,7 @@ fn read_prior_blobs(
             }
         }
     }
-    let mut batch: Vec<&str> = Vec::new();
-    let mut batch_bytes = 0u64;
-    for (id, size) in kept {
-        let size = size + 256;
-        if !batch.is_empty() && batch_bytes + size > MAX_GIT_OUTPUT as u64 {
-            blobs.extend(fetch_blobs(dir, &batch).unwrap_or_default());
-            batch.clear();
-            batch_bytes = 0;
-        }
-        batch.push(id);
-        batch_bytes += size;
-    }
-    if !batch.is_empty() {
+    for batch in fetch_batches(&kept) {
         blobs.extend(fetch_blobs(dir, &batch).unwrap_or_default());
     }
     (blobs, refused)
@@ -485,16 +473,44 @@ fn lines<'a>(items: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// The bytes of the blobs among `ids` no larger than [`MAX_BLOB_BYTES`].
+/// Fetched in batches that each fit one git answer: twenty changed files
+/// hold up to forty such blobs, past [`MAX_GIT_OUTPUT`] in one call.
 fn read_blobs(dir: &PrivateDir, ids: &[&str]) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
-    let small: Vec<String> = blob_sizes(dir, ids)?
+    let small: Vec<(String, u64)> = blob_sizes(dir, ids)?
         .into_iter()
         .filter(|(_, size)| *size <= MAX_BLOB_BYTES)
-        .map(|(id, _)| id)
         .collect();
-    if small.is_empty() {
-        return Ok(BTreeMap::new());
+    let small: Vec<(&str, u64)> = small
+        .iter()
+        .map(|(id, size)| (id.as_str(), *size))
+        .collect();
+    let mut blobs = BTreeMap::new();
+    for batch in fetch_batches(&small) {
+        blobs.extend(fetch_blobs(dir, &batch)?);
     }
-    fetch_blobs(dir, &small.iter().map(String::as_str).collect::<Vec<_>>())
+    Ok(blobs)
+}
+
+/// `blobs` (id, size) split, in order, into `cat-file --batch` requests
+/// whose answers (each blob plus its header line) stay within
+/// [`MAX_GIT_OUTPUT`]; a single blob too large for that goes alone.
+fn fetch_batches<'a>(blobs: &[(&'a str, u64)]) -> Vec<Vec<&'a str>> {
+    let mut batches = Vec::new();
+    let mut batch: Vec<&str> = Vec::new();
+    let mut batch_bytes = 0u64;
+    for &(id, size) in blobs {
+        let size = size + 256;
+        if !batch.is_empty() && batch_bytes + size > MAX_GIT_OUTPUT as u64 {
+            batches.push(std::mem::take(&mut batch));
+            batch_bytes = 0;
+        }
+        batch.push(id);
+        batch_bytes += size;
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    batches
 }
 
 /// The size of each blob among `ids` (a missing object or a non-blob is
