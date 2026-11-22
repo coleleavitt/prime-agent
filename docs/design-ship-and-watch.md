@@ -41,8 +41,15 @@ Decisions and deviations from the proposal below:
 - `rlm.monitor` launches its command with `background: "monitor"` on the `bash.run` request; on an unattended
   turn the fence refuses a git line in such a launch with Claude Code's words (`&` behind git was already no
   plain line).
-- Not done: a `bash()` handle the cell starts and never awaits, and a command `bash(timeout=)` moves to the
-  background after it started, are not known at launch, so git there is not told apart.
+- A command that may run git and would go on in the background after it started asks the host first
+  (`bash.background {id, pid, command, reason}`): `timeout` when its `bash(timeout=)` expires (a refusal makes it
+  `on_timeout="kill"`: it ends as timed out, the refusal in its output), `unawaited` when its cell ends without
+  awaiting it (a refusal kills it, and its completion notice says why). The fence refuses both for a git line on
+  an unattended turn. Refusing every git line that sets `timeout=` (Claude Code refuses git only with
+  `run_in_background`, an explicit choice) would refuse the ordinary bounded `git fetch`, so the move is reviewed
+  instead. The kernel asks only for a command whose text names git; the fence refuses any line that is not plain,
+  so a git hidden behind a variable or a wrapper never ran on an unattended turn.
+- Not done: nothing from Claude Code's list of ship and watch ends and fence checks is left open here.
 
 ## Sources and method
 
