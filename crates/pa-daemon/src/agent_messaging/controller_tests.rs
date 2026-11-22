@@ -1371,6 +1371,49 @@ async fn recent_messages_resolves_by_name_and_reports_the_envelope() {
     assert_eq!(error.to_string(), "agent ghost is not reachable");
 }
 
+/// A subagent names its parent `"parent"`, the alias `rlm.send_message`
+/// takes: `rlm.session.count(agent="parent")` resolves it instead of
+/// answering "agent parent is not reachable".
+#[tokio::test]
+async fn a_child_reads_its_parent_by_the_parent_alias() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let socket = dir.path().join("sup.sock");
+    spawn_fake_supervisor(
+        socket.clone(),
+        json!({ "sessions": [
+            { "activeSessionId": "aaa111", "sessionId": "sess-a", "sessionName": "alpha" },
+            { "activeSessionId": "ddd444", "sessionId": "sess-d", "sessionName": "kid",
+              "runtimeKind": "subagent",
+              "parentActiveSessionId": "aaa111", "parentSessionId": "sess-a" },
+        ]}),
+        None,
+    )
+    .await;
+    let child = LinkAgentObserveController::new(
+        Arc::new(SupervisorLink::new(socket.clone())),
+        "ddd444".to_string(),
+        Arc::new(std::sync::Mutex::new(Some(json!({
+            "activeSessionId": "ddd444",
+            "sessionId": "sess-d",
+            "sessionName": "kid",
+            "runtimeKind": "subagent",
+            "parentActiveSessionId": "aaa111",
+            "parentSessionId": "sess-a",
+        })))),
+        None,
+    );
+    let parent = child
+        .get_agent("parent")
+        .await
+        .unwrap()
+        .expect("the parent resolves");
+    assert_eq!(parent.active_session_id.as_deref(), Some("aaa111"));
+    assert_eq!(parent.relationship, Some(AgentFamilyRelationship::Parent));
+    // A top-level session has no parent: the alias names nobody.
+    let root = observe_controller(socket);
+    assert!(root.get_agent("parent").await.unwrap().is_none());
+}
+
 /// The display reader keeps a custom row's stored ISO timestamp. Its
 /// public observe preview must preserve that timestamp as epoch milliseconds.
 #[tokio::test]

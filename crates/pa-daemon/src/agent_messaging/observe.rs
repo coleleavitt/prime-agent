@@ -149,6 +149,9 @@ impl LinkAgentObserveController {
 /// Resolve within the nuclear family using the registry's normalized id-suffix
 /// and exact-name contract, or the exact RLM child id. Exact active ids retain
 /// direct-lookup precedence.
+/// The target that names the caller's parent.
+const PARENT_ALIAS: &str = "parent";
+
 fn find_target(
     mut summaries: Vec<AgentObserveSummary>,
     target: &str,
@@ -156,6 +159,17 @@ fn find_target(
     if let Some(at) = summaries
         .iter()
         .position(|summary| summary.active_session_id.as_deref() == Some(target))
+    {
+        return Ok(Some(summaries.remove(at)));
+    }
+    // `"parent"` names the caller's parent, as `rlm.send_message("parent")`
+    // and `agent_message.send(receiver_role="parent")` do: a child's
+    // `rlm.session.count(agent="parent")` read "agent parent is not
+    // reachable" with its parent running (2026-11-22 15:16).
+    if target == PARENT_ALIAS
+        && let Some(at) = summaries
+            .iter()
+            .position(|summary| summary.relationship == Some(AgentFamilyRelationship::Parent))
     {
         return Ok(Some(summaries.remove(at)));
     }
