@@ -86,7 +86,13 @@ pub fn ended_prompt(binding: &Binding, reason: EndReason, max_days: u64) -> Stri
     format!(
         "The watch of pull request #{pr} has ended: {why}. Change nothing: no edit, no commit, no push, no comment. Don't set a wake-up. Tell the user in one or two sentences that the watch ended and why, what state the pull request is in as far as you know, and that `/steward {pr}` starts a new watch.",
         pr = binding.pr,
-        why = reason.told(binding.pr, max_days),
+        why = match reason {
+            EndReason::OtherBase => format!(
+                "the pull request's base is no longer {}/{}, as it was when the watch started. Tell the user to type /steward again to have it watched as it stands now",
+                binding.base_remote, binding.base
+            ),
+            _ => reason.told(binding.pr, max_days),
+        },
     )
 }
 

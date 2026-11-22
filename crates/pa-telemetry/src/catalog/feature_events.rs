@@ -680,6 +680,7 @@ pub(super) const SHIP_ENDED: EventRule = EventRule {
                     "unread",
                     "flag_off",
                     "other_checkout",
+                    "other_base",
                     "other",
                 ],
                 "other",

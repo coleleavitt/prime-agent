@@ -102,6 +102,7 @@ pub enum EndReason {
     ChainEnded,
     StartInterrupted,
     NoLooks,
+    OtherBase,
     Unread,
     FlagOff,
     OtherCheckout,
@@ -125,6 +126,7 @@ impl EndReason {
             EndReason::ChainEnded => "chain_ended",
             EndReason::StartInterrupted => "start_interrupted",
             EndReason::NoLooks => "no_looks",
+            EndReason::OtherBase => "other_base",
             EndReason::Unread => "unread",
             EndReason::FlagOff => "flag_off",
             EndReason::OtherCheckout => "other_checkout",
@@ -160,6 +162,7 @@ impl EndReason {
             EndReason::Unread => format!("pull request #{pr} could not be read four times in a row"),
             EndReason::FlagOff => "ship and watch was turned off".to_string(),
             EndReason::OtherCheckout => "the pull request's branch is no longer checked out here".to_string(),
+            EndReason::OtherBase => "the pull request's base is no longer the branch it targeted when the watch started. Tell the user to type /steward again to have it watched as it stands now".to_string(),
         }
     }
 }
@@ -195,6 +198,8 @@ pub struct PassReport {
     pub head_sha: Option<String>,
     /// The branch checked out here.
     pub branch: Option<String>,
+    /// The branch the pull request targets now (`baseRefName`).
+    pub base: Option<String>,
     /// How many comparisons the background look has made so far (the
     /// count it keeps in the watch's looks file); `None` when it has made
     /// none or the file cannot be read. Filled by the host, never from the
@@ -215,6 +220,7 @@ impl PassReport {
             state: text("state").map(|state| state.to_ascii_uppercase()),
             head_sha: text("headSha"),
             branch: text("branch"),
+            base: text("base"),
             background_looks: None,
         }
     }
@@ -358,6 +364,15 @@ impl Watch {
             match report.state.as_deref() {
                 Some("MERGED") => Some(EndReason::Merged),
                 Some("CLOSED") => Some(EndReason::Closed),
+                Some(_)
+                    if report
+                        .base
+                        .as_ref()
+                        .is_some_and(|base| *base != self.binding.base) =>
+                {
+                    self.unread_streak = 0;
+                    Some(EndReason::OtherBase)
+                }
                 Some(_) => {
                     self.unread_streak = 0;
                     if let Some(head) = &report.head_sha {
@@ -409,6 +424,7 @@ mod tests {
             state: Some("OPEN".to_string()),
             head_sha: Some(head.to_string()),
             branch: Some("feature".to_string()),
+            base: Some("main".to_string()),
             background_looks: None,
         }
     }

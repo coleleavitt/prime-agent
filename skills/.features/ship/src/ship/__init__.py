@@ -253,12 +253,13 @@ async def start(
 async def tend(pr: int) -> str:
     """One watch pass: read the pull request and return the pass's
     instructions (or, when the watch has ended, what to tell the user)."""
-    view = await _json(f"gh pr view {int(pr)} --json state,headRefOid")
+    view = await _json(f"gh pr view {int(pr)} --json state,headRefOid,baseRefName")
     branch = await _text("git branch --show-current")
     report = {
         "pr": int(pr),
         "state": view.get("state") if isinstance(view, dict) else None,
         "headSha": view.get("headRefOid") if isinstance(view, dict) else None,
+        "base": view.get("baseRefName") if isinstance(view, dict) else None,
         "branch": branch or None,
     }
     reply: dict[str, Any] = await host_request("ship.pass", report)

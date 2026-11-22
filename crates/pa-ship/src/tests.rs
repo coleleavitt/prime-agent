@@ -698,3 +698,46 @@ fn an_interrupt_of_the_start_ends_the_watch_as_start_interrupted() {
     assert_eq!(fixture.ended_reasons(), vec!["start_interrupted"]);
     fixture.assert_catalogued();
 }
+
+#[tokio::test]
+async fn a_pass_that_finds_the_base_retargeted_ends_the_watch() {
+    let fixture = fixture("ship-other-base", "notes.md");
+    fixture.start();
+    // The pass's own read of the pull request is a listed command.
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    assert_eq!(
+        fixture
+            .review(
+                "bash.run",
+                json!({
+                    "type": "bash.run",
+                    "command": "gh pr view 12 --json state,headRefOid,baseRefName",
+                    "cwd": fixture.context.cwd.display().to_string(),
+                }),
+            )
+            .await,
+        FeatureVerdict::Allow
+    );
+    fixture.arm(&binding().wake_prompt());
+    fixture.feature.shared.run_ended(&fixture.context);
+    let ended = fixture
+        .feature
+        .shared
+        .pass(
+            &fixture.context,
+            &json!({ "pr": 12, "state": "OPEN", "headSha": "abc", "branch": "feature", "base": "release" }),
+        )
+        .unwrap();
+    assert_eq!(
+        (ended["active"].clone(), ended["reason"].clone()),
+        (json!(false), json!("other_base"))
+    );
+    assert!(
+        ended["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("base is no longer origin/main")
+    );
+    assert_eq!(fixture.ended_reasons(), vec!["other_base"]);
+    fixture.assert_catalogued();
+}
