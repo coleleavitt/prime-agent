@@ -157,7 +157,7 @@ impl Inner {
             let data = data.clone();
             return Box::pin(async move {
                 let outcome = dispatched.await;
-                inner.attach_bash_edit_diff(&data, &outcome);
+                inner.attach_bash_edit_diff(&data, &outcome).await;
                 outcome
             });
         };
@@ -194,7 +194,7 @@ impl Inner {
             }
             let outcome = dispatch_host_request(&bash_jobs, &handlers, &data).await;
             if answers_edit_diffs(&data) {
-                inner.attach_bash_edit_diff(&data, &outcome);
+                inner.attach_bash_edit_diff(&data, &outcome).await;
             }
             let error = outcome
                 .as_ref()
@@ -211,6 +211,26 @@ impl Inner {
     }
 }
 
+/// Record a command's changed files in the session's file history, each
+/// with its content before the command (`/rewind`'s checkpoints).
+fn record_bash_writes(
+    history: &crate::file_history::FileHistory,
+    priors: &[pa_bash::PriorFile],
+) -> std::io::Result<()> {
+    use crate::file_history::Prior;
+    history.record_writes(
+        priors.iter().map(|prior| {
+            let before = match &prior.before {
+                pa_bash::PriorContent::Absent => Prior::Absent,
+                pa_bash::PriorContent::Bytes(bytes) => Prior::Content(bytes),
+                pa_bash::PriorContent::Unavailable(reason) => Prior::Unknown(reason),
+            };
+            (prior.path.as_path(), before)
+        }),
+        crate::file_history::now_ms(),
+    )
+}
+
 /// A `bash.run` or `bash.follow`: the requests whose reply can report a
 /// command's reap, and so its edit diff.
 fn answers_edit_diffs(data: &Value) -> bool {
@@ -222,8 +242,9 @@ fn answers_edit_diffs(data: &Value) -> bool {
 
 /// `data` (a `bash.run`) with the edit diff fields the host decides:
 /// `editDiff: true` and the snapshot directory when `options` is set and
-/// on for the session, neither otherwise (a kernel-sent value never
-/// survives). `None` for any other request.
+/// on for the session, plus `editDiffPriors: true` when the session keeps
+/// file checkpoints; none otherwise (a kernel-sent value never survives).
+/// `None` for any other request.
 pub(crate) fn edit_diff_request(
     options: Option<&crate::kernel::shared::BashEditDiffOptions>,
     session_id: Option<&str>,
@@ -236,6 +257,7 @@ pub(crate) fn edit_diff_request(
     let fields = data.as_object_mut()?;
     fields.remove("editDiff");
     fields.remove("editDiffDir");
+    fields.remove("editDiffPriors");
     if let Some(options) = options
         && crate::kernel::shared::bash_edit_diff_enabled(options.explicit, session_id)
     {
@@ -244,6 +266,9 @@ pub(crate) fn edit_diff_request(
             "editDiffDir".to_string(),
             Value::String(options.dir.to_string_lossy().into_owned()),
         );
+        if options.file_history.is_some() {
+            fields.insert("editDiffPriors".to_string(), Value::Bool(true));
+        }
     }
     Some(data)
 }
@@ -258,11 +283,12 @@ impl Inner {
     }
 
     /// A `bash.run`/`bash.follow` reply that reports a reap with an
-    /// `editDiff`: take the command's diff from the job table and add it to
-    /// the running cell's display. A reply with no unsettled cell to take
-    /// it (a command reaped after its cell) drops it, as Claude Code shows
-    /// none for a backgrounded command.
-    fn attach_bash_edit_diff(&self, data: &Value, outcome: &anyhow::Result<Value>) {
+    /// `editDiff`: take the command's diff from the job table, checkpoint
+    /// its changed files for `/rewind` (any command, a backgrounded one
+    /// too), and add it to the running cell's display. A reply with no
+    /// unsettled cell to take it (a command reaped after its cell) drops the
+    /// display, as Claude Code shows none for a backgrounded command.
+    async fn attach_bash_edit_diff(&self, data: &Value, outcome: &anyhow::Result<Value>) {
         use crate::kernel::shared::BashEditDiffOutcome;
         let Some(options) = &self.options.bash_edit_diff else {
             return;
@@ -302,12 +328,28 @@ impl Inner {
             Some("bash.run") => answer.get("job").and_then(|job| job.get("id")),
             _ => data.get("id"),
         };
-        let Some(diff) = id
+        let Some(mut diff) = id
             .and_then(Value::as_str)
             .and_then(|id| self.bash_jobs.take_edit_diff(id))
         else {
             return;
         };
+        let priors = std::mem::take(&mut diff.priors);
+        if let Some(history) = options.file_history.clone()
+            && !priors.is_empty()
+        {
+            let recorded =
+                tokio::task::spawn_blocking(move || record_bash_writes(&history, &priors)).await;
+            match recorded {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => self.append_diagnostic(&format!(
+                    "file history: recording a bash command's changes failed: {error}"
+                )),
+                Err(join) => self.append_diagnostic(&format!(
+                    "file history: the bash record task failed: {join}"
+                )),
+            }
+        }
         let files_changed = u64::try_from(diff.changed_files.len()).unwrap_or(u64::MAX);
         let outcome = match (diff.unavailable, diff.shared, diff.changed_files.is_empty()) {
             (true, _, _) => "unavailable",
@@ -492,6 +534,7 @@ mod tests {
             dir: std::path::PathBuf::from("/state/bash-edit-diff"),
             explicit,
             on_outcome: None,
+            file_history: None,
         };
         // A kernel-sent value never survives: the host decides.
         let sent = json!({
@@ -513,6 +556,28 @@ mod tests {
                 "editDiff": true,
                 "editDiffDir": "/state/bash-edit-diff",
             })
+        );
+        // A session that keeps file checkpoints also asks for the priors.
+        let checkpointed = BashEditDiffOptions {
+            file_history: Some(crate::file_history::FileHistory::for_artifact_dir(
+                std::path::Path::new("/state/artifacts"),
+            )),
+            ..options(Some(true))
+        };
+        let sent_priors = json!({"type": "bash.run", "command": "true", "editDiffPriors": true});
+        assert_eq!(
+            edit_diff_request(Some(&checkpointed), None, &sent).expect("a run"),
+            json!({
+                "type": "bash.run",
+                "command": "true",
+                "editDiff": true,
+                "editDiffDir": "/state/bash-edit-diff",
+                "editDiffPriors": true,
+            })
+        );
+        assert_eq!(
+            edit_diff_request(Some(&options(Some(false))), None, &sent_priors).expect("a run"),
+            json!({"type": "bash.run", "command": "true"})
         );
         // Other requests pass through untouched.
         assert_eq!(
@@ -574,6 +639,7 @@ mod tests {
                 on_outcome: Some(Arc::new(move |outcome| {
                     lock(&seen).push(outcome);
                 })),
+                file_history: None,
             }),
             ..KernelManagerOptions::default()
         });
@@ -629,5 +695,78 @@ mod tests {
             outcomes,
             vec![("shown", None), ("skipped", Some("background"))]
         );
+    }
+
+    /// A diffed command's changes land in the session's file history with
+    /// the snapshot's prior bytes, so `/rewind` to before the command
+    /// restores a modified file, recreates a deleted one and deletes a
+    /// created one, a command reaped after its cell included.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rewind_restores_a_file_a_bash_command_changed() {
+        use crate::file_history::FileHistory;
+        use crate::kernel::manager::ReplKernelManager;
+        use crate::kernel::shared::{BashEditDiffOptions, KernelManagerOptions};
+
+        let temp = tempfile::tempdir().expect("temp dir");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        crate::git_env::run_fixture_git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a\n").expect("seed");
+        std::fs::write(repo.join("gone.txt"), "gone\n").expect("seed");
+        crate::git_env::run_fixture_git(&repo, &["add", "-A"]);
+        crate::git_env::run_fixture_git(&repo, &["commit", "-q", "-m", "seed"]);
+        let history = FileHistory::for_artifact_dir(&temp.path().join("artifacts"));
+        let manager = ReplKernelManager::new(KernelManagerOptions {
+            bash_edit_diff: Some(BashEditDiffOptions {
+                dir: temp.path().join("bash-edit-diff"),
+                explicit: Some(true),
+                on_outcome: None,
+                file_history: Some(history.clone()),
+            }),
+            ..KernelManagerOptions::default()
+        });
+        let run = |command: &str| {
+            json!({
+                "type": "bash.run",
+                "command": command,
+                "script": command,
+                "cwd": repo,
+                "env": {"PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null"},
+                "allow": [],
+                "waitMs": 10_000,
+            })
+        };
+
+        let prompt = crate::file_history::now_ms();
+        let reply = manager
+            .inner
+            .host_request_future(&run(
+                "printf 'b\\n' > a.txt && rm gone.txt && printf 'new\\n' > new.txt",
+            ))
+            .await
+            .expect("a reply");
+        assert_eq!(reply["done"], true, "{reply}");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "b\n");
+
+        let report = history
+            .restore(prompt, false, crate::file_history::now_ms())
+            .expect("a restore");
+        let path = |name: &str| repo.join(name).to_string_lossy().into_owned();
+        let mut restored = report.restored.clone();
+        restored.sort();
+        assert_eq!(
+            restored,
+            vec![path("a.txt"), path("gone.txt")],
+            "{report:?}"
+        );
+        assert_eq!(report.deleted, vec![path("new.txt")], "{report:?}");
+        assert!(report.skipped.is_empty(), "{report:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "a\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("gone.txt")).unwrap(),
+            "gone\n"
+        );
+        assert!(!repo.join("new.txt").exists());
     }
 }

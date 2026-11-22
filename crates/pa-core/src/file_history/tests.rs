@@ -262,3 +262,74 @@ async fn the_host_requests_record_writes() {
     f.history.restore(0, false, now_ms()).unwrap();
     assert_eq!(read(&path), "before\n");
 }
+
+/// A `bash()` command's changes, recorded with the snapshot's prior
+/// content: a modified file goes back, a created one is deleted, and one
+/// whose prior content the snapshot did not keep is listed as not
+/// restorable with its reason, never silently missed.
+#[test]
+fn a_bash_change_without_its_prior_is_listed_as_not_restorable() {
+    let f = fixture();
+    let modified = f.root.join("modified.txt");
+    let created = f.root.join("created.txt");
+    let unknown = f.root.join("unknown.bin");
+    std::fs::write(&modified, "after\n").unwrap();
+    std::fs::write(&created, "new\n").unwrap();
+    std::fs::write(&unknown, "after\n").unwrap();
+    f.history
+        .record_writes(
+            [
+                (modified.as_path(), Prior::Content(b"before\n")),
+                (created.as_path(), Prior::Absent),
+                (
+                    unknown.as_path(),
+                    Prior::Unknown("it was too large for the command's snapshot"),
+                ),
+            ],
+            150,
+        )
+        .unwrap();
+
+    let plan = f.history.plan(100).unwrap();
+    let actions: Vec<(&str, &PlannedAction)> = plan
+        .files
+        .iter()
+        .map(|file| {
+            (
+                Path::new(&file.path).file_name().unwrap().to_str().unwrap(),
+                &file.action,
+            )
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        vec![
+            ("modified.txt", &PlannedAction::Restore),
+            ("created.txt", &PlannedAction::Delete),
+            (
+                "unknown.bin",
+                &PlannedAction::Unrestorable {
+                    reason: "it was too large for the command's snapshot".to_string()
+                }
+            ),
+        ]
+    );
+    assert!(plan.files.iter().all(|file| !file.externally_modified));
+
+    let report = f.history.restore(100, false, 200).unwrap();
+    assert_eq!(
+        report.restored,
+        vec![modified.to_string_lossy().to_string()]
+    );
+    assert_eq!(report.deleted, vec![created.to_string_lossy().to_string()]);
+    assert_eq!(
+        report.skipped,
+        vec![SkippedFile {
+            path: unknown.to_string_lossy().to_string(),
+            reason: "it was too large for the command's snapshot".to_string(),
+        }]
+    );
+    assert_eq!(read(&modified), "before\n");
+    assert!(!created.exists());
+    assert_eq!(read(&unknown), "after\n");
+}

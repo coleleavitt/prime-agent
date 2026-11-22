@@ -175,8 +175,12 @@ Claude Code parity port (branch `cc-parity`; no kernel or daemon protocol bump; 
   (200 lines / 25 KB), its directory name exactly Claude Code's; `/memory` lists both.
 - Checkpoints and `/rewind` (on by default; `fileCheckpointingEnabled`, `PRIME_AGENT_DISABLE_FILE_CHECKPOINTING`): the
   `edit` skill reports each write (`file_history.before_write`/`after_write`, host-internal) and
-  `pa-core::file_history` keeps prior bytes content-addressed under `<session artifacts>/file-history/` (bash and
-  plain Python writes are not tracked; a file changed outside the agent is skipped unless forced). Daemon
+  `pa-core::file_history` keeps prior bytes content-addressed under `<session artifacts>/file-history/`. A
+  `bash()` command's changes are recorded too, from its edit diff's snapshot (`pa_bash::EditDiff::priors`,
+  requested with `editDiffPriors`): a created file is deleted on rewind, one whose prior bytes were not kept is
+  listed as `unrestorable` with the reason; commands without a diff (outside git, git tree operations, sandbox,
+  the diff switched off) and plain Python writes are not tracked; a file changed outside the agent is skipped
+  unless forced. Daemon
   `get_rewind_checkpoints`/`rewind` (`pa-daemon::rewind`) restore code, then the conversation via `navigate_tree`.
   TUI: `/rewind` (`/checkpoint`, `/undo`) and Esc Esc on an empty editor (`rewind_selector`); old daemons get `/tree`.
 - Agents and messaging: a child that ends without replying, fails or is deleted reaches its parent as a

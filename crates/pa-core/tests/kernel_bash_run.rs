@@ -181,10 +181,14 @@ async fn a_bash_write_in_a_repository_reaches_the_cell_as_a_diff() {
     std::fs::write(repo.join("f"), "old\n").unwrap();
     pa_core::git_env::run_fixture_git(&repo, &["add", "-A"]);
     pa_core::git_env::run_fixture_git(&repo, &["commit", "-q", "-m", "seed"]);
+    let history =
+        pa_core::file_history::FileHistory::for_artifact_dir(&workspace.path().join("artifacts"));
+    let before_command = pa_core::file_history::now_ms();
     let options = pa_core::kernel::shared::BashEditDiffOptions {
         dir: workspace.path().join("bash-edit-diff"),
         explicit: Some(true),
         on_outcome: None,
+        file_history: Some(history.clone()),
     };
     let Some(manager) = kernel_with(&repo, Some(options)).await else {
         return;
@@ -207,5 +211,15 @@ async fn a_bash_write_in_a_repository_reaches_the_cell_as_a_diff() {
         files,
         vec![(repo.join("f"), "old\n".to_string(), "x".to_string())]
     );
+    // The change is checkpointed: `/rewind` to before the command restores it.
+    let report = history
+        .restore(before_command, false, pa_core::file_history::now_ms())
+        .unwrap();
+    assert_eq!(
+        report.restored,
+        vec![repo.join("f").to_string_lossy().into_owned()],
+        "{report:?}"
+    );
+    assert_eq!(std::fs::read_to_string(repo.join("f")).unwrap(), "old\n");
     shutdown(&manager).await;
 }

@@ -88,6 +88,48 @@ fn the_picker_rows_carry_each_prompts_code_summary() {
     assert!(checkpoints_json(&prompts, None)[0].get("code").is_none());
 }
 
+/// A file a `bash()` command changed whose prior content was not kept
+/// reaches the picker as not restorable, with the reason.
+#[cfg(unix)]
+#[test]
+fn the_picker_lists_a_bash_change_it_cannot_restore() {
+    use pa_core::file_history::Prior;
+
+    let dir = tempfile::tempdir().unwrap();
+    let history = FileHistory::for_artifact_dir(&dir.path().join("artifacts"));
+    let changed = dir.path().join("changed.txt");
+    let big = dir.path().join("big.bin");
+    std::fs::write(&changed, "after\n").unwrap();
+    std::fs::write(&big, "after\n").unwrap();
+    history
+        .record_writes(
+            [
+                (changed.as_path(), Prior::Content(b"before\n")),
+                (
+                    big.as_path(),
+                    Prior::Unknown("it was too large for the command's snapshot"),
+                ),
+            ],
+            150,
+        )
+        .unwrap();
+    let plans = history.plans(&[100]).unwrap();
+    let path = |path: &std::path::Path| json!(path.to_string_lossy());
+    assert_eq!(
+        plan_json(&plans[0]),
+        json!({
+            "filesChanged": [path(&changed)],
+            "insertions": 1,
+            "deletions": 1,
+            "externallyModified": [],
+            "unrestorable": [{
+                "path": path(&big),
+                "reason": "it was too large for the command's snapshot",
+            }],
+        })
+    );
+}
+
 #[test]
 fn a_restore_report_lists_what_happened_to_each_file() {
     let report = RestoreReport {

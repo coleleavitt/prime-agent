@@ -709,15 +709,15 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     crate::features::register_session_host_handlers(&feature_context, &mut handlers);
     // File checkpoints for `/rewind` (Claude Code's file history): the
     // kernel's edit helpers report their writes into the session's artifact
-    // tree. Top-level sessions only: a child's writes are its own.
-    if config.rlm_depth.unwrap_or(0) == 0
-        && crate::file_history::checkpointing_enabled(file_checkpointing_setting)
-        && let Some(dir) = session_artifact_dir.as_deref()
-    {
-        crate::file_history::register_host_handlers(
-            &mut handlers,
-            &crate::file_history::FileHistory::for_artifact_dir(dir),
-        );
+    // tree, and the kernel manager records the files each diffed `bash()`
+    // command changed. Top-level sessions only: a child's writes are its own.
+    let file_history = (config.rlm_depth.unwrap_or(0) == 0
+        && crate::file_history::checkpointing_enabled(file_checkpointing_setting))
+    .then_some(session_artifact_dir.as_deref())
+    .flatten()
+    .map(crate::file_history::FileHistory::for_artifact_dir);
+    if let Some(history) = &file_history {
+        crate::file_history::register_host_handlers(&mut handlers, history);
     }
     // Installed features review every kernel host request (the kernel's
     // `bash()` included) before it is dispatched; later registrations keep
@@ -1021,6 +1021,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         config.kernel_ready_gate.clone(),
         super::runtime_wiring::BashEditDiffSwitch {
             explicit: bash_edit_diff_explicit,
+            file_history,
             on_outcome: config
                 .telemetry
                 .as_ref()

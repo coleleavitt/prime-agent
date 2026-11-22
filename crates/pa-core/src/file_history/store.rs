@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{FileState, MAX_BACKUP_BYTES, MAX_HISTORY_BYTES};
+use super::{FileState, MAX_BACKUP_BYTES, MAX_HISTORY_BYTES, Prior};
 use crate::platform::private_fs;
 
 /// The write log's file name inside the history directory.
@@ -102,15 +102,7 @@ impl Store {
     /// Record `path`'s current state as one side of a write; a pre-write
     /// state backs the bytes up (within the caps).
     pub(super) fn record_current(&self, path: &Path, op: Op, now_ms: u64) -> io::Result<()> {
-        if !path.is_absolute() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "file history needs an absolute path, got {}",
-                    path.display()
-                ),
-            ));
-        }
+        check_absolute(path)?;
         let state = match read_current(path)? {
             Current::Absent => FileState::Absent,
             Current::TooLarge(size) => FileState::TooLarge { size },
@@ -132,13 +124,66 @@ impl Store {
         })
     }
 
+    /// Record a write whose prior content the caller saw (a `bash()`
+    /// command's snapshot before it ran) as `prior`, backing it up within
+    /// the caps; `stored` carries the session's backup bytes between the
+    /// files of one batch.
+    pub(super) fn record_prior(
+        &self,
+        path: &Path,
+        prior: &Prior<'_>,
+        stored: &mut Option<u64>,
+        now_ms: u64,
+    ) -> io::Result<()> {
+        check_absolute(path)?;
+        let state = match prior {
+            Prior::Absent => FileState::Absent,
+            Prior::Content(bytes) if bytes.len() as u64 > MAX_BACKUP_BYTES => FileState::TooLarge {
+                size: bytes.len() as u64,
+            },
+            Prior::Content(bytes) => {
+                let sha256 = sha256_hex(bytes);
+                let kept = self.store_blob_counted(&sha256, bytes, stored)?;
+                FileState::Content {
+                    sha256,
+                    size: bytes.len() as u64,
+                    stored: kept,
+                }
+            }
+            Prior::Unknown(reason) => FileState::Unknown {
+                reason: (*reason).to_string(),
+            },
+        };
+        self.append(&Record {
+            t: now_ms,
+            op: Op::Pre,
+            path: path.to_string_lossy().into_owned(),
+            state,
+        })
+    }
+
     /// Keep `bytes` as backup `sha256` unless the session's backups would
     /// pass [`MAX_HISTORY_BYTES`]; `true` when the backup exists afterwards.
     fn store_blob(&self, sha256: &str, bytes: &[u8]) -> io::Result<bool> {
+        self.store_blob_counted(sha256, bytes, &mut None)
+    }
+
+    /// [`Self::store_blob`], reading the session's backup bytes once per
+    /// `stored` (`None`: not read yet).
+    fn store_blob_counted(
+        &self,
+        sha256: &str,
+        bytes: &[u8],
+        stored: &mut Option<u64>,
+    ) -> io::Result<bool> {
         if private_fs::open_read_at(&self.blobs, sha256).is_ok() {
             return Ok(true);
         }
-        if self.stored_bytes()? + bytes.len() as u64 > MAX_HISTORY_BYTES {
+        let used = match *stored {
+            Some(used) => used,
+            None => *stored.insert(self.stored_bytes()?),
+        };
+        if used + bytes.len() as u64 > MAX_HISTORY_BYTES {
             return Ok(false);
         }
         let temp = format!(".{sha256}.{}.tmp", std::process::id());
@@ -146,6 +191,7 @@ impl Store {
         file.write_all(bytes)?;
         drop(file);
         private_fs::rename_at(&self.blobs, &temp, sha256)?;
+        *stored = Some(used + bytes.len() as u64);
         Ok(true)
     }
 
@@ -161,7 +207,10 @@ impl Store {
                     size,
                     stored: true,
                 } => seen.insert(sha256).then_some(size),
-                FileState::Content { .. } | FileState::Absent | FileState::TooLarge { .. } => None,
+                FileState::Content { .. }
+                | FileState::Absent
+                | FileState::TooLarge { .. }
+                | FileState::Unknown { .. } => None,
             })
             .sum())
     }
@@ -184,6 +233,19 @@ impl Store {
         }
         Ok(bytes)
     }
+}
+
+fn check_absolute(path: &Path) -> io::Result<()> {
+    if path.is_absolute() {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "file history needs an absolute path, got {}",
+            path.display()
+        ),
+    ))
 }
 
 /// A path's present content, as the history reads it.

@@ -22,10 +22,23 @@
 //! that state. Restores are recorded as writes too, so a later rewind to
 //! an earlier prompt still sees through them.
 //!
-//! Only host-mediated writes are tracked: like Claude Code, a file changed
-//! by `bash()`, by plain Python I/O, or by hand is not. A file whose
-//! content no longer matches the agent's last recorded write was changed
-//! outside the agent since; a restore leaves it untouched unless forced.
+//! The host also records the files a `bash()` command changed
+//! ([`FileHistory::record_writes`]): the kernel manager takes each
+//! command's edit diff (`pa_bash::EditDiff::priors`, the snapshot before
+//! the command) and records every changed path with its prior content as
+//! one write at the command's reap, so `/rewind` restores it (a created
+//! file is deleted). A path whose prior content the snapshot did not keep
+//! (too large, past the command's budget, not a regular file) is recorded
+//! as not restorable, with the reason, and `/rewind` lists it as such.
+//! This goes past Claude Code, which only marks the touch. A command gets
+//! no record when it got no diff: outside a git work tree, a git
+//! working-tree operation, under the OS sandbox, a failed snapshot, the
+//! bash edit diff turned off (`docs/design-bash-edit-diffs.md`).
+//!
+//! A file changed by plain Python I/O or by hand is not tracked. A file
+//! whose content no longer matches the agent's last recorded write was
+//! changed outside the agent since; a restore leaves it untouched unless
+//! forced.
 //!
 //! The history lives in the session's artifact directory, so it goes when
 //! the session's artifacts do (a deleted session). Backups are capped per
@@ -91,6 +104,22 @@ pub(crate) enum FileState {
     },
     /// A file past [`MAX_BACKUP_BYTES`]: neither hashed nor kept.
     TooLarge { size: u64 },
+    /// A prior state the recorder could not see (a `bash()` command's
+    /// snapshot did not keep it), with the reason. A reader that predates
+    /// the variant skips the line.
+    Unknown { reason: String },
+}
+
+/// A file's content before a write the history did not watch happen,
+/// as the writer saw it ([`FileHistory::record_writes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prior<'a> {
+    /// No file at the path: restoring deletes it.
+    Absent,
+    /// The file's bytes.
+    Content(&'a [u8]),
+    /// Not known, with the reason: recorded as not restorable.
+    Unknown(&'a str),
 }
 
 /// The session's file history, rooted at
@@ -145,6 +174,35 @@ impl FileHistory {
         let _guard = store::lock();
         let store = store::Store::open(&self.dir, /*create*/ true)?;
         store.record_current(path, store::Op::Post, now_ms)
+    }
+
+    /// Record writes that already landed, each with the content the path
+    /// had before ([`Prior`]) and its state on disk now: a `bash()`
+    /// command's changes, at its reap. Every path is recorded even when
+    /// one fails; the first error is returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a path is relative or its present state cannot
+    /// be read, or when the history cannot be written (off unix: always).
+    pub fn record_writes<'a>(
+        &self,
+        writes: impl IntoIterator<Item = (&'a Path, Prior<'a>)>,
+        now_ms: u64,
+    ) -> std::io::Result<()> {
+        let _guard = store::lock();
+        let store = store::Store::open(&self.dir, /*create*/ true)?;
+        let mut stored = None;
+        let mut first_error = None;
+        for (path, prior) in writes {
+            let recorded = store
+                .record_prior(path, &prior, &mut stored, now_ms)
+                .and_then(|()| store.record_current(path, store::Op::Post, now_ms));
+            if let Err(error) = recorded {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     /// What restoring the code to its state at `at_ms` would change; empty

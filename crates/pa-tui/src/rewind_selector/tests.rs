@@ -68,7 +68,10 @@ fn the_response_parses_into_checkpoints() {
             insertions: 3,
             deletions: 7,
             externally_modified: vec!["/w/hand.txt".to_string()],
-            unrestorable: vec!["/w/big.bin".to_string()],
+            unrestorable: vec![UnrestorableFile {
+                path: "/w/big.bin".to_string(),
+                reason: "too large".to_string(),
+            }],
         })
     );
     let without = RewindCheckpoint::from_response(&json!({
@@ -135,7 +138,7 @@ fn enter_asks_how_to_restore_and_confirms_the_choice() {
             .any(|row| row.contains("The code will be restored +3 -7 in main.rs and new.txt."))
     );
     assert!(rows.iter().any(|row| row.contains(
-        "Rewinding does not affect files edited manually or via bash."
+        "Rewinding does not affect files edited manually, by plain Python, or by bash outside git."
     )));
     assert!(
         rows.iter()
@@ -143,7 +146,7 @@ fn enter_asks_how_to_restore_and_confirms_the_choice() {
     );
     assert!(
         rows.iter()
-            .any(|row| row.contains("Not restorable (no backup kept): big.bin"))
+            .any(|row| row.contains("Not restorable: big.bin (too large)"))
     );
     // The fullest restore is focused first.
     assert_eq!(

@@ -6,10 +6,12 @@
 //! the prompt's text returns to the editor; "Summarize from here" summarizes
 //! the abandoned branch). Its code side is the session's file checkpoints
 //! ([`pa_core::file_history`]) at the time the prompt's entry was written:
-//! every file the kernel's edit helpers wrote since goes back to its state
-//! then. Files changed by `bash()` or by hand are not tracked, and one
-//! changed outside the agent since its last edit is left alone unless the
-//! client forces it.
+//! every file the kernel's edit helpers or a diffed `bash()` command wrote
+//! since goes back to its state then. A bash-changed file whose prior
+//! content the command's snapshot did not keep is listed as `unrestorable`
+//! with the reason. Files changed by hand or by plain Python are not
+//! tracked, and one changed outside the agent since its last recorded write
+//! is left alone unless the client forces it.
 
 use pa_core::file_history::{FileHistory, PlannedAction, RestorePlan, RestoreReport};
 use pa_types::sync::MutexExt;

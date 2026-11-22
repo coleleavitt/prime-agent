@@ -776,6 +776,10 @@ pub struct BashEditDiffOptions {
     /// the session's permission mode ([`bash_edit_diff_enabled`]).
     pub explicit: Option<bool>,
     pub on_outcome: Option<BashEditDiffOutcomeCallback>,
+    /// The session's file checkpoints: each diffed command's changed files
+    /// are recorded there with their prior content, so `/rewind` restores
+    /// them (`None`: checkpointing is off, or a child session).
+    pub file_history: Option<crate::file_history::FileHistory>,
 }
 
 impl std::fmt::Debug for BashEditDiffOptions {
@@ -783,6 +787,7 @@ impl std::fmt::Debug for BashEditDiffOptions {
         f.debug_struct("BashEditDiffOptions")
             .field("dir", &self.dir)
             .field("explicit", &self.explicit)
+            .field("file_history", &self.file_history)
             .finish_non_exhaustive()
     }
 }

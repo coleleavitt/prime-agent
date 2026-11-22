@@ -5,7 +5,7 @@ diff of the working-tree changes the command made, the way an edit tool's result
 Companion to `docs/claude-code-2.1.329-330-flags.md` (gates `tengu_cozy_babbage`, `tengu_goofy_moonbeam`,
 `tengu_quiet_badger`).
 
-Status: **commits 1-4 implemented** (pa-bash `edit_diff/`, the pa-core attach seam, the pa-tui label); see section 7 for where the implementation departs from this design. The rest of this paragraph is the original design note: Claude Code was read from its 2.1.330 bundle
+Status: **commits 1-4 and 6 implemented** (pa-bash `edit_diff/`, the pa-core attach seam, the pa-tui label, `/rewind` checkpoints of bash changes); see section 7 for where the implementation departs from this design. The rest of this paragraph is the original design note: Claude Code was read from its 2.1.330 bundle
 (`scratchpad/cc/seg0.deob.js`, the deobfuscated 6 MB segment, and `cli.js`, of the session that wrote this
 doc). Bundle names are mangled per build: match them by what they do. Bundle line numbers refer to
 `seg0.deob.js`. Statements marked **(inferred)** come from reading around the code, not from code that says
@@ -464,3 +464,17 @@ Each fails without its commit.
   start sweep.
 - **Telemetry.** `skip_reason: "off"` is in the vocabulary but never sent: a command with the switch off
   is not a diffed command.
+- **Checkpoints (commit 6).** The before bytes come from a separate list, `EditDiff::priors`, not from the
+  shown files: every changed path (end-of-line-only and binary changes included, past the five shown files)
+  with its prior content read from the private objects (`PriorContent::{Absent, Bytes, Unavailable}`). The
+  host asks for it with a third request field, `editDiffPriors: true`, only when the session keeps file
+  checkpoints, so a session without them reads no extra blobs. Caps: about 5 MB per file (one `cat-file`
+  answer under the 5 MB git output cap) and 32 MB per command; a file past them, a symbolic link or submodule
+  before the command, or an unreadable object is `Unavailable` with a reason. An oversized file the command
+  touched takes its prior from the snapshot before's tree (`ls-tree`): its bytes when it was small then,
+  absent when it did not exist, unavailable when it was already oversized. A prior read failure never fails
+  the diff. The manager records the list at the reap (`FileHistory::record_writes`, one pre-write record
+  with the prior and one post-write record of the disk per path) whether or not a cell takes the display,
+  so a backgrounded command's changes are checkpointed too. A prior the snapshot did not keep is a new log
+  state, `{"kind": "unknown", "reason": ...}` (an older reader skips the line); the daemon's existing
+  `unrestorable` entries carry it to the picker, which now shows each reason. No daemon wire change.

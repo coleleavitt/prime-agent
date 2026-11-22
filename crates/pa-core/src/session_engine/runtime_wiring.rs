@@ -391,6 +391,7 @@ pub fn kernel_provisioner(
                 dir: root.join(BASH_EDIT_DIFF_DIR),
                 explicit: bash_edit_diff.explicit,
                 on_outcome: bash_edit_diff.on_outcome,
+                file_history: bash_edit_diff.file_history,
             });
     Arc::new(KernelProvisioner::new(
         cwd,
@@ -431,6 +432,8 @@ pub struct BashEditDiffSwitch {
     /// permission mode decides per command).
     pub explicit: Option<bool>,
     pub on_outcome: Option<crate::kernel::shared::BashEditDiffOutcomeCallback>,
+    /// Where diffed commands' changes are checkpointed for `/rewind`.
+    pub file_history: Option<crate::file_history::FileHistory>,
 }
 
 /// The harness stores the kernel's `rlm.harness` resolves (TS

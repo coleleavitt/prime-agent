@@ -21,8 +21,17 @@ pub struct CodeSummary {
     pub deletions: u64,
     /// Files changed outside the agent since its last edit: left alone.
     pub externally_modified: Vec<String>,
-    /// Files whose earlier content was not kept.
-    pub unrestorable: Vec<String>,
+    /// Files whose earlier content was not kept, with the reason.
+    pub unrestorable: Vec<UnrestorableFile>,
+}
+
+/// A file a code restore cannot bring back (the daemon's `unrestorable`
+/// entries).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnrestorableFile {
+    pub path: String,
+    /// Why, as the daemon words it (empty from a daemon that sends none).
+    pub reason: String,
 }
 
 impl CodeSummary {
@@ -47,7 +56,28 @@ impl CodeSummary {
             insertions: code.get("insertions").and_then(Value::as_u64).unwrap_or(0),
             deletions: code.get("deletions").and_then(Value::as_u64).unwrap_or(0),
             externally_modified: paths("externallyModified"),
-            unrestorable: paths("unrestorable"),
+            unrestorable: code
+                .get("unrestorable")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            let path = item
+                                .as_str()
+                                .or_else(|| item.get("path").and_then(Value::as_str))?;
+                            Some(UnrestorableFile {
+                                path: path.to_string(),
+                                reason: item
+                                    .get("reason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -355,7 +385,7 @@ impl RewindSelector {
             lines.push(warning_row(
                 theme,
                 width,
-                "Rewinding does not affect files edited manually or via bash.",
+                "Rewinding does not affect files edited manually, by plain Python, or by bash outside git.",
             ));
         }
         if let Some(code) = &checkpoint.code {
@@ -373,10 +403,7 @@ impl RewindSelector {
                 lines.push(warning_row(
                     theme,
                     width,
-                    &format!(
-                        "Not restorable (no backup kept): {}",
-                        name_list(&code.unrestorable)
-                    ),
+                    &format!("Not restorable: {}", unrestorable_list(&code.unrestorable)),
                 ));
             }
         }
@@ -419,6 +446,18 @@ fn name_list(paths: &[String]) -> String {
     paths
         .iter()
         .map(|path| basename(path))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `big.bin (it was too large to back up), gen.rs (...)`.
+fn unrestorable_list(files: &[UnrestorableFile]) -> String {
+    files
+        .iter()
+        .map(|file| match file.reason.as_str() {
+            "" => basename(&file.path).to_string(),
+            reason => format!("{} ({reason})", basename(&file.path)),
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }

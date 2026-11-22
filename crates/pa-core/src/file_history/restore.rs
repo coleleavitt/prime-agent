@@ -52,7 +52,8 @@ pub struct PlannedFile {
     /// Lines the restore removes from the present file.
     pub deletions: u64,
     /// The present content is not what the agent last wrote: the file was
-    /// changed by hand, by `bash()`, or by plain Python I/O since.
+    /// changed by hand, by plain Python I/O, or by a `bash()` command the
+    /// history did not see since.
     pub externally_modified: bool,
     /// The backup to restore ([`PlannedAction::Restore`] only).
     target_sha256: Option<String>,
@@ -65,8 +66,9 @@ pub enum PlannedAction {
     Restore,
     /// The file did not exist at that point: delete it.
     Delete,
-    /// The point's content was not kept (too large, or past the session's
-    /// backup cap), or the present path is not a regular file.
+    /// The point's content was not kept (too large, past the session's
+    /// backup cap, or not in a `bash()` command's snapshot), or the present
+    /// path is not a regular file.
     Unrestorable { reason: String },
 }
 
@@ -244,6 +246,7 @@ impl Planner<'_> {
                 "it was too large to back up".to_string(),
                 externally_modified,
             ),
+            FileState::Unknown { reason } => unrestorable(reason.clone(), externally_modified),
         };
         Some(planned)
     }

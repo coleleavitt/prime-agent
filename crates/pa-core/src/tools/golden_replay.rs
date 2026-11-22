@@ -347,6 +347,7 @@ async fn bash_diffs_reach_the_cell_details_as_numbered_rows() {
             changed_files: vec![std::path::PathBuf::from("/repo/notes.txt")],
             unavailable: false,
             shared: false,
+            priors: Vec::new(),
         }],
         ..ExecuteResult::default()
     };
@@ -393,6 +394,7 @@ async fn bash_diffs_past_the_caps_collapse_to_a_more_files_entry() {
             more_files: 3,
             unavailable: false,
             shared: false,
+            priors: Vec::new(),
         }],
         ..ExecuteResult::default()
     };
