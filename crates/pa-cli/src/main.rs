@@ -34,6 +34,9 @@ fn main() {
         pa_daemon::worker::strip_inherited_worker_env();
     }
     let features = pa_cli::features::install_enabled_features();
+    // Installed last so it runs first: a print to a closed stdout ends the
+    // command quietly instead of reaching the crash record.
+    pa_cli::broken_pipe::install();
     let code = pa_cli::main_with_runtime(&args, &pa_cli::PrintRuntime);
     pa_cli::features::flush_enabled_features();
     features.finish();

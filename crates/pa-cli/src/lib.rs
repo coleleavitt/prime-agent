@@ -73,6 +73,7 @@ pub(crate) mod worktree_launch;
 /// discovery (`status`, `doctor`, `shutdown`).
 pub use daemon_discovery::DISCOVERY_CONTAINMENT_ENV;
 pub use mode::{AppMode, MissingSubsystem, RunOptions, Runtime, UnavailableRuntime};
+pub mod broken_pipe;
 pub mod features;
 pub(crate) mod piped_stdin;
 pub mod print_runtime;
