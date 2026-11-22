@@ -33,9 +33,16 @@ Decisions and deviations from the proposal below:
   BASEREMOTE/BASE^{commit}` must equal `gh api --hostname HOST repos/REPO/git/ref/heads/BASE --jq .object.sha`;
   otherwise the merge is refused with Claude Code's words (fetch again and retry as the very next call; after
   three failures leave it to the user) and `ship_merge_refused {kind: base, reason: base_unconfirmed}`.
-- Not done: git under a background `bash()` handle is not told apart; `start_interrupted` (an interrupted start
-  ends as `no_wakeup`, or `wakeup_cancelled` once its check-in was armed) and `other_base` (a pass does not
-  compare the pull request's base with the binding's) are not reported.
+- An interrupt with nothing to cancel still reaches the watch (`ChainEnd::UserAbort { cancelled: false }`): when
+  it hits the run the watch started in before the check-in was armed, the watch ends with `start_interrupted`
+  (Claude Code's start-turn abort listener).
+- A pass reads `baseRefName` with the state and head; an open pull request whose base is no longer the binding's
+  ends the watch with `other_base` (Claude Code's `na`), naming `BASEREMOTE/BASE` in the ended prompt.
+- `rlm.monitor` launches its command with `background: "monitor"` on the `bash.run` request; on an unattended
+  turn the fence refuses a git line in such a launch with Claude Code's words (`&` behind git was already no
+  plain line).
+- Not done: a `bash()` handle the cell starts and never awaits, and a command `bash(timeout=)` moves to the
+  background after it started, are not known at launch, so git there is not told apart.
 
 ## Sources and method
 
