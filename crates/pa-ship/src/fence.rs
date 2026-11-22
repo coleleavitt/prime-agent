@@ -395,6 +395,23 @@ pub fn review_command(binding: &Binding, command: &str, context: &GuardContext) 
     }
 }
 
+/// The refusal of a command `bash()` started for the background (the
+/// launch's `background`, e.g. `monitor`) that runs git: Claude Code's
+/// fence keeps git out of Monitor and out of the background, where nobody
+/// sees what it does before the pass goes on. `gh` may run there.
+#[must_use]
+pub fn background_refusal(command: &str, context: &GuardContext) -> Option<String> {
+    let line = shell_line(&Script::bare(command), context);
+    line.commands
+        .iter()
+        .any(|command| command.program == "git")
+        .then(|| {
+            format!(
+                "git does not run under rlm.monitor or in the background, nor with & behind it. Run it in an ordinary `await bash(...)` call. {LIFT}"
+            )
+        })
+}
+
 /// The fence's refusal of a whole request type a pass does not need;
 /// `None` when the type is not refused outright.
 #[must_use]

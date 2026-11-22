@@ -741,3 +741,44 @@ async fn a_pass_that_finds_the_base_retargeted_ends_the_watch() {
     assert_eq!(fixture.ended_reasons(), vec!["other_base"]);
     fixture.assert_catalogued();
 }
+
+#[tokio::test]
+async fn git_does_not_run_in_the_background_on_an_unattended_turn() {
+    let fixture = fixture("ship-background-git", "notes.md");
+    fixture.start();
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Scheduled);
+    let run = |command: &str, background: Option<&str>| {
+        let mut data = json!({
+            "type": "bash.run",
+            "command": command,
+            "cwd": fixture.context.cwd.display().to_string(),
+        });
+        if let Some(purpose) = background {
+            data["background"] = json!(purpose);
+        }
+        fixture.review("bash.run", data)
+    };
+    let kind = |verdict: FeatureVerdict| match verdict {
+        FeatureVerdict::Allow => "allow",
+        FeatureVerdict::Block(reason) if reason.contains("in the background") => "background",
+        FeatureVerdict::Block(_) => "refused",
+        FeatureVerdict::Ask(_) => "ask",
+    };
+    let verdicts = vec![
+        // A listed git line in an ordinary call runs.
+        kind(run("git fetch origin main", None).await),
+        // The same line started by rlm.monitor does not.
+        kind(run("git fetch origin main", Some("monitor")).await),
+        // gh may run there (the background look).
+        kind(run("gh pr checks 12 --json name,bucket,link", Some("monitor")).await),
+        // `&` behind git is no plain line.
+        kind(run("git fetch origin main &", None).await),
+    ];
+    assert_eq!(verdicts, vec!["allow", "background", "allow", "refused"]);
+    // A typed turn lifts the fence, background or not.
+    set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Typed);
+    assert_eq!(
+        run("git fetch origin main", Some("monitor")).await,
+        FeatureVerdict::Allow
+    );
+}

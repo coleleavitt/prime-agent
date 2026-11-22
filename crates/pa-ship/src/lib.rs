@@ -723,6 +723,14 @@ impl Shared {
                     })
                     .unwrap_or_default();
                 let guard = pa_bash::GuardContext::new(cwd.clone(), env);
+                if request
+                    .data
+                    .get("background")
+                    .is_some_and(|purpose| !purpose.is_null())
+                    && let Some(reason) = fence::background_refusal(command, &guard)
+                {
+                    return Box::pin(async move { FeatureVerdict::Block(reason) });
+                }
                 match fence::review_command(&binding, command, &guard) {
                     CommandVerdict::Allow => allow(),
                     CommandVerdict::Block(reason) => {

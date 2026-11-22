@@ -781,6 +781,24 @@ class _Launch:
 # bash() hands its launch to the BashHandle it builds next on this thread.
 _handoff = threading.local()
 
+# What a launch runs for when nobody awaits it in the cell (``monitor``):
+# the host request says so, so a policy can tell a command started for the
+# background from an ordinary call (the `/steward` fence keeps git out of
+# the background, as Claude Code's does).
+_background_purpose: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "rlm_bash_background_purpose", default=None
+)
+
+
+@contextlib.contextmanager
+def _background_launch(purpose: str) -> Generator[None, None, None]:
+    """Mark the ``bash()`` launches inside as started for ``purpose``."""
+    token = _background_purpose.set(purpose)
+    try:
+        yield
+    finally:
+        _background_purpose.reset(token)
+
 
 def _launch(command: str, script: str, command_prefix: str | None, allow: list[str] | None) -> _Launch:
     """Check, spawn and briefly follow `script` in one host request.
@@ -818,6 +836,8 @@ def _launch(command: str, script: str, command_prefix: str | None, allow: list[s
         waitMs=window,
         spillDir=tempfile.gettempdir(),
     )
+    if (purpose := _background_purpose.get()) is not None:
+        data["background"] = purpose
     if allow is None:
         data["guards"] = False
     else:

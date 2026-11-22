@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import _telemetry, _websocket
-from .bash import BashHandle, _raise_for, _request, bash
+from .bash import BashHandle, _background_launch, _raise_for, _request, bash
 
 _POLL_SECONDS = 0.2
 _LINE_CHARS = 500
@@ -301,7 +301,8 @@ async def monitor(
     elif isinstance(source, str):
         if not source.strip():
             raise ValueError("source must be a non-empty command or a bash() handle")
-        handle = bash(source)
+        with _background_launch("monitor"):
+            handle = bash(source)
         # The monitor reports the exit itself: the command's own completion
         # notice would say the same thing twice.
         handle._suppress_completion_notice()

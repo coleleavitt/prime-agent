@@ -426,8 +426,10 @@ whose `result` carries `status`: `ok`, `refused` (`error`: the refusal class,
 
 - `bash.run`: `{command, script, prefix?, allow: [guard], cwd, env |
   envKey, launchBypass: [guard], kernelPid, traceparent?, checkTraceparent?,
-  waitMs, spillDir?, guards?}` is a `bash()` call in
-  one request: the guards on `script` (the guard keys are
+  waitMs, spillDir?, guards?, background?}` is a `bash()` call in
+  one request (`background` names what a command nobody awaits in the cell
+  was started for, `monitor` for `rlm.monitor`'s own command; host
+  policies read it, the spawn ignores it): the guards on `script` (the guard keys are
   `destructive_git`, `destructive_chmod`, `force_push`, `secret_echo`,
   `pipe_to_shell`, `sudo`, `self_match`, `sleep`, `grep`, `sed`,
   `root_delete`; `guards: false` skips them for a script the

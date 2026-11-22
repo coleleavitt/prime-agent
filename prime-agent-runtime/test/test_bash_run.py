@@ -179,5 +179,30 @@ class BashRunInterruptTest(unittest.TestCase):
             self.assertFalse(os.path.exists(marker))
 
 
+class BackgroundLaunchTest(unittest.IsolatedAsyncioTestCase):
+    """A command rlm.monitor starts says so in its launch (`background`),
+    so a policy can tell it from an ordinary call; an ordinary call does not."""
+
+    async def test_a_monitor_launch_is_marked_and_an_ordinary_one_is_not(self):
+        import rlm.monitor  # noqa: F401 - loads the module this test patches
+
+        monitor_module = sys.modules["rlm.monitor"]
+        launches: list[dict[str, Any]] = []
+        original = bash_module._sidecar.request
+
+        def record(data: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+            if data.get("type") == "bash.run":
+                launches.append(data)
+            return original(data, **kwargs)
+
+        with mock.patch.object(bash_module._sidecar, "request", record):
+            await asyncio.wait_for(bash("true"), AWAIT_TIMEOUT)
+            # The monitor's notices go to the kernel host, absent here.
+            with mock.patch.object(monitor_module, "_send", mock.AsyncMock()):
+                started = await monitor_module.monitor("true", description="probe")
+                monitor_module.monitor_stop(started["id"])
+        self.assertEqual([launch.get("background") for launch in launches], [None, "monitor"])
+
+
 if __name__ == "__main__":
     unittest.main()
