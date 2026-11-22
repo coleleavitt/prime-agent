@@ -1474,6 +1474,9 @@ impl SessionEngine for AgentSessionEngine {
         emit: &mut dyn FnMut(EngineEvent) -> bool,
     ) {
         let mut emit = self.goal_tracking_emit(emit);
+        // Whatever way the prompt ends, rows staged for it and not admitted
+        // are dropped (`emit_staged_turn_rows` below).
+        let _staged_rows = super::turn::staged_rows::StagedTurnRows(self);
         // The accepted-turn row carries the skill-expanded text (the
         // transcript renders the skill card).
         if Self::may_be_skill_submission(&request.message) {
@@ -1595,6 +1598,14 @@ impl SessionEngine for AgentSessionEngine {
                 "timestamp": now_millis(),
             }))
         };
+        // The turn's context and reminder rows lead its request: staged now
+        // and journaled ahead of the accepted row, so the durable file holds
+        // them in the order the request sends them and a resume rebuilds
+        // exactly what the model saw. Hidden (`display: false`): clients
+        // render nothing and the accepted-row count skips them.
+        if !self.emit_staged_turn_rows(&mut emit) {
+            return;
+        }
         if !emit(accepted) {
             return;
         }

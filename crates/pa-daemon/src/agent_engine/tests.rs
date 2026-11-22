@@ -16,6 +16,7 @@ mod failover_facts;
 mod goal;
 mod harness_dir;
 mod incomplete_reply;
+mod journaled_context;
 mod live_auth;
 mod mcp_settings;
 mod model_resolution;

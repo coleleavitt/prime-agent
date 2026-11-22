@@ -379,6 +379,16 @@ impl EmitState {
         event: &EngineEvent,
         context: &EmitContext,
     ) -> Option<SessionActionSnapshot> {
+        // A hidden context row (the session context, a reminder, the
+        // features' context) is journaled as the request sends it, ahead of
+        // the accepted row or within the run; it is no batch row and moves
+        // no phase, so the batch's accepted-row count stays the rows the
+        // delivery picked.
+        if let EngineEvent::CustomMessage(row) = event
+            && is_hidden_context_row(row)
+        {
+            return None;
+        }
         if !self.emitting_prefix_rows
             && self.accepted_rows < context.batch_len
             && matches!(
@@ -707,6 +717,17 @@ fn persist_event(core: &mut SessionCore, event: &EngineEvent) -> bool {
         _ => {}
     }
     true
+}
+
+/// Whether `row` is one of the hidden context rows the engine journals as
+/// the request sends them (`display: false`, a type in
+/// `context_rows::JOURNALED_HIDDEN_ROW_TYPES`).
+fn is_hidden_context_row(row: &Value) -> bool {
+    row.get("display").and_then(Value::as_bool) == Some(false)
+        && row
+            .get("customType")
+            .and_then(Value::as_str)
+            .is_some_and(pa_core::session_engine::context_rows::is_journaled_hidden_row_type)
 }
 
 /// A custom message row's durable `custom_message` entry.

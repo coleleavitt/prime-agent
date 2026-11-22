@@ -37,3 +37,4 @@ mod model;
 mod quota;
 mod run_loop;
 mod run_once;
+pub(in crate::agent_engine) mod staged_rows;
