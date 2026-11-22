@@ -182,14 +182,16 @@ mod commands {
     use serde_json::{Value, json};
 
     use super::Fixture;
-    use crate::edit_diff::{ChangeStatus, EditDiff, FileChange};
+    use crate::edit_diff::{ChangeStatus, EditDiff, FileChange, PriorContent, PriorFile};
     use crate::runner::JobTable;
     use crate::service::handle;
 
     fn run(table: &JobTable, fixture: &Fixture, command: &str, wait_ms: u64) -> Value {
-        handle(
-            table,
-            &json!({
+        handle(table, &request(fixture, command, wait_ms))
+    }
+
+    fn request(fixture: &Fixture, command: &str, wait_ms: u64) -> Value {
+        json!({
                 "type": "bash.run",
                 "command": command,
                 "script": command,
@@ -206,8 +208,7 @@ mod commands {
                 "waitMs": wait_ms,
                 "editDiff": true,
                 "editDiffDir": fixture.base,
-            }),
-        )
+        })
     }
 
     /// Run `command` to its reap; the reply that said `done`.
@@ -244,6 +245,7 @@ mod commands {
                 changed_files: vec![path],
                 unavailable: false,
                 shared: false,
+                priors: Vec::new(),
             }
         );
         // Taken once.
@@ -385,5 +387,79 @@ mod commands {
         assert_eq!(reply["done"], true, "{reply}");
         assert!(reply.get("editDiff").is_none(), "{reply}");
         assert!(!fixture.base.exists());
+    }
+
+    /// With `editDiffPriors` every changed path carries its content before
+    /// the command, past the display's caps: binary and end-of-line-only
+    /// changes too, a created file as absent.
+    #[test]
+    fn priors_carry_every_changed_files_content_before_the_command() {
+        let fixture = Fixture::new(&[
+            ("a.txt", "a\n"),
+            ("crlf.txt", "x\n"),
+            ("gone.txt", "gone\n"),
+        ]);
+        std::fs::write(fixture.repo.join("blob.bin"), b"\0\x01").expect("binary");
+        let table = JobTable::new();
+        let mut request = request(
+            &fixture,
+            "printf 'b\\n' > a.txt && printf 'x\\r\\n' > crlf.txt && rm gone.txt \
+             && printf '\\002' > blob.bin && printf 'new\\n' > new.txt",
+            10_000,
+        );
+        request["editDiffPriors"] = json!(true);
+        let reply = handle(&table, &request);
+        assert_eq!(reply["done"], true, "{reply}");
+        let mut priors = diff_of(&table, &reply).priors;
+        priors.sort_by(|a, b| a.path.cmp(&b.path));
+        let prior = |name: &str, before: PriorContent| PriorFile {
+            path: fixture.repo.join(name),
+            before,
+        };
+        assert_eq!(
+            priors,
+            vec![
+                prior("a.txt", PriorContent::Bytes(b"a\n".to_vec())),
+                prior("blob.bin", PriorContent::Bytes(b"\0\x01".to_vec())),
+                prior("crlf.txt", PriorContent::Bytes(b"x\n".to_vec())),
+                prior("gone.txt", PriorContent::Bytes(b"gone\n".to_vec())),
+                prior("new.txt", PriorContent::Absent),
+            ]
+        );
+        // Without the field, no priors are read.
+        let reply = run_to_end(&table, &fixture, "printf 'c\\n' > a.txt");
+        assert_eq!(diff_of(&table, &reply).priors, Vec::new());
+    }
+
+    /// A file the command made too large to hash keeps the prior content
+    /// the snapshot before holds: its bytes when it was small, absent when
+    /// the command created it.
+    #[test]
+    fn an_oversized_file_keeps_its_prior_from_the_snapshot_before() {
+        let fixture = Fixture::new(&[("grows.txt", "small\n")]);
+        let table = JobTable::new();
+        let mut request = request(
+            &fixture,
+            "head -c 22000000 /dev/zero > grows.txt && head -c 22000000 /dev/zero > big.bin",
+            10_000,
+        );
+        request["editDiffPriors"] = json!(true);
+        let reply = handle(&table, &request);
+        assert_eq!(reply["done"], true, "{reply}");
+        let mut priors = diff_of(&table, &reply).priors;
+        priors.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            priors,
+            vec![
+                PriorFile {
+                    path: fixture.repo.join("big.bin"),
+                    before: PriorContent::Absent,
+                },
+                PriorFile {
+                    path: fixture.repo.join("grows.txt"),
+                    before: PriorContent::Bytes(b"small\n".to_vec()),
+                },
+            ]
+        );
     }
 }

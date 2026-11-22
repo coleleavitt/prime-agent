@@ -6,7 +6,14 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::private_dir::{Failure, IndexChoice, LONG_STEP_TIMEOUT, PrivateDir, safe_relative_path};
+use super::private_dir::{
+    Failure,
+    IndexChoice,
+    LONG_STEP_TIMEOUT,
+    MAX_GIT_OUTPUT,
+    PrivateDir,
+    safe_relative_path,
+};
 use super::snapshot::{Snapshot, split_z};
 use crate::syntax::ast::Command;
 use crate::syntax::parse::parse;
@@ -20,6 +27,20 @@ pub(crate) const MAX_LISTED_FILES: usize = 200;
 const MAX_READ_FILES: usize = 20;
 /// The largest blob read for display.
 const MAX_BLOB_BYTES: u64 = 1024 * 1024;
+/// The largest prior content kept for a checkpoint: one `cat-file` answer
+/// must fit [`MAX_GIT_OUTPUT`] with its header.
+const MAX_PRIOR_FILE_BYTES: u64 = MAX_GIT_OUTPUT as u64 - 4096;
+/// The prior bytes one command keeps in all, until the host takes them.
+const MAX_PRIOR_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Why a changed file's prior content is not kept.
+pub const PRIOR_TOO_LARGE: &str = "it was too large for the command's snapshot";
+/// The path held a symbolic link or a submodule before the command.
+pub const PRIOR_NOT_REGULAR: &str = "it was not a regular file before the command";
+/// The command changed more bytes than one snapshot keeps.
+pub const PRIOR_PAST_BUDGET: &str = "the command changed more than its snapshot keeps";
+/// The snapshot's objects could not be read.
+pub const PRIOR_UNREADABLE: &str = "the command's snapshot could not be read";
 
 /// How a file changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +62,26 @@ pub struct FileChange {
     pub after: String,
 }
 
+/// A changed file's content before the command, for the host's file
+/// checkpoints (`/rewind`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PriorContent {
+    /// No file at the path (the command created it).
+    Absent,
+    /// The file's bytes.
+    Bytes(Vec<u8>),
+    /// Not kept, with the reason ([`PRIOR_TOO_LARGE`] and kin).
+    Unavailable(&'static str),
+}
+
+/// One changed path with its content before the command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorFile {
+    /// The file's absolute path.
+    pub path: PathBuf,
+    pub before: PriorContent,
+}
+
 /// The working-tree changes one command made, for the user's display and
 /// `PostToolUse` hooks; never sent to the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +100,10 @@ pub struct EditDiff {
     /// Another command ran in the same repository meanwhile: the changes
     /// may be partly its.
     pub shared: bool,
+    /// Every changed path's content before the command, in change order,
+    /// when the request asked for them (`editDiffPriors`); end-of-line-only
+    /// changes included.
+    pub priors: Vec<PriorFile>,
 }
 
 impl EditDiff {
@@ -71,6 +116,7 @@ impl EditDiff {
             changed_files: Vec::new(),
             unavailable: true,
             shared,
+            priors: Vec::new(),
         }
     }
 }
@@ -96,12 +142,14 @@ fn is_zero(id: &str) -> bool {
     id.bytes().all(|byte| byte == b'0')
 }
 
-/// The changes from `before` to `after` in `dir`'s repository.
+/// The changes from `before` to `after` in `dir`'s repository, with each
+/// changed path's prior content when `with_priors`.
 pub(crate) fn diff(
     dir: &PrivateDir,
     before: &Snapshot,
     after: &Snapshot,
     shared: bool,
+    with_priors: bool,
 ) -> Result<EditDiff, Failure> {
     let root = dir.repository.root.clone();
     let mut changes = if before.tree == after.tree {
@@ -125,6 +173,18 @@ pub(crate) fn diff(
         )?;
         parse_raw(&raw)
     };
+    // Oversized files the command created or touched: listed, not hashed.
+    let oversized: Vec<&String> = after
+        .oversized
+        .iter()
+        .filter(|(path, stamp)| before.oversized.get(*path) != Some(stamp))
+        .map(|(path, _)| path)
+        .collect();
+    let priors = if with_priors {
+        read_priors(dir, before, &changes, &oversized)
+    } else {
+        Vec::new()
+    };
     let texts = read_texts(dir, &changes)?;
     // A change of end-of-line style alone is noise (`gGo`).
     changes.retain(|change| {
@@ -147,13 +207,6 @@ pub(crate) fn diff(
             });
         }
     }
-    // Oversized files the command created or touched: listed, not hashed.
-    let oversized: Vec<&String> = after
-        .oversized
-        .iter()
-        .filter(|(path, stamp)| before.oversized.get(*path) != Some(stamp))
-        .map(|(path, _)| path)
-        .collect();
     let total = changes.len() + oversized.len();
     let changed_files = changes
         .iter()
@@ -169,7 +222,180 @@ pub(crate) fn diff(
         changed_files,
         unavailable: !oversized.is_empty(),
         shared,
+        priors,
     })
+}
+
+/// Where one changed path's prior content comes from.
+enum PriorSource {
+    Known(PriorContent),
+    /// A regular file's blob in the private objects.
+    Blob(String),
+}
+
+/// Each changed path's content before the command: the old blob of each
+/// raw change, and for an oversized file the command touched, its entry
+/// in the snapshot before (absent when it had none and was not oversized
+/// then either: a file git did not ignore is always in one of the two).
+/// A read failure leaves the files unavailable; it never fails the diff.
+fn read_priors(
+    dir: &PrivateDir,
+    before: &Snapshot,
+    changes: &[RawChange],
+    oversized: &[&String],
+) -> Vec<PriorFile> {
+    let sources = prior_sources(dir, before, changes, oversized);
+    let ids: Vec<&str> = sources
+        .iter()
+        .filter_map(|(_, source)| match source {
+            PriorSource::Blob(id) => Some(id.as_str()),
+            PriorSource::Known(_) => None,
+        })
+        .collect();
+    let (blobs, refused) = read_prior_blobs(dir, &ids);
+    let root = &dir.repository.root;
+    sources
+        .iter()
+        .map(|(path, source)| {
+            let before = match source {
+                PriorSource::Known(content) => content.clone(),
+                // A blob two paths share is fetched once.
+                PriorSource::Blob(id) => match (blobs.get(id), refused.get(id)) {
+                    (Some(bytes), _) => PriorContent::Bytes(bytes.clone()),
+                    (None, Some(reason)) => PriorContent::Unavailable(reason),
+                    (None, None) => PriorContent::Unavailable(PRIOR_UNREADABLE),
+                },
+            };
+            PriorFile {
+                path: root.join(path),
+                before,
+            }
+        })
+        .collect()
+}
+
+/// Where each changed path's prior content comes from, in change order,
+/// oversized files last.
+fn prior_sources(
+    dir: &PrivateDir,
+    before: &Snapshot,
+    changes: &[RawChange],
+    oversized: &[&String],
+) -> Vec<(String, PriorSource)> {
+    let regular = |mode: &str| matches!(mode, "100644" | "100755");
+    let mut sources: Vec<(String, PriorSource)> = changes
+        .iter()
+        .map(|change| {
+            let source = if is_zero(&change.old_id) {
+                PriorSource::Known(PriorContent::Absent)
+            } else if regular(&change.old_mode) {
+                PriorSource::Blob(change.old_id.clone())
+            } else {
+                PriorSource::Known(PriorContent::Unavailable(PRIOR_NOT_REGULAR))
+            };
+            (change.path.clone(), source)
+        })
+        .collect();
+    let untouched: Vec<&str> = oversized
+        .iter()
+        .map(|path| path.as_str())
+        .filter(|path| !changes.iter().any(|change| change.path == *path))
+        .collect();
+    let entries = if untouched
+        .iter()
+        .any(|path| !before.oversized.contains_key(*path))
+    {
+        tree_entries(dir, &before.tree, &untouched)
+    } else {
+        Ok(BTreeMap::new())
+    };
+    for path in untouched {
+        let source = if before.oversized.contains_key(path) {
+            PriorSource::Known(PriorContent::Unavailable(PRIOR_TOO_LARGE))
+        } else {
+            match &entries {
+                Err(_) => PriorSource::Known(PriorContent::Unavailable(PRIOR_UNREADABLE)),
+                Ok(entries) => match entries.get(path) {
+                    None => PriorSource::Known(PriorContent::Absent),
+                    Some((mode, id)) if regular(mode) => PriorSource::Blob(id.clone()),
+                    Some(_) => PriorSource::Known(PriorContent::Unavailable(PRIOR_NOT_REGULAR)),
+                },
+            }
+        };
+        sources.push((path.to_string(), source));
+    }
+    sources
+}
+
+/// The bytes of the blobs `ids` within the caps, in order, each fetch
+/// sized to fit one git answer; the refused ones with the reason.
+fn read_prior_blobs(
+    dir: &PrivateDir,
+    ids: &[&str],
+) -> (BTreeMap<String, Vec<u8>>, BTreeMap<String, &'static str>) {
+    let mut blobs = BTreeMap::new();
+    let mut refused = BTreeMap::new();
+    if ids.is_empty() {
+        return (blobs, refused);
+    }
+    let Ok(sizes) = blob_sizes(dir, ids) else {
+        return (blobs, refused);
+    };
+    let mut kept: Vec<(&str, u64)> = Vec::new();
+    let mut total = 0u64;
+    for &id in ids {
+        match sizes.get(id) {
+            None => {}
+            Some(&size) if size > MAX_PRIOR_FILE_BYTES => {
+                refused.insert(id.to_string(), PRIOR_TOO_LARGE);
+            }
+            Some(_) if kept.iter().any(|(kept, _)| *kept == id) => {}
+            Some(&size) if total + size > MAX_PRIOR_TOTAL_BYTES => {
+                refused.insert(id.to_string(), PRIOR_PAST_BUDGET);
+            }
+            Some(&size) => {
+                total += size;
+                kept.push((id, size));
+            }
+        }
+    }
+    let mut batch: Vec<&str> = Vec::new();
+    let mut batch_bytes = 0u64;
+    for (id, size) in kept {
+        let size = size + 256;
+        if !batch.is_empty() && batch_bytes + size > MAX_GIT_OUTPUT as u64 {
+            blobs.extend(fetch_blobs(dir, &batch).unwrap_or_default());
+            batch.clear();
+            batch_bytes = 0;
+        }
+        batch.push(id);
+        batch_bytes += size;
+    }
+    if !batch.is_empty() {
+        blobs.extend(fetch_blobs(dir, &batch).unwrap_or_default());
+    }
+    (blobs, refused)
+}
+
+/// The `(mode, id)` of each of `paths` in `tree` (a path the tree lacks is
+/// missing from the answer).
+fn tree_entries(
+    dir: &PrivateDir,
+    tree: &str,
+    paths: &[&str],
+) -> Result<BTreeMap<String, (String, String)>, Failure> {
+    let mut args = vec!["ls-tree", "-z", "--full-tree", tree, "--"];
+    args.extend_from_slice(paths);
+    let out = dir.git(&args, None, LONG_STEP_TIMEOUT, IndexChoice::Absent)?;
+    Ok(split_z(&out)
+        .into_iter()
+        .filter_map(|record| {
+            let (meta, path) = record.split_once('\t')?;
+            let mut parts = meta.split(' ');
+            let (mode, _kind, id) = (parts.next()?, parts.next()?, parts.next()?);
+            Some((path.to_string(), (mode.to_string(), id.to_string())))
+        })
+        .collect())
 }
 
 fn parse_raw(raw: &[u8]) -> Vec<RawChange> {
@@ -260,6 +486,20 @@ fn lines<'a>(items: impl Iterator<Item = &'a str>) -> String {
 
 /// The bytes of the blobs among `ids` no larger than [`MAX_BLOB_BYTES`].
 fn read_blobs(dir: &PrivateDir, ids: &[&str]) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
+    let small: Vec<String> = blob_sizes(dir, ids)?
+        .into_iter()
+        .filter(|(_, size)| *size <= MAX_BLOB_BYTES)
+        .map(|(id, _)| id)
+        .collect();
+    if small.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    fetch_blobs(dir, &small.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// The size of each blob among `ids` (a missing object or a non-blob is
+/// left out).
+fn blob_sizes(dir: &PrivateDir, ids: &[&str]) -> Result<BTreeMap<String, u64>, Failure> {
     let request = lines(ids.iter().copied());
     let sizes = dir.git(
         &[
@@ -270,25 +510,26 @@ fn read_blobs(dir: &PrivateDir, ids: &[&str]) -> Result<BTreeMap<String, Vec<u8>
         LONG_STEP_TIMEOUT,
         IndexChoice::Absent,
     )?;
-    let small: Vec<String> = String::from_utf8_lossy(&sizes)
+    Ok(String::from_utf8_lossy(&sizes)
         .lines()
         .filter_map(|line| {
             let mut parts = line.split(' ');
             let (id, kind, size) = (parts.next()?, parts.next()?, parts.next()?);
-            (kind == "blob" && size.parse::<u64>().ok()? <= MAX_BLOB_BYTES).then(|| id.to_string())
+            (kind == "blob").then_some((id.to_string(), size.parse::<u64>().ok()?))
         })
-        .collect();
-    let mut blobs = BTreeMap::new();
-    if small.is_empty() {
-        return Ok(blobs);
-    }
-    let request = lines(small.iter().map(String::as_str));
+        .collect())
+}
+
+/// The bytes of the blobs `ids`, in one `cat-file --batch`.
+fn fetch_blobs(dir: &PrivateDir, ids: &[&str]) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
+    let request = lines(ids.iter().copied());
     let out = dir.git(
         &["cat-file", "--batch"],
         Some(request.as_bytes()),
         LONG_STEP_TIMEOUT,
         IndexChoice::Absent,
     )?;
+    let mut blobs = BTreeMap::new();
     let mut rest = out.as_slice();
     while let Some(newline) = rest.iter().position(|byte| *byte == b'\n') {
         let header = String::from_utf8_lossy(&rest[..newline]).into_owned();

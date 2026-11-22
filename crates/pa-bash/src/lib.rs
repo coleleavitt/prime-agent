@@ -32,7 +32,7 @@ mod test_support;
 mod verdict;
 
 pub use context::{GuardContext, is_truthy_env_value};
-pub use edit_diff::{ChangeStatus, EditDiff, FileChange};
+pub use edit_diff::{ChangeStatus, EditDiff, FileChange, PriorContent, PriorFile};
 pub use pipeline::{Allowances, check, check_guard};
 pub use run::RunCancel;
 pub use runner::{ActivityError, JobTable, SpawnError, SpawnRequest};

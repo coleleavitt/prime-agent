@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-pub use diff::{ChangeStatus, EditDiff, FileChange};
+pub use diff::{ChangeStatus, EditDiff, FileChange, PriorContent, PriorFile};
 use private_dir::{Failure, PrivateDir, Repository};
 use serde_json::{Value, json};
 use snapshot::{Snapshot, Snapshotter};
@@ -100,6 +100,7 @@ impl Repositories {
         repository: &Repository,
         before: &Snapshot,
         shared: bool,
+        with_priors: bool,
     ) -> Result<EditDiff, SnapshotError> {
         let state = Arc::clone(
             lock(&self.repos)
@@ -111,9 +112,9 @@ impl Repositories {
             return Err(SnapshotError::GivenUp);
         }
         let result = match state.snapshotter.as_mut() {
-            Some(snapshotter) => snapshotter
-                .snapshot()
-                .and_then(|after| diff::diff(&snapshotter.dir, before, &after, shared)),
+            Some(snapshotter) => snapshotter.snapshot().and_then(|after| {
+                diff::diff(&snapshotter.dir, before, &after, shared, with_priors)
+            }),
             // The directory was removed after a failure in between.
             None => Err(Failure::Io("the snapshot directory is gone".into())),
         };
@@ -179,6 +180,8 @@ pub(crate) enum Pending {
         repository: Repository,
         before: Snapshot,
         shared: bool,
+        /// Keep each changed file's prior content (`editDiffPriors`).
+        with_priors: bool,
         millis: u64,
     },
 }
@@ -204,7 +207,9 @@ pub(crate) struct EditDiffs {
 impl EditDiffs {
     /// Decide and, when it applies, take the snapshot before a command runs.
     /// `None` when the request did not ask for a diff (`editDiff: true` and
-    /// an absolute `editDiffDir`, set by the host).
+    /// an absolute `editDiffDir`, set by the host). `editDiffPriors: true`
+    /// also keeps each changed file's prior content for the host's file
+    /// checkpoints.
     pub(crate) fn begin(
         &self,
         request: &Value,
@@ -236,6 +241,7 @@ impl EditDiffs {
                 repository,
                 before,
                 shared: false,
+                with_priors: request.get("editDiffPriors").and_then(Value::as_bool) == Some(true),
                 millis: millis(),
             },
             Err(SnapshotError::GivenUp) => Pending::Skipped(SkipReason::GivenUp),
@@ -292,13 +298,17 @@ impl EditDiffs {
                 repository,
                 before,
                 shared,
+                with_priors,
                 millis,
             } => {
                 let started = Instant::now();
-                let diff = match self
-                    .repositories
-                    .diff_since(&base, &repository, &before, shared)
-                {
+                let diff = match self.repositories.diff_since(
+                    &base,
+                    &repository,
+                    &before,
+                    shared,
+                    with_priors,
+                ) {
                     Ok(diff) => diff,
                     Err(SnapshotError::GivenUp) => return Some(skipped(SkipReason::GivenUp)),
                     Err(SnapshotError::Failed(_)) => EditDiff::unavailable(repository.root, shared),
