@@ -218,9 +218,9 @@ tags and drops) can make `M` differ; a parent mid-compaction copies its pre-comp
   to.
 - Re-fork: refused in code (3.1) and in the directive. The fork flag is durable (the `rlm_fork`
   entry), so a revived fork still refuses.
-- Permissions: unchanged from other children. A fork's `Ask` is published on its own
-  confirmation status, as for every child today; Claude Code's `bubble` (routing to the parent's
-  prompt) is not ported in this change.
+- Permissions: in this change unchanged from other children (a fork's `Ask` is published on its
+  own confirmation status). Claude Code's `bubble` (routing to the parent's prompt) followed in its
+  own change: section 6.
 
 ### 3.6 Wire and protocol impact (`.claude/rules/security.md`)
 
@@ -264,8 +264,8 @@ tags and drops) can make `M` differ; a parent mid-compaction copies its pre-comp
 
 ## 5. Not in this change
 
-- Claude Code's worktree fork (`isolation="worktree"` with a path-translation message) and the
-  `bubble` permission routing.
+- Claude Code's worktree fork (`isolation="worktree"` with a path-translation message).
+- The `bubble` permission routing: done since, section 6.
 - The print runtime's inline host.
 - A live check of the cache hit against the Anthropic API: the tests prove the request prefix
   (system prompt, tools, messages) on the provider seam; the hit itself shows in the fork's first
@@ -424,6 +424,37 @@ session that is not its fork child, so a session cannot label a question as anot
 - Bubbling for plain children or typed agents (`permissionMode` in a definition is not mapped to
   routing).
 - Claude Code's mode inheritance for bubble (a parent in `plan`/`dontAsk`/`acceptEdits`/
-  `bypassPermissions` hands its mode to the fork): prime-agent children already run under the
-  parent's permission mode through `pa-permissions`' settings, unchanged here.
+  `bypassPermissions`/`auto` hands its mode to the fork): how a child's `pa-permissions` mode
+  relates to its parent's is unchanged here and was not examined.
+- A test that drives a real daemon fork worker end to end: the child route over a supervisor link,
+  the parent's handler and the registry's fork check are tested apart (6.6), the worker's wiring of
+  the parent lookup into the engine build is not.
+
+### 6.6 Implementation and tests
+
+- pa-core `features/confirm.rs`: `ConfirmationRequest::agent`, `route_confirmations` /
+  `ConfirmationRoute` / `ConfirmationRouteFn`, `ask_confirmation`, and `confirm_offering` going
+  through `route_or_ask`. Test
+  `features::confirm::tests::a_routed_session_asks_through_its_route_and_falls_back_when_unreachable`.
+- pa-core engine: `SessionEngineConfig::confirmation_route`, registered in `create_session` only
+  when `fork` is set. Resident host: `rlm_in_process/spawn.rs` `bubble_to_parent`. Test
+  `rlm_in_process::tests::a_fork_childs_question_goes_to_the_parents_user`: a fork's
+  `confirm_offering` appears on the parent's `confirmation` status (`agent: "forked"`, the status
+  line names it), the parent's remembering answer returns `AllowedAlways` to the fork, and a plain
+  child's question stays `Unavailable` with nothing on the parent. It fails without the engine's
+  registration (the question never reaches the parent) and when every child is routed (the plain
+  child's question times out on the parent).
+- pa-types `DaemonCommand::AskParentConfirmation`; pa-daemon `parent_confirmation.rs` (the fork's
+  route over the supervisor link, the parent's `ask_for_child`, the worker handler),
+  `SupervisorChildSessions::fork_child_name` (the record's session file carries the fork entry),
+  the engine trait's `fork_child_name`, the worker's parent lookup
+  (`AgentSessionEngine::set_confirmation_parent`) and the build's route. Tests:
+  `parent_confirmation::tests::the_parent_names_its_fork_child_and_refuses_any_other_session`,
+  `parent_confirmation::tests::a_forks_question_is_answered_on_the_parent_over_the_link` (the
+  fork's `confirm_offering` crosses a socket to a server that runs the parent's handler; with no
+  parent the fork asks on its own surface),
+  `spawn_name_reservation_tests::a_fork_child_is_created_over_a_copy_of_the_parents_conversation`
+  (now also: the registry names its fork child, not a plain child or a stranger), and
+  `protocol::tests::parent_confirmations_route_to_the_parent_session`.
+- pa-tui `session_ui/feature_confirm.rs`: `agent` parsed, "<agent> asks:" above the action.
 - The print runtime's inline host (refuses forks).

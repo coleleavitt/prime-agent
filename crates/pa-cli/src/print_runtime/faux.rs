@@ -190,6 +190,7 @@ pub(crate) async fn build_faux_engine_with(
             image_model_router: None,
             agent_definition: None,
             fork: None,
+            confirmation_route: None,
         },
     )
     .await

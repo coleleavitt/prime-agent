@@ -732,6 +732,14 @@ impl Worker {
                 concrete.set_feature_status_sink(std::sync::Arc::new(move |status| {
                     crate::feature_status::publish(&status_core, &status_events, status);
                 }));
+                let parent_core = Arc::downgrade(&core);
+                concrete.set_confirmation_parent(Arc::new(move || {
+                    parent_core
+                        .upgrade()?
+                        .lock_or_recover()
+                        .parent_active_session_id
+                        .clone()
+                }));
                 let notice_core = Arc::clone(&core);
                 let notice_events = Arc::clone(&events);
                 concrete.set_auth_notice_sink(std::sync::Arc::new(move |notice| {

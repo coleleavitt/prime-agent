@@ -204,6 +204,7 @@ async fn the_runtime_round_trips_run_agent_through_the_rust_host() {
         daemonless: true,
         agent_definition: None,
         fork: None,
+        confirmation_route: None,
         bash_notice_wake: None,
     })
     .await

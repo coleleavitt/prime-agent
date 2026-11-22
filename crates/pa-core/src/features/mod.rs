@@ -43,14 +43,18 @@ pub use confirm::{
     CONFIRMATION_TIMEOUT,
     ConfirmationAnswer,
     ConfirmationRequest,
+    ConfirmationRoute,
+    ConfirmationRouteFn,
     ConfirmationSurface,
     answer_confirmation,
     answer_confirmation_remembering,
     answer_pending,
+    ask_confirmation,
     confirm,
     confirm_offering,
     pending_confirmations,
     register_confirmation_surface,
+    route_confirmations,
 };
 pub use events::{
     DirectoryAddedSource,

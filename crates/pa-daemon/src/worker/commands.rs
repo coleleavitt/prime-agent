@@ -206,6 +206,9 @@ impl Worker {
                     durable_session_id.as_deref(),
                 )
             }
+            crate::parent_confirmation::COMMAND => {
+                self.handle_ask_parent_confirmation(payload).await
+            }
             "execute_bash" => self.handle_execute_bash(payload),
             "execute_bash_and_wait" => self.handle_execute_bash_and_wait(payload).await,
             "abort_bash" => self.handle_abort_bash(),

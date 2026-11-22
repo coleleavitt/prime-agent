@@ -159,6 +159,7 @@ impl AgentSessionEngine {
             refinement_completion_sink: std::sync::Mutex::new(None),
             late_agent_message_sink: std::sync::Mutex::new(None),
             feature_status_sink: std::sync::Mutex::new(None),
+            confirmation_parent: std::sync::Mutex::new(None),
             feature_notice_sink: std::sync::Mutex::new(None),
             auth_notice_sink: std::sync::Mutex::new(None),
             goal_budget_crossed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1144,6 +1145,17 @@ impl AgentSessionEngine {
             .flatten(),
             None => None,
         };
+        // A fork child's questions go to its parent session's user over the
+        // supervisor link, as this session's own live id.
+        let confirmation_route = fork.as_ref().and_then(|_| {
+            let link_config = self.config.supervisor_link.as_ref()?;
+            let parent = self.confirmation_parent.lock_or_recover().clone()?;
+            Some(crate::parent_confirmation::route(
+                Arc::clone(&self.link),
+                link_config.active_session_id.clone(),
+                parent,
+            ))
+        });
         // The engine session stays non-persisted (the worker owns the
         // durable file); the configured session dir leads, the file's
         // parent is the fallback.
@@ -1346,6 +1358,9 @@ impl AgentSessionEngine {
                 wiring
             }),
             agent_definition,
+            // A fork's questions go to its parent's user over the supervisor
+            // link (the engine registers the route only for a fork).
+            confirmation_route,
             fork,
         })
         .await

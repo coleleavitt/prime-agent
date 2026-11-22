@@ -568,6 +568,17 @@ pub trait SessionEngine: Send + Sync {
         })
     }
 
+    /// The name of this session's fork child running as
+    /// `active_session_id` (the `ask_parent_confirmation` command's
+    /// check); `None` when it is not one.
+    fn fork_child_name<'a>(
+        &'a self,
+        active_session_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        let _ = active_session_id;
+        Box::pin(async { None })
+    }
+
     /// Cancel one live RLM child run by id (the `cancel_rlm_child`
     /// command): `true` when a live run was cancelled.
     fn cancel_rlm_child<'a>(

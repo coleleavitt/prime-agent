@@ -252,6 +252,11 @@ async fn admission(
             // The grant the parent's spawn drew funds the child.
             // A child sees its parent's additional working directories.
             additional_directories: parent_engine.additional_directories.list(),
+            // A fork's questions go to the parent's user, named after the
+            // fork; the engine registers the route only for a fork.
+            confirmation_route: fork
+                .is_some()
+                .then(|| bubble_to_parent(&parent_engine, name)),
             fork,
             ..Default::default()
         })
@@ -273,6 +278,28 @@ async fn admission(
         child_host,
     ));
     Ok((record, resolved.selector))
+}
+
+/// A fork child's confirmation route: its question, labeled with the
+/// fork's name, is put to the parent session's user (Claude Code's
+/// `bubble`), where the parent's own question would go. A parent engine
+/// that is gone makes the route unreachable, and the fork asks on its own
+/// surface (none in process: refused, as before).
+fn bubble_to_parent(
+    parent_engine: &Arc<SessionEngine>,
+    name: &str,
+) -> crate::features::ConfirmationRouteFn {
+    let parent = Arc::downgrade(parent_engine);
+    let name = name.to_string();
+    Arc::new(move |mut request, timeout| {
+        let parent = parent.upgrade();
+        let name = name.clone();
+        Box::pin(async move {
+            let parent_session_id = parent?.feature_context.session_id.clone();
+            request.agent.get_or_insert(name);
+            Some(crate::features::ask_confirmation(&parent_session_id, request, timeout).await)
+        })
+    })
 }
 
 /// One validated wire thinking level as the engine's enum (the request

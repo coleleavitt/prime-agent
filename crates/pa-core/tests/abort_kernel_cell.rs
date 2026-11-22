@@ -164,6 +164,7 @@ async fn abort_during_a_kernel_cell_settles_the_turn_immediately() {
         image_model_router: None,
         agent_definition: None,
         fork: None,
+        confirmation_route: None,
     })
     .await
     .expect("create_session");

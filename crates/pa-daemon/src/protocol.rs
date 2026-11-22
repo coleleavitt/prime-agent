@@ -389,6 +389,9 @@ pub fn default_server_capabilities() -> Vec<DaemonServerCapability> {
                 // questions (`rlm.ask_user`, the plan approval) on the same
                 // surface.
                 "feature_questions",
+                // `ask_parent_confirmation`: a fork child's question goes
+                // to its parent session's user.
+                "parent_confirmation",
                 "session_input_admission",
                 "prompt_admission_cancellation",
                 "owned_prompt_cancellation",
@@ -787,6 +790,9 @@ pub fn command_active_session_id(command: &DaemonCommand) -> Option<&str> {
         | DaemonCommand::AnswerFeatureConfirmation {
             active_session_id, ..
         }
+        | DaemonCommand::AskParentConfirmation {
+            active_session_id, ..
+        }
         | DaemonCommand::DeleteRlmSubagent {
             active_session_id, ..
         }
@@ -1121,6 +1127,7 @@ pub fn command_type_name(command: &DaemonCommand) -> &'static str {
         DaemonCommand::CancelRlmChild { .. } => "cancel_rlm_child",
         DaemonCommand::FactoryActivity { .. } => "factory_activity",
         DaemonCommand::AnswerFeatureConfirmation { .. } => "answer_feature_confirmation",
+        DaemonCommand::AskParentConfirmation { .. } => "ask_parent_confirmation",
         DaemonCommand::DeleteRlmSubagent { .. } => "delete_rlm_subagent",
         DaemonCommand::WaitForIdle { .. } => "wait_for_idle",
         DaemonCommand::WaitForHeadlessCompletion { .. } => "wait_for_headless_completion",
@@ -1326,6 +1333,29 @@ mod tests {
         assert_eq!(serde_json::to_value(&parsed.command).unwrap(), command);
         assert!(default_server_capabilities().contains(&"feature_confirmation".to_string()));
         assert!(default_server_capabilities().contains(&"feature_questions".to_string()));
+    }
+
+    /// A fork's bubbled question routes to the parent session it names.
+    #[test]
+    fn parent_confirmations_route_to_the_parent_session() {
+        let command = serde_json::json!({
+            "type": "ask_parent_confirmation",
+            "activeSessionId": "parent",
+            "childActiveSessionId": "fork",
+            "action": "Run `npm test`",
+            "reason": "a rule asks",
+            "remember": "Bash(npm test *)",
+            "timeoutMs": 300_000,
+        });
+        let line = serde_json::json!({"type":"command","id":"c1", "protocol":current_protocol_info(), "command":command}).to_string();
+        let parsed = parse_daemon_command_line(&line).unwrap();
+        assert_eq!(
+            command_type_name(&parsed.command),
+            crate::parent_confirmation::COMMAND
+        );
+        assert_eq!(command_active_session_id(&parsed.command), Some("parent"));
+        assert_eq!(serde_json::to_value(&parsed.command).unwrap(), command);
+        assert!(default_server_capabilities().contains(&"parent_confirmation".to_string()));
     }
 
     #[test]

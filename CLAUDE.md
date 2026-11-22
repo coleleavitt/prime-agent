@@ -312,7 +312,15 @@ the `wasm-plugins` skill, `/wasm` commands; Rust example `examples/plugins/comma
 `before_agent_stop`, `after_tool_batch`, `before`/`after_compaction`, `on_session_end`, `deliver_feature_notice`,
 `register_gated_project_dir`). An `Ask` verdict goes to the user through `features::confirm`: the `confirmation`
 feature status, the TUI's yes/no panel, and the `answer_feature_confirmation` daemon command (capability
-`feature_confirmation`); print mode refuses. Contract in `docs/hooks-and-plugins.md`.
+`feature_confirmation`); print mode refuses. Contract in `docs/hooks-and-plugins.md`. An `rlm.spawn(agent="fork")`
+child's `Ask` bubbles up (Claude Code's `permissionMode: "bubble"`, `docs/design-agent-fork.md` section 6): the engine
+registers a confirmation route for a fork only (`features::route_confirmations`, `SessionEngineConfig::
+confirmation_route`), and the question lands on the parent's `confirmation` status with `agent` naming the fork (the
+TUI panel shows "<fork> asks:"); answering it on the parent settles the fork's call, and an always-allow answer is
+saved by the fork's own `pa-permissions` state as for its own question. The resident in-process host routes in
+process (`ask_confirmation` on the parent); a daemon fork's worker sends `ask_parent_confirmation` (capability
+`parent_confirmation`) to its parent's worker, which names the fork from its own roster and refuses any other
+session; an unreachable parent leaves the question to the fork's own surface. Plain children ask on their own.
 
 Open:
 - Two in-process RLM hosts: the resident guest's `rlm_in_process::InProcessRlmHost` (children run through the

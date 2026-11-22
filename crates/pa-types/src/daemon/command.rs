@@ -668,6 +668,26 @@ pub enum DaemonCommand {
         #[serde(flatten)]
         rest: JsonMap,
     },
+    /// Put a fork child's question to its parent session's user (Claude
+    /// Code's `bubble` permission mode): sent by the fork's worker to the
+    /// parent (`activeSessionId`), which takes it only from one of its own
+    /// fork children (`childActiveSessionId`), names that child from its own
+    /// roster, and answers `{"answer": "allowed" | "allowedAlways" |
+    /// "denied" | "unavailable" | "timedOut"}` once the user has. Rust-native
+    /// extension, advertised by the `parent_confirmation` capability.
+    AskParentConfirmation {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        active_session_id: String,
+        child_active_session_id: String,
+        action: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remember: Option<String>,
+        timeout_ms: u64,
+        #[serde(flatten)]
+        rest: JsonMap,
+    },
     CancelRlmChild {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,

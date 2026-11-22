@@ -161,6 +161,11 @@ pub struct AgentSessionEngine {
     /// Where installed features' status for this session goes (re-applied
     /// to every engine build).
     pub(crate) feature_status_sink: std::sync::Mutex<Option<pa_core::features::FeatureStatusSink>>,
+    /// This session's parent, read when a question is asked: a fork
+    /// child's questions go to it (`crate::parent_confirmation`). Set by
+    /// the worker; `None` outside a daemon worker.
+    pub(crate) confirmation_parent:
+        std::sync::Mutex<Option<crate::parent_confirmation::ParentSessionLookup>>,
     /// Where installed features' notices for this session go: the worker's
     /// queue lanes (re-applied to every engine build).
     pub(crate) feature_notice_sink: std::sync::Mutex<Option<pa_core::features::FeatureNoticeSink>>,

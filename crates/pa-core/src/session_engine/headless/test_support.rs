@@ -85,6 +85,7 @@ pub(super) async fn faux_engine(
         should_stop_after_turn: None,
         agent_definition: None,
         fork: None,
+        confirmation_route: None,
     })
     .await
     .expect("the faux session assembles")

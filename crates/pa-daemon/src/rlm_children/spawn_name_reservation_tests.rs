@@ -58,13 +58,25 @@ async fn spawn_gated_supervisor(
                                     // requested name; the record takes the
                                     // supervisor's answer over the request.
                                     let session_name = command["name"].as_str().unwrap_or_default();
+                                    // A create over a session file (a fork's
+                                    // seed) opens that file, as the real
+                                    // supervisor's worker does.
+                                    let (active, file) = match command["sessionPath"].as_str() {
+                                        Some(path) => {
+                                            (format!("{session_name}-live"), path.to_string())
+                                        }
+                                        None => (
+                                            "child-live".to_string(),
+                                            "/tmp/child.jsonl".to_string(),
+                                        ),
+                                    };
                                     response_success(
                                         Some(&id),
                                         command_type,
                                         Some(json!({
-                                            "activeSessionId": "child-live",
+                                            "activeSessionId": active,
                                             "sessionId": "child-file",
-                                            "sessionFile": "/tmp/child.jsonl",
+                                            "sessionFile": file,
                                             "sessionName": session_name,
                                         })),
                                     )
@@ -808,4 +820,22 @@ async fn a_fork_child_is_created_over_a_copy_of_the_parents_conversation() {
     );
     verdict_tx.send(true).unwrap();
     spawned.await.unwrap().unwrap();
+
+    // The parent names its fork child for a bubbled question
+    // (`ask_parent_confirmation`); a plain child or a stranger is none.
+    let plain = tokio::spawn(sessions.spawn(spawn_request("plain", "list the lanes")));
+    create_seen_rx
+        .recv()
+        .await
+        .expect("the plain child's create");
+    verdict_tx.send(true).unwrap();
+    plain.await.unwrap().unwrap();
+    assert_eq!(
+        (
+            sessions.fork_child_name("forked-live").await,
+            sessions.fork_child_name("child-live").await,
+            sessions.fork_child_name("stranger-live").await,
+        ),
+        (Some("forked".to_string()), None, None)
+    );
 }

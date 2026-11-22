@@ -996,6 +996,7 @@ pub(crate) async fn build_headless_engine_with(
             },
             // The print runtime's inline children never fork.
             fork: None,
+            confirmation_route: None,
         },
     )
     .await

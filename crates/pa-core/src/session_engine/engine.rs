@@ -143,6 +143,11 @@ pub struct SessionEngineConfig {
     /// and the parent's cache lifetime rides every request, so the child's
     /// requests repeat the parent's prefix. Such a session never forks.
     pub fork: Option<super::rlm_fork::ForkInheritance>,
+    /// Where a fork child's confirmations go: its parent's user (Claude
+    /// Code's `bubble` permission mode). The host supplies the channel; the
+    /// engine registers it only for a fork ([`Self::fork`]), so a plain
+    /// child keeps asking on its own surface.
+    pub confirmation_route: Option<crate::features::ConfirmationRouteFn>,
 }
 
 pub struct SessionEngine {
@@ -209,6 +214,9 @@ pub struct SessionEngine {
     /// Registered with the status sink: the features may ask the user
     /// while the engine lives.
     confirmation_surface: std::sync::Mutex<Option<crate::features::ConfirmationSurface>>,
+    /// A fork's route to its parent's user, registered for the engine's
+    /// life ([`SessionEngineConfig::confirmation_route`]).
+    _confirmation_route: Option<crate::features::ConfirmationRoute>,
     /// Where the features' notices for this session go (held for the
     /// engine's life; the registry holds it weakly): the engine's own
     /// admit-or-steer until the embedding installs its queue's.
@@ -1113,6 +1121,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             crate::agents::allows(definition, crate::agents::GatedTool::Agent)
         });
     let fork = config.fork.take();
+    let confirmation_route = config.confirmation_route.take();
     let system_prompt = match &fork {
         Some(fork) => fork.system_prompt.clone(),
         None => crate::prompts::system_prompt::build_system_prompt(
@@ -1768,6 +1777,11 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             crate::features::observe_wakeup_chain_end(crate::features::installed(), &context, end);
         }));
     }
+    // A fork bubbles its questions to its parent (Claude Code's fork agent
+    // is `permissionMode: "bubble"`); no other session does.
+    let confirmation_route = confirmation_route
+        .filter(|_| fork.is_some())
+        .map(|route| crate::features::route_confirmations(&feature_context.session_id, route));
     let engine = SessionEngine {
         session,
         skills: resources.skills,
@@ -1799,6 +1813,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         feature_context,
         feature_status_sink: std::sync::Mutex::new(None),
         confirmation_surface: std::sync::Mutex::new(None),
+        _confirmation_route: confirmation_route,
         feature_notice_sink: std::sync::Mutex::new(None),
         session_end,
         auth_notice_sink: std::sync::Mutex::new(None),

@@ -153,6 +153,7 @@ async fn engine_runs_tool_loop_and_persists() {
         queued_goal_context_purge: None,
         agent_definition: None,
         fork: None,
+        confirmation_route: None,
     })
     .await
     .unwrap();
@@ -274,6 +275,7 @@ async fn spawned_child_prompt_stamps_its_depth() {
         queued_goal_context_purge: None,
         agent_definition: None,
         fork: None,
+        confirmation_route: None,
     })
     .await
     .unwrap();
@@ -358,6 +360,7 @@ async fn oauth_creds_unlock_generic_mcp_gating_in_new_sessions() {
             queued_goal_context_purge: None,
             agent_definition: None,
             fork: None,
+            confirmation_route: None,
         }
     }
 
@@ -1069,6 +1072,7 @@ async fn create_session_appends_missing_resume_settings_rows() {
         queued_goal_context_purge: None,
         agent_definition: None,
         fork: None,
+        confirmation_route: None,
     })
     .await
     .unwrap();

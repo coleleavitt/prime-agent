@@ -6,7 +6,9 @@
 //! question answered elsewhere (another client, the daemon's timeout, an
 //! aborted run) closes its panel. A question that offers to remember its
 //! answer (`remember`, a permission rule) gets a third choice, "Yes, and
-//! don't ask again for <rule>", answered with `remember: true`.
+//! don't ask again for <rule>", answered with `remember: true`. A question
+//! a fork child bubbled up to this session (`agent`) names the fork above
+//! its action.
 
 use serde_json::Value;
 
@@ -30,6 +32,9 @@ pub(super) struct FeatureQuestion {
     pub(super) reason: String,
     /// What allowing it for good remembers; `None` offers yes or no only.
     pub(super) remember: Option<String>,
+    /// The agent asking, when it is not this session (a fork child's
+    /// question, bubbled up to its parent).
+    pub(super) agent: Option<String>,
 }
 
 /// The panel's plain allow.
@@ -74,6 +79,7 @@ pub(super) fn questions_of(status: &Value) -> Vec<FeatureQuestion> {
                 action: text("action").unwrap_or_default(),
                 reason: text("reason").unwrap_or_default(),
                 remember: text("remember").filter(|rule| !rule.trim().is_empty()),
+                agent: text("agent").filter(|agent| !agent.trim().is_empty()),
             })
         })
         .collect()
@@ -114,7 +120,11 @@ fn wrap(text: &str, max_lines: usize) -> Vec<String> {
 
 /// The panel's message for `question`.
 fn message(question: &FeatureQuestion) -> String {
-    let mut lines = wrap(&question.action, MAX_ACTION_LINES);
+    let mut lines = match &question.agent {
+        Some(agent) => wrap(&format!("{agent} asks:"), 1),
+        None => Vec::new(),
+    };
+    lines.extend(wrap(&question.action, MAX_ACTION_LINES));
     lines.push(String::new());
     lines.extend(wrap(&question.reason, 3));
     lines.join("\n")
@@ -216,6 +226,7 @@ mod tests {
             { "id": "", "action": "dropped: no id" },
             { "id": "confirm-2" },
             { "id": "confirm-3", "action": "Run `npm test`", "reason": "rule asks", "remember": "Bash(npm test *)" },
+            { "id": "confirm-4", "action": "Run `ls`", "reason": "rule asks", "agent": "forked" },
         ]});
         let expected = vec![
             FeatureQuestion {
@@ -223,18 +234,28 @@ mod tests {
                 action: "Run `rm -rf build`".to_string(),
                 reason: "hook asks".to_string(),
                 remember: None,
+                agent: None,
             },
             FeatureQuestion {
                 id: "confirm-2".to_string(),
                 action: String::new(),
                 reason: String::new(),
                 remember: None,
+                agent: None,
             },
             FeatureQuestion {
                 id: "confirm-3".to_string(),
                 action: "Run `npm test`".to_string(),
                 reason: "rule asks".to_string(),
                 remember: Some("Bash(npm test *)".to_string()),
+                agent: None,
+            },
+            FeatureQuestion {
+                id: "confirm-4".to_string(),
+                action: "Run `ls`".to_string(),
+                reason: "rule asks".to_string(),
+                remember: None,
+                agent: Some("forked".to_string()),
             },
         ];
         assert_eq!(questions_of(&status), expected);
@@ -254,6 +275,7 @@ mod tests {
             action: "x".repeat(PANEL_WIDTH * 8),
             reason: "policy".to_string(),
             remember: None,
+            agent: None,
         };
         let lines: Vec<String> = message(&question).lines().map(str::to_string).collect();
         assert_eq!(lines.len(), MAX_ACTION_LINES + 2);
@@ -265,6 +287,14 @@ mod tests {
         assert!(lines[MAX_ACTION_LINES - 1].ends_with("..."));
         assert_eq!(lines[MAX_ACTION_LINES], "");
         assert_eq!(lines[MAX_ACTION_LINES + 1], "policy");
+
+        // A bubbled question names the fork that asks.
+        let bubbled = FeatureQuestion {
+            action: "Run `ls`".to_string(),
+            agent: Some("forked".to_string()),
+            ..question
+        };
+        assert_eq!(message(&bubbled), "forked asks:\nRun `ls`\n\npolicy");
     }
 
     #[test]

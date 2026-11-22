@@ -157,6 +157,7 @@ async fn a_published_skill_is_callable_in_the_cell_that_published_it() {
         daemonless: true,
         agent_definition: None,
         fork: None,
+        confirmation_route: None,
         bash_notice_wake: None,
     })
     .await

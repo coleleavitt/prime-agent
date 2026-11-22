@@ -54,6 +54,15 @@ impl AgentSessionEngine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sink);
     }
 
+    /// Where a fork child's questions go: the session read here when one is
+    /// asked (`crate::parent_confirmation`).
+    pub(crate) fn set_confirmation_parent(
+        &self,
+        parent: crate::parent_confirmation::ParentSessionLookup,
+    ) {
+        *self.confirmation_parent.lock_or_recover() = Some(parent);
+    }
+
     pub(crate) fn set_feature_notice_sink(&self, sink: pa_core::features::FeatureNoticeSink) {
         *self.feature_notice_sink.lock_or_recover() = Some(sink);
     }

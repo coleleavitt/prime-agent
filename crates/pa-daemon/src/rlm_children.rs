@@ -938,6 +938,30 @@ impl SupervisorChildSessions {
         self.inner.identity.lock_or_recover().rlm_max_depth = max_depth;
     }
 
+    /// The name of this session's `agent="fork"` child whose live session is
+    /// `active_session_id`, as this registry names it: the label a bubbled
+    /// question carries (`ask_parent_confirmation`). `None` for a session
+    /// that is not a child here, or a child that is not a fork (its session
+    /// file carries no fork inheritance).
+    pub(crate) async fn fork_child_name(&self, active_session_id: &str) -> Option<String> {
+        let mut found = None;
+        for record in self.inner.children.lock().await.iter() {
+            let record = record.lock().await;
+            if record.active_session_id == active_session_id {
+                found = Some((record.session_name.clone(), record.session_file.clone()?));
+                break;
+            }
+        }
+        let (name, file) = found?;
+        tokio::task::spawn_blocking(move || {
+            pa_core::session_engine::rlm_fork::fork_inheritance_in_session_file(Path::new(&file))
+        })
+        .await
+        .ok()
+        .flatten()
+        .map(|_| name)
+    }
+
     /// Cancel one live child run: abort the worker's in-flight turn and
     /// claim the terminal notice. `false` for an unknown or settled id.
     pub async fn cancel_child_run(&self, child_id: &str) -> bool {

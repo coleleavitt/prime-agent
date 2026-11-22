@@ -1361,6 +1361,18 @@ impl SessionEngine for AgentSessionEngine {
         json!({ "maxDepth": max_depth, "source": source })
     }
 
+    fn fork_child_name<'a>(
+        &'a self,
+        active_session_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            match &self.children {
+                Some(children) => children.fork_child_name(active_session_id).await,
+                None => None,
+            }
+        })
+    }
+
     fn cancel_rlm_child<'a>(
         &'a self,
         child_id: &'a str,

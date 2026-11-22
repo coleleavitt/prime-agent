@@ -197,6 +197,7 @@ async fn turn_boundary_host_requests_round_trip_through_a_real_kernel() {
         queued_goal_context_purge: None,
         agent_definition: None,
         fork: None,
+        confirmation_route: None,
     })
     .await
     .expect("create_session");

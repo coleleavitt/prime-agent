@@ -5181,3 +5181,119 @@ async fn a_fork_child_starts_from_the_parents_request() {
         crate::session_engine::rlm_fork::REFORK_REFUSAL
     );
 }
+
+/// Claude Code's `bubble` (the fork agent's permission mode): a fork's
+/// question is published on the parent's confirmation status with the fork
+/// named, and the parent's answer settles the fork's waiting call, the
+/// offer to remember included. A plain child keeps asking on its own
+/// surface, which an in-process child does not have: refused, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_childs_question_goes_to_the_parents_user() {
+    use crate::features::{ConfirmationAnswer, confirm_offering, pending_confirmations};
+
+    let rig = TestRig::new().await;
+    rig.run_parent_turn("parent reply").await;
+    let provider = rig.catalog.provider("glm-5.3");
+    provider.push_text_turn("fork report");
+    provider.push_text_turn("plain report");
+    for (name, agent) in [("forked", Some("fork")), ("plain", None)] {
+        let mut kwargs = json!({ "name": name });
+        if let Some(agent) = agent {
+            kwargs["agent"] = json!(agent);
+        }
+        rig.engine
+            .rlm
+            .spawn_from_payload(&json!({ "prompt": "check the lane", "kwargs": kwargs }))
+            .await
+            .unwrap();
+    }
+    // The parent has a client: its status sink registers its surface.
+    let parent_session_id = rig.engine.feature_context.session_id.clone();
+    let statuses: Arc<Mutex<Vec<crate::features::FeatureStatus>>> = Arc::default();
+    rig.engine.set_feature_status_sink({
+        let statuses = Arc::clone(&statuses);
+        Arc::new(move |status| statuses.lock().unwrap().push(status))
+    });
+    let child_session = |name: &'static str| {
+        let host = rig.host.clone();
+        async move {
+            host.children()
+                .await
+                .into_iter()
+                .find(|record| record.session_name == name)
+                .map(|record| record.engine.feature_context.session_id.clone())
+                .unwrap()
+        }
+    };
+    let (fork_session, plain_session) =
+        (child_session("forked").await, child_session("plain").await);
+
+    let asking = tokio::spawn(async move {
+        confirm_offering(
+            &fork_session,
+            "Run `npm test`",
+            "a rule asks",
+            Some("Bash(npm test *)"),
+            std::time::Duration::from_secs(30),
+        )
+        .await
+    });
+    let request = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(request) = pending_confirmations(&parent_session_id).pop() {
+                break request;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the fork's question reaches the parent's surface");
+    assert_eq!(
+        (
+            request.action.as_str(),
+            request.reason.as_str(),
+            request.remember.as_deref(),
+            request.agent.as_deref()
+        ),
+        (
+            "Run `npm test`",
+            "a rule asks",
+            Some("Bash(npm test *)"),
+            Some("forked")
+        )
+    );
+    let published = statuses
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|status| status.feature == crate::features::CONFIRMATION_FEATURE)
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        published.line.as_deref(),
+        Some("waiting for your confirmation (forked): Run `npm test`")
+    );
+    assert_eq!(published.status["confirmations"][0]["agent"], "forked");
+    assert!(crate::features::answer_confirmation_remembering(
+        &parent_session_id,
+        &request.id,
+        true,
+        true
+    ));
+    assert_eq!(asking.await.unwrap(), ConfirmationAnswer::AllowedAlways);
+    assert!(pending_confirmations(&parent_session_id).is_empty());
+
+    assert_eq!(
+        confirm_offering(
+            &plain_session,
+            "Run `ls`",
+            "a rule asks",
+            None,
+            std::time::Duration::from_secs(5),
+        )
+        .await,
+        ConfirmationAnswer::Unavailable
+    );
+    assert!(pending_confirmations(&parent_session_id).is_empty());
+}

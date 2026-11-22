@@ -17,15 +17,21 @@
 //! they wait in the same per-session queue, publish under the status's
 //! `questions` key, and are answered by the same command with an `answer`
 //! object.
+//!
+//! A session may route its confirmations elsewhere ([`route_confirmations`]):
+//! a fork child's go to its parent's user (Claude Code's `bubble` permission
+//! mode), published on the parent's surface with the asking agent named
+//! ([`ConfirmationRequest::agent`]).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use super::FeatureFuture;
 use super::question::QuestionRequest;
 use super::status::{FeatureStatus, publish_feature_status};
 
@@ -51,6 +57,10 @@ pub struct ConfirmationRequest {
     /// `None` when the asker offers only yes or no.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remember: Option<String>,
+    /// The agent asking, when it is not the session that publishes the
+    /// question: a fork child whose question went to its parent's user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// How a confirmation ended.
@@ -101,9 +111,13 @@ impl PendingRequest {
     /// The session's status line while this item is the oldest pending.
     fn line(&self) -> String {
         match self {
-            PendingRequest::Confirmation(request) => {
-                format!("waiting for your confirmation: {}", request.action)
-            }
+            PendingRequest::Confirmation(request) => match &request.agent {
+                Some(agent) => format!(
+                    "waiting for your confirmation ({agent}): {}",
+                    request.action
+                ),
+                None => format!("waiting for your confirmation: {}", request.action),
+            },
             PendingRequest::Question(request) => request.line.clone(),
         }
     }
@@ -203,6 +217,80 @@ pub fn register_confirmation_surface(session_id: &str) -> ConfirmationSurface {
     }
 }
 
+/// Where a session's confirmations go instead of its own surface (a fork
+/// child's: its parent's user). Called with the question and the time left
+/// to answer it; `None` means the target could not be reached, and the
+/// question falls back to the session's own surface with the time left.
+pub type ConfirmationRouteFn = Arc<
+    dyn Fn(ConfirmationRequest, Duration) -> FeatureFuture<Option<ConfirmationAnswer>>
+        + Send
+        + Sync,
+>;
+
+type Routes = Mutex<HashMap<String, Weak<ConfirmationRouteInner>>>;
+
+/// The registered route; the registry holds it weakly, the guard strongly.
+struct ConfirmationRouteInner {
+    route: ConfirmationRouteFn,
+}
+
+fn routes() -> &'static Routes {
+    static ROUTES: OnceLock<Routes> = OnceLock::new();
+    ROUTES.get_or_init(Routes::default)
+}
+
+/// A session's confirmation route, registered while the guard lives
+/// ([`route_confirmations`]).
+#[must_use = "the route is withdrawn when the guard drops"]
+pub struct ConfirmationRoute {
+    session_id: String,
+    inner: Arc<ConfirmationRouteInner>,
+}
+
+impl std::fmt::Debug for ConfirmationRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfirmationRoute")
+            .field("session_id", &self.session_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for ConfirmationRoute {
+    fn drop(&mut self) {
+        let mut routes = routes().lock().unwrap_or_else(PoisonError::into_inner);
+        // A later registration replaced this one: leave it.
+        let ours = routes
+            .get(&self.session_id)
+            .is_some_and(|held| std::ptr::eq(held.as_ptr(), Arc::as_ptr(&self.inner)));
+        if ours {
+            routes.remove(&self.session_id);
+        }
+    }
+}
+
+/// Send `session_id`'s confirmations to `route` instead of its own surface
+/// while the returned guard lives; replaces an earlier route. The session's
+/// permission reviewer still answers first ([`confirm_offering`]).
+pub fn route_confirmations(session_id: &str, route: ConfirmationRouteFn) -> ConfirmationRoute {
+    let inner = Arc::new(ConfirmationRouteInner { route });
+    routes()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(session_id.to_string(), Arc::downgrade(&inner));
+    ConfirmationRoute {
+        session_id: session_id.to_string(),
+        inner,
+    }
+}
+
+fn route_of(session_id: &str) -> Option<Arc<ConfirmationRouteInner>> {
+    routes()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(session_id)
+        .and_then(Weak::upgrade)
+}
+
 /// Withdraws a pending question when its asker stops waiting (answered,
 /// timed out, or the action was aborted and the future dropped).
 struct Withdraw<'a> {
@@ -300,18 +388,60 @@ pub async fn confirm_offering(
         Some(super::PermissionReview::Deny(reason)) => return ConfirmationAnswer::Refused(reason),
         None => {}
     }
-    let request = PendingRequest::Confirmation(ConfirmationRequest {
+    let request = ConfirmationRequest {
         id: next_pending_id("confirm"),
         action: action.to_string(),
         reason: reason.to_string(),
         remember: remember.map(str::to_string),
-    });
-    match ask_pending(session_id, request, Some(timeout)).await {
+        agent: None,
+    };
+    route_or_ask(session_id, request, timeout).await
+}
+
+/// Put `request`, a question already reviewed where it was asked (a fork
+/// child's, bubbled up), to `session_id`'s user: through `session_id`'s own
+/// route when it has one, else on its surface. It gets a fresh id here, as
+/// ids are unique only within the process that made them.
+pub async fn ask_confirmation(
+    session_id: &str,
+    mut request: ConfirmationRequest,
+    timeout: Duration,
+) -> ConfirmationAnswer {
+    request.id = next_pending_id("confirm");
+    route_or_ask(session_id, request, timeout).await
+}
+
+/// The session's route, else (or when the route cannot reach its target)
+/// the session's own surface.
+async fn route_or_ask(
+    session_id: &str,
+    request: ConfirmationRequest,
+    timeout: Duration,
+) -> ConfirmationAnswer {
+    let started = Instant::now();
+    if let Some(route) = route_of(session_id) {
+        if let Some(answer) = (route.route)(request.clone(), timeout).await {
+            return answer;
+        }
+        tracing::debug!(
+            target: "pa_core::features",
+            session_id,
+            "confirmation route unreachable; asking on the session's own surface"
+        );
+    }
+    let left = timeout.saturating_sub(started.elapsed());
+    match ask_pending(
+        session_id,
+        PendingRequest::Confirmation(request),
+        Some(left),
+    )
+    .await
+    {
         Ok(Answer::Allow | Answer::Respond(_)) => ConfirmationAnswer::Allowed,
         Ok(Answer::AllowAlways) => ConfirmationAnswer::AllowedAlways,
         Ok(Answer::Deny) => ConfirmationAnswer::Denied,
         Err(Unanswered::Unavailable) => ConfirmationAnswer::Unavailable,
-        Err(Unanswered::TimedOut(timeout)) => ConfirmationAnswer::TimedOut(timeout),
+        Err(Unanswered::TimedOut(_)) => ConfirmationAnswer::TimedOut(timeout),
     }
 }
 
@@ -598,5 +728,53 @@ mod tests {
         asking.abort();
         let _ = asking.await;
         assert!(pending_confirmations(session).is_empty());
+    }
+    #[tokio::test]
+    async fn a_routed_session_asks_through_its_route_and_falls_back_when_unreachable() {
+        let (routed, target) = ("confirm-routed", "confirm-route-target");
+        let _target_surface = register_confirmation_surface(target);
+        let _routed_surface = register_confirmation_surface(routed);
+        let reachable = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let route = route_confirmations(routed, {
+            let reachable = Arc::clone(&reachable);
+            Arc::new(move |mut request, timeout| {
+                let reachable = reachable.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    if !reachable {
+                        return None;
+                    }
+                    request.agent.get_or_insert_with(|| "worker".to_string());
+                    Some(ask_confirmation(target, request, timeout).await)
+                })
+            })
+        });
+        let asking = tokio::spawn(confirm(routed, "Run `x`", "why", Duration::from_secs(30)));
+        let request = loop {
+            if let Some(request) = pending_confirmations(target).pop() {
+                break request;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(request.agent.as_deref(), Some("worker"));
+        assert!(pending_confirmations(routed).is_empty());
+        assert!(answer_confirmation(target, &request.id, false));
+        assert_eq!(asking.await.unwrap(), ConfirmationAnswer::Denied);
+
+        // An unreachable target: the session's own surface asks.
+        reachable.store(false, Ordering::SeqCst);
+        let asking = tokio::spawn(confirm(routed, "Run `y`", "why", Duration::from_secs(30)));
+        let request = loop {
+            if let Some(request) = pending_confirmations(routed).pop() {
+                break request;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!((request.action.as_str(), request.agent), ("Run `y`", None));
+        assert!(answer_confirmation(routed, &request.id, true));
+        assert_eq!(asking.await.unwrap(), ConfirmationAnswer::Allowed);
+
+        // Without the route the session asks on its own surface again.
+        drop(route);
+        assert!(route_of(routed).is_none());
     }
 }
