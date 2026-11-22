@@ -100,6 +100,7 @@ pub enum EndReason {
     NewConversation,
     WakeupCancelled,
     ChainEnded,
+    StartInterrupted,
     NoLooks,
     Unread,
     FlagOff,
@@ -122,6 +123,7 @@ impl EndReason {
             EndReason::NewConversation => "new_conversation",
             EndReason::WakeupCancelled => "wakeup_cancelled",
             EndReason::ChainEnded => "chain_ended",
+            EndReason::StartInterrupted => "start_interrupted",
             EndReason::NoLooks => "no_looks",
             EndReason::Unread => "unread",
             EndReason::FlagOff => "flag_off",
@@ -148,6 +150,9 @@ impl EndReason {
             EndReason::ChainEnded => {
                 "its check-ins were replaced. Starting a /loop or another wake-up does that"
                     .to_string()
+            }
+            EndReason::StartInterrupted => {
+                "its start was interrupted. Type /steward again to start again".to_string()
             }
             EndReason::NoLooks => format!(
                 "for {MAX_PASSES_WITHOUT_LOOK} passes in a row the watch's own looks between them could not tell whether anything had changed, so each pass cost a turn. Most likely a read by gh or git fails: `gh pr checks {pr}` and `git rev-parse HEAD` show which"
@@ -288,6 +293,13 @@ impl Watch {
             pins,
             ended: None,
         }
+    }
+
+    /// The run the watch started in is still going and has not armed its
+    /// check-in: an interrupt now interrupts the start.
+    #[must_use]
+    pub fn starting(&self) -> bool {
+        self.looks == 1 && self.pass_in_run && !self.wakeup_armed
     }
 
     /// Whether the watch still holds (not ended).

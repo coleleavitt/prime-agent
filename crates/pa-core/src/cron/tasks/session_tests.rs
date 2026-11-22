@@ -198,9 +198,9 @@ fn loop_commands_schedule_on_the_host() {
     );
 }
 
-/// The chain observer hears a user interrupt only when it cancelled a
-/// pending wake-up or a fired one was running (Claude Code emits its
-/// signal only then), and a `/loop` that takes the wake-ups over.
+/// The chain observer hears every user interrupt, and whether it cancelled
+/// a pending wake-up or a fired one was running (Claude Code emits its
+/// cancel signal only then), and a `/loop` that takes the wake-ups over.
 #[test]
 fn the_chain_observer_hears_interrupts_that_cancel_and_loops_that_take_over() {
     let (tasks, now) = tasks(TaskFlags::default());
@@ -210,7 +210,7 @@ fn the_chain_observer_hears_interrupts_that_cancel_and_loops_that_take_over() {
         let heard = Arc::clone(&heard);
         Arc::new(move |end| heard.lock().unwrap().push(end))
     });
-    // Nothing pending: an interrupt is not a chain end.
+    // Nothing pending: an interrupt that cancelled nothing.
     assert_eq!(tasks.user_abort(), 0);
     // A pending wake-up the interrupt cancels.
     host::schedule_wakeup(
@@ -237,8 +237,9 @@ fn the_chain_observer_hears_interrupts_that_cancel_and_loops_that_take_over() {
     assert_eq!(
         *heard.lock().unwrap(),
         vec![
-            ChainEnd::UserAbort,
-            ChainEnd::UserAbort,
+            ChainEnd::UserAbort { cancelled: false },
+            ChainEnd::UserAbort { cancelled: true },
+            ChainEnd::UserAbort { cancelled: true },
             ChainEnd::LoopCommand,
             ChainEnd::LoopCommand,
         ]

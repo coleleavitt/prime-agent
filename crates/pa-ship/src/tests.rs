@@ -597,7 +597,7 @@ fn an_interrupt_that_cancels_the_check_in_ends_the_watch_at_once() {
     // tells the features before the interrupted run settles.
     fixture
         .feature
-        .on_wakeup_chain_end(&fixture.context, ChainEnd::UserAbort);
+        .on_wakeup_chain_end(&fixture.context, ChainEnd::UserAbort { cancelled: true });
     fixture.feature.shared.run_ended(&fixture.context);
     assert_eq!(
         fixture.feature.shared.status(&fixture.context)["ended"],
@@ -665,5 +665,36 @@ fn eight_passes_whose_background_looks_compared_nothing_end_the_watch() {
     }
     assert_eq!(reasons, [vec!["active"; 8], vec!["no_looks"]].concat());
     assert_eq!(fixture.ended_reasons(), vec!["no_looks"]);
+    fixture.assert_catalogued();
+}
+
+#[test]
+fn an_interrupt_of_the_start_ends_the_watch_as_start_interrupted() {
+    let fixture = fixture("ship-start-interrupted", "notes.md");
+    fixture.start();
+    // Esc during the /steward turn, before it armed the check-in: the cron
+    // book had nothing to cancel.
+    fixture
+        .feature
+        .on_wakeup_chain_end(&fixture.context, ChainEnd::UserAbort { cancelled: false });
+    fixture.feature.shared.run_ended(&fixture.context);
+    assert_eq!(
+        fixture.feature.shared.status(&fixture.context)["ended"],
+        json!("start_interrupted")
+    );
+
+    // Once the start's run is over, an interrupt of a later turn with
+    // nothing to cancel leaves the watch alone.
+    fixture.start();
+    fixture.arm(&binding().wake_prompt());
+    fixture.feature.shared.run_ended(&fixture.context);
+    fixture
+        .feature
+        .on_wakeup_chain_end(&fixture.context, ChainEnd::UserAbort { cancelled: false });
+    assert_eq!(
+        fixture.feature.shared.status(&fixture.context)["watching"],
+        json!(true)
+    );
+    assert_eq!(fixture.ended_reasons(), vec!["start_interrupted"]);
     fixture.assert_catalogued();
 }

@@ -40,9 +40,12 @@ pub type TaskClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 /// its `/steward` watch ends on).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChainEnd {
-    /// The user interrupted a turn while a wake-up was pending or a fired
-    /// one was running: the interrupt cancelled it (Esc, Ctrl+C).
-    UserAbort,
+    /// The user interrupted a turn (Esc, Ctrl+C). `cancelled` is true when
+    /// a wake-up was pending or a fired one was running, so the interrupt
+    /// cancelled it (Claude Code emits its cancel signal only then); false
+    /// when the chain had nothing to cancel (Claude Code's start-turn abort
+    /// listener still hears it).
+    UserAbort { cancelled: bool },
     /// A `/loop` the user ran took over the session's wake-ups.
     LoopCommand,
 }
@@ -296,17 +299,17 @@ impl SessionTasks {
         self.with_book(|book, _, _| book.stop_loops())
     }
 
-    /// The user interrupted a turn: pending self-paced wake-ups end. When
-    /// one was pending or a fired one was running, the chain observer hears
-    /// [`ChainEnd::UserAbort`] (Claude Code emits its signal only then).
+    /// The user interrupted a turn: pending self-paced wake-ups end. The
+    /// chain observer hears [`ChainEnd::UserAbort`], saying whether a
+    /// wake-up was pending or a fired one was running.
     pub fn user_abort(&self) -> usize {
         let (cancelled, ticking) = self.with_book(|book, _, _| {
             let ticking = book.has_tick_in_flight();
             (book.user_abort(), ticking)
         });
-        if cancelled > 0 || ticking {
-            self.chain_ended(ChainEnd::UserAbort);
-        }
+        self.chain_ended(ChainEnd::UserAbort {
+            cancelled: cancelled > 0 || ticking,
+        });
         cancelled
     }
 
