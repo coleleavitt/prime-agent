@@ -320,7 +320,10 @@ TUI panel shows "<fork> asks:"); answering it on the parent settles the fork's c
 saved by the fork's own `pa-permissions` state as for its own question. The resident in-process host routes in
 process (`ask_confirmation` on the parent); a daemon fork's worker sends `ask_parent_confirmation` (capability
 `parent_confirmation`) to its parent's worker, which names the fork from its own roster and refuses any other
-session; an unreachable parent leaves the question to the fork's own surface. Plain children ask on their own.
+session; an unreachable parent leaves the question to the fork's own surface. Plain children ask on their own. A fork starts in
+its parent's permission mode at spawn (`ForkInheritance::permission_mode`, `features::
+session_inherited_permission_mode`, `pa-permissions` `SessionState::inherit_parent_mode`), Claude Code's bubble mode
+inheritance.
 
 Open:
 - Two in-process RLM hosts: the resident guest's `rlm_in_process::InProcessRlmHost` (children run through the

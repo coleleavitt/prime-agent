@@ -936,3 +936,45 @@ fn an_agents_permission_mode_only_narrows() {
     state.narrow_to_agent_mode("acceptEdits");
     assert_eq!(state.mode(), PermissionMode::Plan);
 }
+
+/// Claude Code's `bubble` agent runs in its parent's mode: a fork starts in
+/// the mode its parent had when it forked. With the `ask` fallback an edit
+/// asks in `default` (refused here: no surface), runs in a fork of a parent
+/// in `acceptEdits`, and is refused in a fork of a parent in `plan`.
+#[tokio::test]
+async fn a_fork_starts_in_its_parents_mode() {
+    let tree = Tree::new();
+    tree.user(&json!({ "fallback": "ask" }));
+    let edit = host("file.edit", json!({ "path": "src/a.rs" }));
+    let review = |session_id: &'static str, inherited: Option<&str>| {
+        pa_core::features::set_session_inherited_permission_mode(
+            session_id,
+            inherited.map(str::to_string),
+        );
+        let (feature, context) = feature(&tree, session_id);
+        let edit = edit.clone();
+        async move {
+            let verdict = feature.review_host_request(&context, &edit).await;
+            (
+                verdict,
+                pa_core::features::session_permission_mode(session_id),
+            )
+        }
+    };
+    let (plain, plain_mode) = review("permissions-not-a-fork", None).await;
+    assert!(matches!(plain, FeatureVerdict::Block(_)), "{plain:?}");
+    assert_eq!(plain_mode, "default");
+    assert_eq!(
+        review("permissions-fork-accept", Some("acceptEdits")).await,
+        (FeatureVerdict::Allow, "acceptEdits".to_string())
+    );
+    let (in_plan, mode_in_plan) = review("permissions-fork-plan", Some("plan")).await;
+    assert!(matches!(in_plan, FeatureVerdict::Block(_)), "{in_plan:?}");
+    assert_eq!(mode_in_plan, "plan");
+    let (default_fork, default_mode) = review("permissions-fork-default", Some("default")).await;
+    assert!(
+        matches!(default_fork, FeatureVerdict::Block(_)),
+        "{default_fork:?}"
+    );
+    assert_eq!(default_mode, "default");
+}

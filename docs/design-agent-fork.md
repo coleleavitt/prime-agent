@@ -423,9 +423,7 @@ session that is not its fork child, so a session cannot label a question as anot
 - MCP project-server approvals: a child never asks them (`ask_project_mcp_approvals`).
 - Bubbling for plain children or typed agents (`permissionMode` in a definition is not mapped to
   routing).
-- Claude Code's mode inheritance for bubble (a parent in `plan`/`dontAsk`/`acceptEdits`/
-  `bypassPermissions`/`auto` hands its mode to the fork): how a child's `pa-permissions` mode
-  relates to its parent's is unchanged here and was not examined.
+- The print runtime's inline host (refuses forks).
 
 ### 6.6 Implementation and tests
 
@@ -462,3 +460,28 @@ session that is not its fork child, so a session cannot label a question as anot
   question reaches the parent. Needs the sandbox kernel venv (skips without one).
 - pa-tui `session_ui/feature_confirm.rs`: `agent` parsed, "<agent> asks:" above the action.
 - The print runtime's inline host (refuses forks).
+
+### 6.7 The fork's permission mode
+
+Claude Code's `Hi` (6.1) keeps a parent's `bypassPermissions`/`acceptEdits`/`auto`/`plan` for a
+bubble child and hands it a parent's `plan`/`dontAsk`; a parent in `default` leaves the child in
+`"bubble"`, which checks like `default`. Every case comes to "the fork runs in its parent's
+mode" (prime-agent has no `auto`). Port:
+
+- `ForkSource::seed` records the parent's mode as its permissions feature last published it
+  (`features::session_permission_mode`; `default` when none is installed) in the seed and the fork
+  entry (`ForkInheritance::permission_mode`, additive, absent in older files). Both hosts read the
+  entry into `SessionEngineConfig::fork`.
+- `create_session` publishes it as the session fact `session_inherited_permission_mode`.
+- `pa-permissions` starts the session in it (`SessionState::inherit_parent_mode`) before an agent
+  definition's narrowing; a `bypassPermissions` this session's settings disable is not taken.
+- Tests: `pa-permissions` `tests::a_fork_starts_in_its_parents_mode` (with the `ask` fallback an
+  edit asks and is refused without a surface in `default`, runs in a fork of a parent in
+  `acceptEdits`, is refused in a fork of a parent in `plan`, whose mode fact reads `plan`; fails
+  without the change: the `acceptEdits` fork's edit is refused), the in-process fork test (the
+  fork's inherited fact is the parent's `acceptEdits`, a plain child has none), and the
+  `rlm_fork` seed test (the mode round-trips through the fork entry the daemon worker reads).
+
+Difference from Claude Code: its child re-derives the mode from the parent's live state on every
+check, so a parent's later mode change reaches a running fork; here the fork takes the mode at
+spawn and changes it on its own afterwards (a daemon fork is another process).

@@ -132,6 +132,25 @@ impl SessionState {
         Ok(())
     }
 
+    /// Start in the mode the parent session had when it forked this one
+    /// (Claude Code's `bubble` agent, `Hi`): a fork runs in its parent's
+    /// mode, whichever it is: `acceptEdits`, `plan`, `bypassPermissions`
+    /// and `dontAsk` are kept, and a parent in `default` leaves the fork in
+    /// `default` with its questions bubbling up. A `bypassPermissions` this
+    /// session's settings disable, or an unknown name, keeps the session's
+    /// own mode.
+    pub fn inherit_parent_mode(&mut self, parent: &str) {
+        let Some(mode) = PermissionMode::parse(parent) else {
+            return;
+        };
+        if mode == PermissionMode::BypassPermissions && self.settings.bypass_disabled {
+            return;
+        }
+        self.mode = mode;
+        self.mode_chosen = true;
+        self.rebuild();
+    }
+
     /// Take an agent definition's `permissionMode` (Claude Code's
     /// spelling) when it narrows the current mode; a wider or unknown one
     /// is ignored.

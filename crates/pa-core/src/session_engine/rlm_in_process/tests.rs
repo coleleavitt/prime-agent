@@ -5193,6 +5193,12 @@ async fn a_fork_childs_question_goes_to_the_parents_user() {
 
     let rig = TestRig::new().await;
     rig.run_parent_turn("parent reply").await;
+    // The parent runs in `acceptEdits` (its permissions feature records it):
+    // the fork starts in that mode, Claude Code's `bubble` agent.
+    crate::features::set_session_permission_mode(
+        &rig.engine.feature_context.session_id,
+        "acceptEdits",
+    );
     let provider = rig.catalog.provider("glm-5.3");
     provider.push_text_turn("fork report");
     provider.push_text_turn("plain report");
@@ -5227,6 +5233,13 @@ async fn a_fork_childs_question_goes_to_the_parents_user() {
     };
     let (fork_session, plain_session) =
         (child_session("forked").await, child_session("plain").await);
+    assert_eq!(
+        (
+            crate::features::session_inherited_permission_mode(&fork_session),
+            crate::features::session_inherited_permission_mode(&plain_session),
+        ),
+        (Some("acceptEdits".to_string()), None)
+    );
 
     let asking = tokio::spawn(async move {
         confirm_offering(

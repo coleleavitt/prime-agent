@@ -140,6 +140,13 @@ impl PermissionsFeature {
                 .or_insert_with(|| {
                     let (paths, trusted) = (self.resolver)(context);
                     let mut state = SessionState::new(paths, trusted);
+                    // A fork starts in its parent's mode (Claude Code's
+                    // `bubble` agent).
+                    if let Some(parent) =
+                        pa_core::features::session_inherited_permission_mode(&context.session_id)
+                    {
+                        state.inherit_parent_mode(&parent);
+                    }
                     // An agent definition's `permissionMode` narrows the
                     // session's mode; it never widens it.
                     if let Some(declared) =

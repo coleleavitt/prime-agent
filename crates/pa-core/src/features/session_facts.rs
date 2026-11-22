@@ -20,6 +20,7 @@ struct Facts {
     permission_mode: Option<String>,
     /// The `permissionMode` the session's agent definition declares.
     agent_permission_mode: Option<String>,
+    inherited_permission_mode: Option<String>,
     /// The permissions feature asks before some commands run (an `ask`
     /// rule, or the `ask` fallback).
     permission_prompts: bool,
@@ -169,6 +170,24 @@ pub fn session_agent_permission_mode(session_id: &str) -> Option<String> {
         .facts
         .get(session_id)
         .and_then(|facts| facts.agent_permission_mode.clone())
+}
+
+/// Record the permission mode session `session_id` inherits from the
+/// parent it was forked from (an `rlm.spawn(agent="fork")` child, Claude
+/// Code's `bubble` agent): the parent's mode when it forked, in Claude
+/// Code's spelling. The permissions feature starts the session in it.
+pub fn set_session_inherited_permission_mode(session_id: &str, mode: Option<String>) {
+    update(session_id, |facts| facts.inherited_permission_mode = mode);
+}
+
+/// The permission mode session `session_id` inherits from its parent, if
+/// it is a fork.
+#[must_use]
+pub fn session_inherited_permission_mode(session_id: &str) -> Option<String> {
+    registry()
+        .facts
+        .get(session_id)
+        .and_then(|facts| facts.inherited_permission_mode.clone())
 }
 
 /// Record whether session `session_id`'s permissions ask before some

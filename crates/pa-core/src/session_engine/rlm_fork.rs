@@ -47,6 +47,12 @@ pub struct ForkInheritance {
     /// was sent with (`None`: unknown, the child's own default applies).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_retention: Option<CacheRetention>,
+    /// The parent's permission mode when it forked (Claude Code's
+    /// spelling): the fork runs in it, as Claude Code's `bubble` agent runs
+    /// in its parent's mode. `None` in a file written before this was
+    /// recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 }
 
 /// What a fork spawn hands its host: the parent's file and what the child
@@ -56,6 +62,7 @@ pub struct RlmForkSeed {
     pub parent_session_file: PathBuf,
     pub system_prompt: String,
     pub cache_retention: Option<CacheRetention>,
+    pub permission_mode: Option<String>,
 }
 
 impl RlmForkSeed {
@@ -66,6 +73,7 @@ impl RlmForkSeed {
             system_prompt: self.system_prompt.clone(),
             parent_session_file: self.parent_session_file.display().to_string(),
             cache_retention: self.cache_retention,
+            permission_mode: self.permission_mode.clone(),
         }
     }
 }
@@ -281,6 +289,9 @@ impl ForkSource {
             parent_session_file: file,
             system_prompt: self.system_prompt.clone(),
             cache_retention: recorded_cache_retention(&self.session_id),
+            // The mode the parent's permissions feature recorded (`default`
+            // when none is installed or it has not decided yet).
+            permission_mode: Some(crate::features::session_permission_mode(&self.session_id)),
         })
     }
 }
@@ -332,6 +343,7 @@ mod tests {
             parent_session_file: parent.get_session_file().unwrap().to_path_buf(),
             system_prompt: "the parent's prompt".into(),
             cache_retention: Some(CacheRetention::Long),
+            permission_mode: Some("acceptEdits".into()),
         };
         let child_dir = dir.path().join("child");
         let file = seed_fork_session(&seed, dir.path(), &child_dir, 1, None).unwrap();

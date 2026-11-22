@@ -793,6 +793,7 @@ async fn a_fork_child_is_created_over_a_copy_of_the_parents_conversation() {
         parent_session_file: parent.get_session_file().unwrap().to_path_buf(),
         system_prompt: "the parent's system prompt".to_string(),
         cache_retention: None,
+        permission_mode: None,
     };
     let mut request = spawn_request("forked", "check the lane");
     request.fork = Some(seed.clone());

@@ -700,6 +700,15 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             .as_ref()
             .and_then(|definition| definition.permission_mode.clone()),
     );
+    // A fork runs in the mode its parent had when it forked (Claude Code's
+    // `bubble` agent takes its parent's mode).
+    crate::features::set_session_inherited_permission_mode(
+        &session_id,
+        config
+            .fork
+            .as_ref()
+            .and_then(|fork| fork.permission_mode.clone()),
+    );
     crate::features::set_session_skill_hooks(
         &session_id,
         visible_skills
