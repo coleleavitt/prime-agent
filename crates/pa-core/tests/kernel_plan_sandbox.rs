@@ -339,7 +339,7 @@ async fn a_busy_kernel_refuses_the_toggle_and_keeps_running() {
         let manager = manager.clone();
         let signal = signal.clone();
         let code = format!(
-            "import time\nopen({:?}, 'w').close()\ntime.sleep(60)",
+            "# pa: allow-sleep\nimport time\nopen({:?}, 'w').close()\ntime.sleep(60)",
             started.display().to_string()
         );
         tokio::spawn(async move {

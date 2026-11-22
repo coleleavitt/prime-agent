@@ -24,7 +24,7 @@ fn kernel_python() -> Option<PathBuf> {
 }
 
 /// A cell that swallows every interrupt: only a kill stops it.
-const UNRESPONSIVE_CELL: &str = "import time\nwhile True:\n    try:\n        time.sleep(0.05)\n    except BaseException:\n        pass\n";
+const UNRESPONSIVE_CELL: &str = "# pa: allow-sleep\nimport time\nwhile True:\n    try:\n        time.sleep(0.05)\n    except BaseException:\n        pass\n";
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -137,7 +137,7 @@ async fn a_cell_that_honors_the_timeout_interrupt_keeps_the_kernel_state() {
     let harness = Harness::new(python, Some(1_500));
     harness.run("x = 41", None).await.unwrap();
     let (text, details, _) = harness
-        .run("import time\ntime.sleep(120)", None)
+        .run("# pa: allow-sleep\nimport time\ntime.sleep(120)", None)
         .await
         .unwrap();
     assert_eq!(

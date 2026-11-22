@@ -81,7 +81,7 @@ async fn async_cell_past_the_budget_is_detached_and_settles_ok() {
     let started = Instant::now();
     let result = manager
         .execute(
-            "import asyncio\nawait asyncio.sleep(60)\n'done'",
+            "# pa: allow-sleep\nimport asyncio\nawait asyncio.sleep(60)\n'done'",
             ExecuteOptions {
                 auto_background_ms: Some(500),
                 ..ExecuteOptions::default()
@@ -272,7 +272,7 @@ async fn a_cell_that_cannot_move_is_interrupted_at_its_time_limit() {
 
     let result = manager
         .execute(
-            "import time\ntime.sleep(30)",
+            "# pa: allow-sleep\nimport time\ntime.sleep(30)",
             ExecuteOptions {
                 auto_background_ms: Some(300),
                 cell_timeout_ms: Some(1_000),
@@ -357,7 +357,7 @@ async fn the_limit_interrupts_a_cell_its_own_move_cannot_reach() {
 
     let result = manager
         .execute(
-            "import time\ntime.sleep(30)",
+            "# pa: allow-sleep\nimport time\ntime.sleep(30)",
             ExecuteOptions {
                 cell_timeout_ms: Some(500),
                 ..ExecuteOptions::default()

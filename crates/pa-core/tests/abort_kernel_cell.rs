@@ -59,7 +59,7 @@ impl Drop for EnvOverride {
 /// beyond the abort budget, then writes `finished` (must never exist after the abort settled).
 fn wedge_cell(started: &Path, finished: &Path) -> String {
     format!(
-        "open({started:?}, \"w\").write(\"started\")\nimport time\ntime.sleep(120)\nopen({finished:?}, \"w\").write(\"finished\")\nprint(\"cell completed\")",
+        "# pa: allow-sleep\nopen({started:?}, \"w\").write(\"started\")\nimport time\ntime.sleep(120)\nopen({finished:?}, \"w\").write(\"finished\")\nprint(\"cell completed\")",
         started = started.display().to_string(),
         finished = finished.display().to_string(),
     )

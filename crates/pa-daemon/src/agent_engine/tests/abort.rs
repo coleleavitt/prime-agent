@@ -610,7 +610,7 @@ fn abort_in_flight_turn_cancels_a_running_kernel_cell() {
                         {"type": "text", "text": "Running the wedge cell."},
                         {"type": "toolCall", "name": "python_repl", "id": "toolu_wedge01",
                          "arguments": {"code":
-                            "import time\nopen('wedge-started', 'w').write('1')\ntime.sleep(300)\nopen('wedge-finished', 'w').write('1')\nprint('cell completed')"}}
+                            "# pa: allow-sleep\nimport time\nopen('wedge-started', 'w').write('1')\ntime.sleep(300)\nopen('wedge-finished', 'w').write('1')\nprint('cell completed')"}}
                     ]},
                     {"content": [{"type": "text", "text": "The cell completed."}]}
                 ]
@@ -654,9 +654,11 @@ fn abort_in_flight_turn_cancels_a_running_kernel_cell() {
             );
         })
     };
-    // The cell started (bounded by the kernel boot).
+    // The cell started (bounded by the kernel boot). A run that ended
+    // first (the cell refused or failed before writing the marker) can
+    // never start it: report that now instead of waiting out the deadline.
     let deadline = std::time::Instant::now() + std::time::Duration::from_mins(3);
-    while !marker.exists() && std::time::Instant::now() < deadline {
+    while !marker.exists() && !runner.is_finished() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     if !marker.exists() {

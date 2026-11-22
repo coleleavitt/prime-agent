@@ -1198,18 +1198,20 @@ mod tests {
     /// run stops, the boundary compacts, and the held turn runs as the post-compaction turn.
     #[tokio::test]
     async fn threshold_hold_mints_before_the_compaction_and_runs_after() {
-        // A small output budget keeps the 24k window's combined input+output
-        // ceiling satisfiable (threshold 17_904 = window - 2_000 budget - 4_096
-        // estimate floor). The window sits mid-range (about 20k to 30k pass
-        // with today's system prompt), so a prompt change of a few hundred
-        // tokens does not move the crossing.
+        // A small output budget keeps the 32k window's combined input+output
+        // ceiling satisfiable (threshold 25_904 = window - 2_000 budget - 4_096
+        // estimate floor). The window sits mid-range (about 26k to 40k pass
+        // with the 2026-11-21 system prompt), so a prompt change of a few
+        // hundred tokens does not move the crossing. Below the range the
+        // post-compaction turn re-crosses the threshold (the system prompt and
+        // the session context row alone fill it); above it nothing crosses.
         let mut model_script = script(
             &json!([
                 "crossing reply",
                 "the compaction summary",
                 "continuation reply",
             ]),
-            24_000,
+            32_000,
         );
         model_script["maxTokens"] = json!(2_000);
         let bed = goal_bed_with_resumed_goal(
