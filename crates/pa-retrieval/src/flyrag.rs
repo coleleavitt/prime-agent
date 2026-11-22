@@ -173,13 +173,22 @@ impl FlyRagReranker {
     pub fn save_to_file(&self, path: &Path) -> Result<()> {
         let parent = path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(parent)?;
-        let tmp = path.with_extension("json.tmp");
-        {
-            let f = std::fs::File::create(&tmp)?;
-            self.save(f)?;
+        // Every session worker keeps its own reranker over the same state
+        // file and saves it at each agent stop, so two processes save at
+        // once. One shared temp name let the second `File::create`
+        // truncate the first writer's temp and the first rename take it
+        // away, leaving the second rename with ENOENT (2026-11-22 09:10:56,
+        // two workers' agent stops 11 ms apart). A temp of its own per
+        // save keeps each write whole; the last rename wins.
+        let tmp = unique_temp_path(path);
+        let written = std::fs::File::create(&tmp)
+            .map_err(crate::RetrievalError::from)
+            .and_then(|file| self.save(file))
+            .and_then(|()| std::fs::rename(&tmp, path).map_err(crate::RetrievalError::from));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        written
     }
 
     /// Introspect the learned weights of one memory.
@@ -434,6 +443,17 @@ impl Reranker for FlyRagReranker {
     fn len(&self) -> usize {
         self.bm25.len()
     }
+}
+
+/// A sibling temp path for one save of `path`, unique across the processes
+/// and threads that save it (`<name>.<pid>.<n>.tmp`).
+fn unique_temp_path(path: &Path) -> std::path::PathBuf {
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let save = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map_or_else(|| "state".into(), |name| name.to_string_lossy());
+    path.with_file_name(format!("{name}.{}.{save}.tmp", std::process::id()))
 }
 
 /// flyrag's learned term for the union of a document's touched units
@@ -748,6 +768,67 @@ mod tests {
             r.doc_weights(&a.ranked[0].id),
             back.doc_weights(&a.ranked[0].id)
         );
+    }
+
+    /// Two workers save the shared state file at once (each session worker
+    /// holds its own reranker). A save must not write through, or rename
+    /// away, a temp file another writer is still filling: with one shared
+    /// temp name the other writer's rename failed with ENOENT.
+    #[test]
+    fn a_save_leaves_another_writers_temp_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retrieval_state.json");
+        // Another process's save in flight, at the name every save used.
+        let other = path.with_extension("json.tmp");
+        std::fs::write(&other, "another writer, mid-save").unwrap();
+
+        seeded(5).save_to_file(&path).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&other).unwrap(),
+            "another writer, mid-save"
+        );
+        assert!(FlyRagReranker::load_from_file(&path).unwrap().is_some());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| {
+                name.to_string_lossy().ends_with(".tmp") && *name != *"retrieval_state.json.tmp"
+            })
+            .collect();
+        assert_eq!(
+            leftovers,
+            Vec::<std::ffi::OsString>::new(),
+            "a finished save leaves no temp file"
+        );
+    }
+
+    /// Concurrent saves of one path all succeed and leave a whole file.
+    #[test]
+    fn concurrent_saves_of_one_path_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retrieval_state.json");
+        let reranker = std::sync::Arc::new(seeded(5));
+        let savers: Vec<_> = (0..4)
+            .map(|_| {
+                let (reranker, path) = (std::sync::Arc::clone(&reranker), path.clone());
+                std::thread::spawn(move || {
+                    (0..25)
+                        .map(|_| {
+                            reranker
+                                .save_to_file(&path)
+                                .map_err(|error| error.to_string())
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for saver in savers {
+            for outcome in saver.join().unwrap() {
+                assert_eq!(outcome, Ok(()));
+            }
+        }
+        assert!(FlyRagReranker::load_from_file(&path).unwrap().is_some());
     }
 
     #[test]
