@@ -28,6 +28,7 @@
 use std::fs;
 use std::path::Path;
 
+use pa_core::refinement::history_log::rotated_history_path;
 use pa_ledger::HARNESS_STATE_FILE_NAME;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -184,8 +185,13 @@ pub fn backfill_once(harness_dir: &Path) -> anyhow::Result<()> {
 fn collect_fingerprints(harness_dir: &Path) -> std::collections::HashMap<String, Vec<String>> {
     let mut joins: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    for file_name in ["refinement_history.jsonl", "local_refinement_history.jsonl"] {
-        let path = harness_dir.join(file_name);
+    let local = harness_dir.join("local_refinement_history.jsonl");
+    for path in [
+        harness_dir.join("refinement_history.jsonl"),
+        // The local mirror's rotated generation is older than the file.
+        rotated_history_path(&local),
+        local,
+    ] {
         let Ok(body) = fs::read(&path) else {
             continue;
         };
@@ -386,6 +392,12 @@ mod tests {
             r#"{"id":"r1","ravo":{"missedCriteria":["failure:cafe"]},"appliedEdits":[{"id":"mem_b","kind":"memory","action":"update","applied":true}]}
 "#,
         );
+        // The rotated generation of the mirror is read too.
+        write(
+            &harness.join("local_refinement_history.jsonl.1"),
+            r#"{"id":"r0","ravo":{"missedCriteria":["failure:beef"]},"appliedEdits":[{"id":"mem_b","kind":"memory","action":"update","applied":true}]}
+"#,
+        );
         backfill_once(harness).unwrap();
         let state: Value =
             serde_json::from_slice(&fs::read(harness.join(HARNESS_STATE_FILE_NAME)).unwrap())
@@ -398,6 +410,7 @@ mod tests {
             .collect();
         assert!(fps.contains(&"already"), "existing fp kept");
         assert!(fps.contains(&"cafe"), "local fp merged");
+        assert!(fps.contains(&"beef"), "rotated local fp merged");
     }
 
     #[test]

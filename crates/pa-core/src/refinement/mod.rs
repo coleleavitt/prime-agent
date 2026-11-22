@@ -531,7 +531,9 @@ pub fn get_local_refinement_history_path(harness_state_dir: &Path) -> PathBuf {
 /// retrieval tick (and anything else reading the harness dir) sees it.
 /// A local refinement still writes its full audit row to the session
 /// jsonl as a `REFINEMENT_AUDIT_CUSTOM_TYPE` entry — this is
-/// intentionally a MIRROR for taps, not a replacement for that audit.
+/// intentionally a MIRROR for taps, not a replacement for that audit,
+/// so it is capped: past [`history_log::LOCAL_REFINEMENT_HISTORY_MAX_BYTES`]
+/// it rotates to `.1` (taps follow it with [`history_log::read_history_tail`]).
 ///
 /// # Errors
 ///
@@ -541,7 +543,6 @@ pub fn append_local_refinement(
     harness_state_dir: &Path,
     result: &RefinementResult,
 ) -> anyhow::Result<PathBuf> {
-    use std::io::Write;
     // Guard against an empty-path caller — writing to cwd via a
     // fire-and-forget mirror would leak a file into the current
     // working directory (observed during pa-core tests). Return a
@@ -551,13 +552,12 @@ pub fn append_local_refinement(
     }
     std::fs::create_dir_all(harness_state_dir)?;
     let history_path = get_local_refinement_history_path(harness_state_dir);
-    let mut line = serde_json::to_string(result)?;
-    line.push('\n');
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&history_path)?;
-    file.write_all(line.as_bytes())?;
+    let line = serde_json::to_string(result)?;
+    history_log::append_history_line(
+        &history_path,
+        &line,
+        history_log::LOCAL_REFINEMENT_HISTORY_MAX_BYTES,
+    )?;
     Ok(history_path)
 }
 
@@ -686,6 +686,7 @@ pub mod executor;
 pub mod extension;
 pub mod fingerprint_matcher;
 pub mod gate;
+pub mod history_log;
 pub mod lock;
 pub mod multi_vote;
 pub mod package_harness;

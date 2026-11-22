@@ -342,7 +342,12 @@ sequenceDiagram
   (`RefineRequester::on_dropped`) releases its fingerprints so they may queue a repair again.
 - **After a rejection.** When the certificate still binds, the consumed evaluation is saved into the `ravo` key, so the
   proposal id cannot be evaluated again. The rejected result is recorded on the session JSONL (an audit row and an
-  outcome row) and, for a global refine, in `<agentDir>/harness/refinement_history.jsonl`; the outcome line
+  outcome row) and, for a global refine, in `<agentDir>/harness/refinement_history.jsonl` (a local one in the tap
+  mirror `local_refinement_history.jsonl`, which rotates to `.1` past 16 MiB). Every recorded report keeps the next
+  state by reference (`pa_ravo::ravo_report_record`: `authorization.nextStateRef` with the champion id and the sizes
+  of the lineage, pool and evaluated ids, dormant failure opponents counted as `certificate.dormantCriteria`); the
+  store's `ravo` key holds the state whole. Rows written before that are compacted by
+  `cargo run -p pa-ravo --example compact_refinement_history -- <harness dir> [--write]`. The outcome line
   `refinement.rejected` carries the `cause` that classified it (`gate`, `screen`, `judge_unavailable`,
   `baseline_changed`). A failure trigger fires once per fingerprint per session, so a rejected recurrence or
   regression refine is not retried in that session. The working model is not told: only an applied refinement adds a

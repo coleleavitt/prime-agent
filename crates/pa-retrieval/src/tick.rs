@@ -9,6 +9,7 @@
 use std::path::Path;
 use std::{fs, io};
 
+use pa_core::refinement::history_log::read_history_tail;
 use serde::{Deserialize, Serialize};
 
 use crate::Outcome;
@@ -189,25 +190,10 @@ fn sync_one_history(
     novelty_path: &Path,
     handle: &RerankerHandle,
 ) -> io::Result<()> {
-    let bytes = match fs::read(history_path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let cursor = fs::read_to_string(cursor_path)
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    if cursor >= bytes.len() {
-        return Ok(());
-    }
-    let tail = &bytes[cursor..];
+    let tail = read_history_tail(history_path, cursor_path)?;
     let mut applied = 0usize;
     let mut novelty_lines: Vec<String> = Vec::new();
-    for line in tail.split(|&b| b == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
+    for line in tail.lines() {
         let Ok(rec) = serde_json::from_slice::<RawRecord>(line) else {
             continue;
         };
@@ -254,13 +240,7 @@ fn sync_one_history(
     if !novelty_lines.is_empty() {
         append_jsonl(novelty_path, &novelty_lines)?;
     }
-    let offset = bytes.len().to_string();
-    let tmp = cursor_path.with_extension("cursor.tmp");
-    if let Some(parent) = cursor_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&tmp, &offset)?;
-    fs::rename(&tmp, cursor_path)?;
+    tail.commit()?;
     if applied > 0 {
         tracing::info!(
             target: "pa_daemon::retrieval",

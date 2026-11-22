@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use pa_core::refinement::history_log::read_history_tail;
 use pa_ledger::HARNESS_STATE_FILE_NAME;
 use serde::Deserialize;
 
@@ -99,35 +100,18 @@ impl FeedbackTap {
     }
 }
 
-/// Read `history_path` from byte `cursor_path` onward, parse each
-/// non-empty line into a `RefinementRecord`, append to `out`, and
-/// advance the cursor to `history_path`'s current size on success. A
-/// missing `history_path` is a no-op. The cursor is only advanced
-/// when the read AND the parse loop complete without IO error — a
-/// malformed record STILL advances the cursor because the malformed
-/// line is skipped and will be skipped again on the next drain.
+/// Read `history_path` (and its rotated `.1` after a rotation) past the
+/// cursor at `cursor_path`, parse each line into a `RefinementRecord`,
+/// append to `out`, and advance the cursor past the complete lines read. A
+/// missing `history_path` is a no-op. A malformed record STILL advances the
+/// cursor: the line is skipped and would be skipped again on the next drain.
 fn append_new_records_from(
     history_path: &Path,
     cursor_path: &Path,
     out: &mut Vec<RefinementRecord>,
 ) -> io::Result<()> {
-    let bytes = match fs::read(history_path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let cursor = fs::read_to_string(cursor_path)
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    if cursor >= bytes.len() {
-        return Ok(());
-    }
-    let tail = &bytes[cursor..];
-    for line in tail.split(|&b| b == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
+    let tail = read_history_tail(history_path, cursor_path)?;
+    for line in tail.lines() {
         match serde_json::from_slice::<RawRecord>(line) {
             Ok(raw) => out.push(raw.into_record()),
             Err(err) => tracing::warn!(
@@ -139,16 +123,7 @@ fn append_new_records_from(
             ),
         }
     }
-    write_cursor_atomic(cursor_path, bytes.len() as u64)
-}
-
-fn write_cursor_atomic(path: &Path, offset: u64) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("cursor.tmp");
-    fs::write(&tmp, offset.to_string())?;
-    fs::rename(&tmp, path)
+    tail.commit()
 }
 
 /// The subset of a `RefinementResult` on-disk record the signal extractor
@@ -377,6 +352,105 @@ mod tests {
         let second = tap.drain().unwrap();
         assert_eq!(second.len(), 1, "only the local record's signal fires");
         assert_eq!(second[0].memory_id, "y");
+    }
+
+    /// A row written before the history kept RAVO state by reference
+    /// (the authorization's whole `nextState`, every certificate criterion)
+    /// and a row in the reference form both yield their signals.
+    #[test]
+    fn drain_reads_full_and_reference_form_rows_alike() {
+        let dir = tempfile::tempdir().unwrap();
+        let hd = dir.path();
+        write_state_with_memories(
+            &hd.join(HARNESS_STATE_FILE_NAME),
+            &[("old", vec!["cafefeed"]), ("new", vec!["beefbeef"])],
+        );
+        let old = serde_json::json!({
+            "id": "l0", "summary": "x", "rejectionCause": "gate", "appliedEdits": [],
+            "ravo": {
+                "missedCriteria": ["failure:cafefeed"],
+                "authorization": {
+                    "authorized": false,
+                    "certificate": { "criteria": [
+                        { "criterionId": "failure:0000000000000001", "status": "pass",
+                          "seedWeight": 1, "currentWeight": 1, "countedAsMissed": false,
+                          "detail": "dormant: fingerprint is not currently recurring" }
+                    ] },
+                    "proposalDigest": "d", "baselineDigest": "b",
+                    "nextState": {
+                        "lineage": [{ "proposalId": "p0", "parentId": null, "score": 80,
+                                      "artifact": { "summary": "s", "edits": [] },
+                                      "missedCriterionIds": [] }],
+                        "championId": "p0",
+                        "opponents": { "criteria": [] },
+                        "evaluatedProposalIds": ["p0"]
+                    }
+                }
+            }
+        });
+        let new = serde_json::json!({
+            "id": "l1", "summary": "x", "rejectionCause": "gate", "appliedEdits": [],
+            "ravo": {
+                "missedCriteria": ["failure:beefbeef"],
+                "authorization": {
+                    "authorized": false,
+                    "certificate": { "criteria": [], "dormantCriteria": 1 },
+                    "proposalDigest": "d", "baselineDigest": "b",
+                    "nextStateRef": { "championId": "p0", "lineageDepth": 1,
+                                      "opponentCount": 0, "evaluatedProposalCount": 1 }
+                }
+            }
+        });
+        write_history(
+            &hd.join("local_refinement_history.jsonl"),
+            &[&old.to_string(), &new.to_string()],
+        );
+        let mut ids: Vec<String> = FeedbackTap::new(hd)
+            .drain()
+            .unwrap()
+            .into_iter()
+            .map(|signal| signal.memory_id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["new", "old"]);
+    }
+
+    /// Lines left unread in the mirror when it rotates are read from `.1`
+    /// before the new file, each once.
+    #[test]
+    fn drain_follows_the_local_mirror_across_a_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let hd = dir.path();
+        write_state_with_memories(&hd.join(HARNESS_STATE_FILE_NAME), &[]);
+        let local = hd.join("local_refinement_history.jsonl");
+        let row = |id: &str, memory: &str| {
+            format!(
+                r#"{{"id":"{id}","summary":"","appliedEdits":[{{"id":"a","title":"supersedes {memory}","content":""}}]}}"#
+            )
+        };
+        let tap = FeedbackTap::new(hd);
+        // Two rows fit under the cap; the third append rotates.
+        let cap = row("l0", "m0").len() as u64 + 10;
+        pa_core::refinement::history_log::append_history_line(&local, &row("l0", "m0"), cap)
+            .unwrap();
+        assert_eq!(tap.drain().unwrap().len(), 1);
+        // One more row lands unread, then the mirror rotates under it.
+        for (id, memory) in [("l1", "m1"), ("l2", "m2")] {
+            pa_core::refinement::history_log::append_history_line(&local, &row(id, memory), cap)
+                .unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(hd.join("local_refinement_history.jsonl.1")).unwrap(),
+            format!("{}\n{}\n", row("l0", "m0"), row("l1", "m1"))
+        );
+        let ids: Vec<String> = tap
+            .drain()
+            .unwrap()
+            .into_iter()
+            .map(|signal| signal.memory_id)
+            .collect();
+        assert_eq!(ids, ["m1", "m2"]);
+        assert!(tap.drain().unwrap().is_empty());
     }
 
     #[test]
