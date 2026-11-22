@@ -109,7 +109,7 @@ impl ReminderKind {
 /// Where a reminder row is being added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReminderPoint {
-    /// Ahead of a user turn's prompt.
+    /// After a user turn's input rows.
     TurnStart,
     /// Between a tool batch and the next model call of a run.
     Boundary,

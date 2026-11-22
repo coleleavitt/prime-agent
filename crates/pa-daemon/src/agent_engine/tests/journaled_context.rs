@@ -1,12 +1,11 @@
-//! The hidden rows a turn sends (the session context, reminders, the
-//! features' context, the deferred harness digest, plan mode's and
-//! ultracode's rows) reach the worker's durable file in request order, so a
-//! resumed worker rebuilds the conversation the model saw (2026-11-22: a
-//! subagent's requests carried 163 messages where its file rebuilt 109).
-//! A turn's input rows lead its request and the worker journals them when it
-//! accepts the turn; the hidden rows follow them and are journaled as the
-//! loop settles them, on a built or a lazily built session, after a prompt
-//! or an injected row alike.
+//! The rows the harness adds to a turn (the session context, reminders, the
+//! features' context, the first turn's harness digest, plan mode's and
+//! ultracode's rows, the rows queued for the next turn) reach the worker's
+//! durable file in request order, so a resumed worker rebuilds the
+//! conversation the model saw. A turn's input rows lead its request and the
+//! worker journals them when it accepts the turn; every other row follows
+//! them and is journaled as the loop settles it, on a built or a lazily
+//! built session, after a prompt or an injected row alike.
 use super::*;
 use crate::engine::SessionEngine as _;
 
@@ -16,22 +15,11 @@ const NOTICE_CUSTOM_TYPE: &str =
     pa_core::session_engine::rlm_notices::RLM_CHILD_TERMINAL_NOTICE_CUSTOM_TYPE;
 
 /// What the model reads of each message, in order: a user turn, an
-/// assistant turn, a tool result, a hidden row or the injected notice by
-/// type (timestamps and usage left out: the durable rows keep their own
-/// clocks). Other custom rows (the worker's own bookkeeping rows) are not
-/// this change's concern and are left out of both sides.
+/// assistant turn, a tool result, or a custom row by type (timestamps and
+/// usage left out: the durable rows keep their own clocks).
 fn model_view(messages: &[pa_agent::types::AgentMessage]) -> Vec<(String, Value)> {
     messages
         .iter()
-        .filter(|message| match message {
-            pa_agent::types::AgentMessage::Custom(row) => {
-                row.payload["customType"].as_str().is_some_and(|kind| {
-                    kind == NOTICE_CUSTOM_TYPE
-                        || pa_core::session_engine::context_rows::is_journaled_hidden_row_type(kind)
-                })
-            }
-            pa_agent::types::AgentMessage::Standard(_) => true,
-        })
         .map(|message| match message {
             pa_agent::types::AgentMessage::Standard(pa_agent::types::Message::User(user)) => (
                 "user".to_string(),
@@ -177,12 +165,12 @@ fn resumed_messages(dir: &std::path::Path) -> Vec<pa_agent::types::AgentMessage>
 }
 
 /// A worker's first turn on a session it has not built yet: the accepted
-/// row renders before the lazy build, and the turn's hidden rows (the
-/// session context, the deferred harness digest) follow it in the request
-/// and in the file alike, so a fresh engine over the file rebuilds the
-/// conversation the request carried and finds the journaled session context.
+/// row renders before the lazy build, and the turn's rows (the session
+/// context, the first turn's harness digest) follow it in the request and in
+/// the file alike, so a fresh engine over the file rebuilds the conversation
+/// the request carried and finds the journaled session context.
 #[test]
-fn a_lazily_built_first_turn_journals_its_hidden_rows_in_request_order() {
+fn a_lazily_built_first_turn_journals_its_turn_rows_in_request_order() {
     let _faux = FAUX_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -210,39 +198,21 @@ fn a_lazily_built_first_turn_journals_its_hidden_rows_in_request_order() {
     );
 }
 
-/// Two turns on a built session, a prompt that opts into ultracode by its
-/// keyword and an injected notice: each turn's input row leads and its
-/// hidden rows follow, and a fresh engine over the file rebuilds exactly the
-/// live conversation.
+/// An injected notice opening a built session's first turn: the notice
+/// leads, the session context and the digest the turn carries follow it in
+/// the file as in the request.
 #[test]
-fn a_resumed_worker_rebuilds_the_rows_a_prompt_and_an_injected_turn_carried() {
+fn an_injected_first_turn_journals_its_turn_rows_after_the_notice() {
     let _faux = FAUX_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempfile::TempDir::new().unwrap();
     let mut store = worker_store(dir.path());
     let engine = engine_over(dir.path(), &dir.path().join("session.jsonl"));
-    // Built before the first prompt, as a read seam builds it.
+    // Built before the first turn, as a read seam builds it.
     let model = engine.resolve_model().expect("faux model");
     engine.ensure_core_session(&model).expect("session builds");
 
-    let prompt = journaled_turn(
-        &engine,
-        &mut store,
-        0,
-        prompt_request("ultracode: audit the parser", None),
-    );
-    assert_eq!(
-        prompt.first().map(String::as_str),
-        Some("user"),
-        "{prompt:?}"
-    );
-    assert!(
-        prompt
-            .iter()
-            .any(|kind| kind == pa_core::session_engine::ultracode::ULTRACODE_KEYWORD_CUSTOM_TYPE),
-        "the keyword's reminder is journaled: {prompt:?}"
-    );
     let notice_text = "[child-exited: no-reply child:lane]";
     let notice = json!({
         "role": "custom",
@@ -251,16 +221,88 @@ fn a_resumed_worker_rebuilds_the_rows_a_prompt_and_an_injected_turn_carried() {
         "display": true,
         "details": { "kind": "completed_without_reply", "childId": "sub-1", "sessionName": "lane" },
     });
-    let injected = journaled_turn(
+    let order = journaled_turn(
         &engine,
         &mut store,
-        1,
+        0,
         prompt_request(notice_text, Some(notice)),
     );
     assert_eq!(
-        injected.first().map(String::as_str),
-        Some(NOTICE_CUSTOM_TYPE),
-        "{injected:?}"
+        order,
+        [
+            NOTICE_CUSTOM_TYPE,
+            pa_core::session_engine::context_rows::SESSION_CONTEXT_CUSTOM_TYPE,
+            pa_core::session_engine::headless::HARNESS_DIGEST_CUSTOM_TYPE,
+            "assistant",
+        ]
+    );
+    let live = live_messages(&engine);
+
+    assert_eq!(model_view(&resumed_messages(dir.path())), model_view(&live));
+}
+
+/// A later turn on a built session carries a row queued for it (an output
+/// style change), the ultracode keyword's row, and a user steer the queue
+/// held when the run started: each lands in the file where the request
+/// carries it, after the turn's prompt, and a fresh engine over the file
+/// rebuilds exactly the live conversation.
+#[test]
+fn a_later_turn_journals_its_queued_rows_and_a_drained_steer_in_request_order() {
+    let _faux = FAUX_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut store = worker_store(dir.path());
+    let engine = engine_over(dir.path(), &dir.path().join("session.jsonl"));
+    journaled_turn(&engine, &mut store, 0, prompt_request("one", None));
+
+    let core = engine.session.blocking_lock().clone().expect("core built");
+    core.session
+        .queue_next_turn_row(pa_types::session::CustomMessage {
+            custom_type: pa_core::session_engine::session_commands::OUTPUT_STYLE_CHANGE_CUSTOM_TYPE
+                .to_string(),
+            content: pa_types::ai::UserContent::Text("Output style set to concise".to_string()),
+            display: false,
+            details: None,
+            timestamp: 0,
+            rest: serde_json::Map::default(),
+        });
+    // Queued like a user steer an abort parked: the run's first steering
+    // poll drains it into the turn, behind the prompt's rows.
+    core.session
+        .agent()
+        .steer(pa_agent::types::AgentMessage::Standard(
+            pa_agent::types::Message::User(pa_agent::types::UserMessage {
+                content: pa_agent::types::UserContent::Text("also check the tests".to_string()),
+                timestamp: 0,
+            }),
+        ));
+
+    let order = journaled_turn(
+        &engine,
+        &mut store,
+        1,
+        prompt_request("ultracode: audit the parser", None),
+    );
+    let position = |kind: &str| order.iter().position(|row| row == kind);
+    assert_eq!(
+        order[..2],
+        [
+            "user",
+            pa_core::session_engine::session_commands::OUTPUT_STYLE_CHANGE_CUSTOM_TYPE,
+        ],
+        "{order:?}"
+    );
+    let keyword = position(pa_core::session_engine::ultracode::ULTRACODE_KEYWORD_CUSTOM_TYPE)
+        .expect("the keyword's row is journaled");
+    let steer = order
+        .iter()
+        .rposition(|row| row == "user")
+        .filter(|index| *index > 0)
+        .expect("the drained steer is journaled");
+    assert!(
+        keyword < steer && Some(steer + 1) == position("assistant"),
+        "{order:?}"
     );
     let live = live_messages(&engine);
 

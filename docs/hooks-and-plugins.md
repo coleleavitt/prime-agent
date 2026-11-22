@@ -20,7 +20,7 @@ Cargo features, built on `pa_core::features::SessionFeature`. `--no-default-feat
 | tool-call policy | `review_tool_call` -> `FeatureVerdict` | `Block(reason)` refuses the call; the model sees the reason as the tool's error result; `Ask(reason)` asks the user |
 | kernel action policy | `review_host_request` -> `FeatureVerdict` | gates the kernel's host requests (`bash.run`, `computer_use.*`, `mcp.*`, ...) before they run: a refused `bash()` raises in Python with the reason |
 | kernel action outcome | `after_host_request` -> note | sees each request's reply (a `bash.run`/`bash.follow` reply carries the command's `finished` event); a note reaches the model on the cell's result |
-| prompt context | `prompt_context` -> `PromptDecision` | `Context(text)` adds a hidden row ahead of the user's prompt; `Block(reason)` refuses the prompt |
+| prompt context | `prompt_context` -> `PromptDecision` | `Context(text)` adds a hidden row after the user's prompt; `Block(reason)` refuses the prompt |
 | status panel | `publish_feature_status` (existing) | `status.panel` (an array of strings) renders under the chat editor; `line` stays the agents-view summary |
 | confirmation | `features::confirm` | puts an `Ask` to the user (below) |
 | agent stop | `on_agent_stop` | the agent finished: a run a queued steer ended (the agent goes on with the steer at once) does not count; `on_agent_end` still sees every run end. Plugins' `on-agent-end` uses it |

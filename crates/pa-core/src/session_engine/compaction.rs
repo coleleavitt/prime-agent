@@ -399,8 +399,11 @@ pub fn find_valid_cut_points(
     cut_points
 }
 
-/// The user/bashExecution message (or branch boundary) starting the turn
-/// containing `entry_index`; None when no turn start exists before it.
+/// The user/bashExecution message (or branch boundary, or custom row)
+/// starting the turn containing `entry_index`; None when no turn start
+/// exists before it. A journaled turn row (the session context, a reminder,
+/// the digest) follows the input rows of the turn it rides, so it never
+/// starts one.
 fn find_turn_start_index(
     entries: &[FileEntry],
     entry_index: usize,
@@ -409,6 +412,8 @@ fn find_turn_start_index(
     for i in (start_index..=entry_index).rev() {
         let entry = &entries[i];
         match entry {
+            FileEntry::CustomMessage { payload, .. }
+                if super::context_rows::is_journaled_turn_row_type(&payload.custom_type) => {}
             FileEntry::BranchSummary { .. }
             | FileEntry::CustomMessage { .. }
             | FileEntry::Message {
@@ -905,6 +910,42 @@ mod tests {
         let keep_small = find_cut_point(&assistant_final, 0, 4, 1);
         assert!(keep_small.is_split_turn);
         assert_eq!(keep_small.turn_start_index, Some(2));
+    }
+
+    #[test]
+    fn a_journaled_turn_row_after_the_prompt_does_not_start_the_turn() {
+        let reminder = FileEntry::CustomMessage {
+            payload: pa_types::session::CustomMessageEntry {
+                custom_type: super::super::reminders::SYSTEM_REMINDER_CUSTOM_TYPE.to_string(),
+                content: pa_types::ai::UserContent::Text("<system-reminder>".to_string()),
+                details: None,
+                display: false,
+                rest: serde_json::Map::default(),
+            },
+            base: EntryBase {
+                id: Some("r2".to_string()),
+                parent_id: Some("u2".to_string()),
+                timestamp: Some("2024-01-01T00:00:00.000Z".to_string()),
+                rest: serde_json::Map::default(),
+            },
+        };
+        let entries = vec![
+            user_entry("u1", "root", "turn one"),
+            assistant_entry("a1", "u1"),
+            user_entry("u2", "a1", "turn two"),
+            reminder,
+            assistant_entry("a2", "r2"),
+        ];
+        // The cut walks back from the reply onto the reminder; the turn it
+        // splits starts at its prompt, which the prefix summary keeps.
+        assert_eq!(
+            find_cut_point(&entries, 0, 5, 1),
+            CutPointResult {
+                first_kept_entry_index: 3,
+                turn_start_index: Some(2),
+                is_split_turn: true,
+            }
+        );
     }
 
     #[test]

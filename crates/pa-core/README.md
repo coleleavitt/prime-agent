@@ -233,7 +233,7 @@ Session context and reminders (Claude Code's context attachments): the system pr
 only the static layers and the session-fixed tail (packages, session role, appended prompt), so
 it is byte-stable for the provider cache. `prompts::session_context` renders the volatile
 context (instruction files, skills inventory, generic MCP servers, `EnvironmentFields`, date)
-as one hidden `session_context` row ahead of the first turn and `session_context_update` deltas
+as one hidden `session_context` row after the first turn's prompt and `session_context_update` deltas
 after; each row persists a `ContextFingerprint` (paths and hashes), and
 `session_engine::context_rows` computes the next row against the live conversation, so resume
 and compaction need no other state. `session_engine::context_source` reads the live context

@@ -128,7 +128,7 @@ impl FoldAdmission {
             }
         };
         // The user row first, its hidden rows after it, as an admitted turn
-        // carries them (`context_rows::JOURNALED_HIDDEN_ROW_TYPES`).
+        // carries them (`context_rows::JOURNALED_TURN_ROW_TYPES`).
         let mut rows = vec![user_prompt_message(&normalized, &[])];
         rows.extend(
             self.ultracode

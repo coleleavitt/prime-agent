@@ -37,7 +37,7 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
      the reason as the tool's error result and the tool never runs), `review_host_request` (refuse a kernel host
      request before its handler is resolved; the session's `HostRequestHandlers::set_gate` gate covers the natively
      served `bash.*` requests too, so a `bash()` call in a cell is reviewed as the command it runs), and
-     `prompt_context` (refuse a prompt being admitted, or add a hidden `feature_context` row ahead of it). Every
+     `prompt_context` (refuse a prompt being admitted, or add a hidden `feature_context` row after it). Every
      installed feature answers; the first `Block` in installation order wins.
    - workspace trust: `pa_core::workspace_trust::register_gated_project_dir(dir, label)` gates
      `.prime/agent/<dir>/` like project skills (its entries need trust and are part of the trusted fingerprint);

@@ -211,18 +211,22 @@ fn serve(
         reader.read_exact(&mut body_bytes)?;
     }
     let body: Value = serde_json::from_slice(&body_bytes).unwrap_or(Value::Null);
-    // The gate matches the prompt TEXT: extract it from the last user message,
-    // plain string or text parts.
+    // The gate matches the newest turn's prompt TEXT: the first user message
+    // after the last assistant reply (the rows the harness adds to the turn
+    // follow it), plain string or text parts.
     let marker_text = body["messages"]
         .as_array()
         .and_then(|messages| {
-            messages
+            let turn_start = messages
                 .iter()
-                .rev()
+                .rposition(|message| message["role"] == "assistant")
+                .map_or(0, |index| index + 1);
+            messages[turn_start..]
+                .iter()
                 .find(|message| message["role"] == "user")
                 .and_then(|message| match &message["content"] {
                     Value::String(text) => Some(text.clone()),
-                    Value::Array(parts) => parts.iter().rev().find_map(|part| {
+                    Value::Array(parts) => parts.iter().find_map(|part| {
                         part.get("text").and_then(Value::as_str).map(str::to_string)
                     }),
                     _ => None,

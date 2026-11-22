@@ -36,22 +36,22 @@ pub const SESSION_CONTEXT_CUSTOM_TYPE: &str = "session_context";
 /// The custom type of a context delta row.
 pub const SESSION_CONTEXT_UPDATE_CUSTOM_TYPE: &str = "session_context_update";
 
-/// The hidden rows a turn sends that an embedding with its own durable
-/// file must journal (the daemon worker) as the loop settles them, so a
-/// resumed session rebuilds the conversation the model saw: the session
-/// context and its updates, the reminders, the installed features' context,
-/// the deferred harness digest, plan mode's and ultracode's rows.
+/// The rows the harness adds to a turn that an embedding with its own
+/// durable file must journal (the daemon worker) as the loop settles them,
+/// so a resumed session rebuilds the conversation the live one holds and
+/// the requests the model saw: the session context and its updates, the
+/// reminders, the installed features' context, the harness digest held for
+/// the first turn, plan mode's and ultracode's rows, the rows queued for the
+/// next turn (plan mode changes, boot notices, an output style change) and
+/// the nested instruction files and skills a tool batch brings in.
 ///
-/// A turn's input rows lead its request and these follow them (the prompt
-/// and its batched rows, or an injected row, then the rows queued for the
-/// next turn, then these): the worker journals a turn's input rows when it
-/// accepts the turn (a folded steer's as the loop settles it), before these
-/// reach the loop, so this is the order its file holds, on a built session
-/// or a lazily built one, for a prompt, an injected row or a folded steer
-/// alike. Before 2026-11-22 the
-/// worker journaled none of them (a subagent's requests carried 163
-/// messages where its file rebuilt 109).
-pub const JOURNALED_HIDDEN_ROW_TYPES: [&str; 10] = [
+/// None of them starts a turn: each follows the input rows of the turn it
+/// rides (the prompt and its batched rows, or an injected row), or joins a
+/// running turn after a tool batch. The worker journals a turn's input rows
+/// when it accepts the turn, before these reach the loop, so this is the
+/// order its file holds, on a built session or a lazily built one, for a
+/// prompt, an injected row or a folded steer alike.
+pub const JOURNALED_TURN_ROW_TYPES: [&str; 18] = [
     SESSION_CONTEXT_CUSTOM_TYPE,
     SESSION_CONTEXT_UPDATE_CUSTOM_TYPE,
     super::reminders::SYSTEM_REMINDER_CUSTOM_TYPE,
@@ -59,16 +59,24 @@ pub const JOURNALED_HIDDEN_ROW_TYPES: [&str; 10] = [
     super::headless::HARNESS_DIGEST_CUSTOM_TYPE,
     super::plan_mode::PLAN_MODE_CONTEXT_CUSTOM_TYPE,
     super::plan_mode::PLAN_MODE_EXITED_CUSTOM_TYPE,
+    super::plan_mode::PLAN_MODE_CHANGE_CUSTOM_TYPE,
     super::ultracode::ULTRACODE_KEYWORD_CUSTOM_TYPE,
     super::ultracode::ULTRACODE_REMINDER_CUSTOM_TYPE,
     super::ultracode::ULTRACODE_EXIT_CUSTOM_TYPE,
+    super::state_restore_notice::IPYTHON_STATE_RESTORED_CUSTOM_TYPE,
+    super::skills_unavailable_notice::PYTHON_SKILLS_UNAVAILABLE_CUSTOM_TYPE,
+    super::instruction_size_notice::INSTRUCTION_SIZE_WARNING_CUSTOM_TYPE,
+    crate::prompts::model_prompts::MODEL_PROMPT_ERROR_CUSTOM_TYPE,
+    super::session_commands::OUTPUT_STYLE_CHANGE_CUSTOM_TYPE,
+    super::instruction_boundary::NESTED_INSTRUCTIONS_CUSTOM_TYPE,
+    super::skill_boundary::DYNAMIC_SKILLS_CUSTOM_TYPE,
 ];
 
 /// Whether a custom row of `custom_type` is one of
-/// [`JOURNALED_HIDDEN_ROW_TYPES`].
+/// [`JOURNALED_TURN_ROW_TYPES`].
 #[must_use]
-pub fn is_journaled_hidden_row_type(custom_type: &str) -> bool {
-    JOURNALED_HIDDEN_ROW_TYPES.contains(&custom_type)
+pub fn is_journaled_turn_row_type(custom_type: &str) -> bool {
+    JOURNALED_TURN_ROW_TYPES.contains(&custom_type)
 }
 
 /// Builds the session's current context. Blocking (git probes, instruction

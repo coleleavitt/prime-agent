@@ -330,7 +330,7 @@ pub struct CompactionObservation {
 /// A feature's answer for a submitted prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptDecision {
-    /// Admit it, with optional hidden context the turn carries ahead of the
+    /// Admit it, with optional hidden context the turn carries after the
     /// prompt.
     Continue { context: Option<String> },
     /// Refuse the prompt; the reason is the admission error.

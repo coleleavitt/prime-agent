@@ -111,14 +111,14 @@ async fn the_first_turn_carries_the_context_and_later_turns_keep_the_prefix() {
     assert!(!system.contains(&cwd));
     assert!(!system.contains("RULES_V1"));
     assert_eq!(calls[1].system_prompt.as_deref(), Some(system));
-    // The first message is the context row, then the prompt.
-    let first = text_of(&calls[0].messages[0]);
-    assert!(first.contains("<system-reminder>"));
-    assert!(first.contains(&format!("Working directory: {cwd}")));
-    assert!(first.contains("RULES_V1"));
-    assert!(first.contains("Today's date is "));
-    // (The first-turn harness digest rides between them.)
-    assert!(text_of(calls[0].messages.last().unwrap()).contains("hello"));
+    // The prompt leads, the context row follows it (the first-turn harness
+    // digest after that).
+    assert!(text_of(&calls[0].messages[0]).contains("hello"));
+    let context = text_of(&calls[0].messages[1]);
+    assert!(context.contains("<system-reminder>"));
+    assert!(context.contains(&format!("Working directory: {cwd}")));
+    assert!(context.contains("RULES_V1"));
+    assert!(context.contains("Today's date is "));
     // Nothing changed: the second request extends the first, byte for byte.
     assert_eq!(
         calls[1].messages[..calls[0].messages.len()],
@@ -164,14 +164,14 @@ async fn a_changed_instruction_file_rides_the_next_turn_as_an_update() {
     let calls = fixture.provider.calls();
     let earlier = calls[0].messages.len();
     assert_eq!(calls[1].messages[..earlier], calls[0].messages[..]);
-    let update = text_of(&calls[1].messages[earlier + 1]);
+    assert!(text_of(&calls[1].messages[earlier + 1]).contains("again"));
+    let update = text_of(&calls[1].messages[earlier + 2]);
     assert!(
         update.contains("These instruction files changed"),
         "{update}"
     );
     assert!(update.contains("RULES_V2"));
     assert!(!update.contains("Working directory"));
-    assert!(text_of(&calls[1].messages[earlier + 2]).contains("again"));
 }
 
 #[tokio::test]

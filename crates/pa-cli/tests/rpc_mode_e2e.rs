@@ -315,7 +315,7 @@ fn rpc_prompt_streams_events_after_the_response() {
         before.is_empty(),
         "the prompt response precedes every turn event: {before:?}"
     );
-    // The harness digest rides ahead as its own row, so the reply starts
+    // The harness digest rides as its own row after the prompt, so the reply starts
     // at the first ASSISTANT `message_start`.
     let deadline = Instant::now() + TIMEOUT;
     loop {

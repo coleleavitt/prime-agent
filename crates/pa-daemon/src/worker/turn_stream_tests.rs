@@ -306,6 +306,36 @@ async fn an_aborted_settle_closes_the_run() {
     }
 }
 
+/// A row the harness added to the turn (here the session context) settles
+/// into the live conversation before an abort reaches the run: the gate lets
+/// it through, suppressed aborted rows or not, so the file keeps it too.
+#[tokio::test]
+async fn an_abort_keeps_the_rows_the_harness_added_to_the_turn() {
+    let context_row = json!({
+        "role": "custom",
+        "customType": pa_core::session_engine::context_rows::SESSION_CONTEXT_CUSTOM_TYPE,
+        "content": "<system-reminder>",
+        "display": false,
+    });
+    for suppress_aborted_row in [false, true] {
+        let events = gate_sighting_events(
+            vec![
+                EngineEvent::CustomMessage(context_row.clone()),
+                EngineEvent::DoneAborted,
+            ],
+            true,
+            suppress_aborted_row,
+        )
+        .await;
+        assert!(
+            events
+                .iter()
+                .any(|event| event["type"] == "message_end" && event["message"] == context_row),
+            "the context row passes the abort gate: {events:?}"
+        );
+    }
+}
+
 /// A later run of the same delivery (a retry or continuation) whose end never
 /// reaches the wire still gets the fallback closer, after the earlier run's own end.
 #[tokio::test]

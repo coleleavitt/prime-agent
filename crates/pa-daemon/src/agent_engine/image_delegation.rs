@@ -5,7 +5,7 @@
 //! the dispatch seam: it builds the child's task from the delivered
 //! payload, owns the [`crate::rlm_children`] delegation call, and lands
 //! the child's answer as one durable, rendered context row the parent's
-//! provider request carries ahead of the (image-stripped) turn.
+//! provider request carries after the (image-stripped) turn's prompt.
 //!
 //! The separation of the two representations is the contract:
 //! - The durable transcript keeps the accepted user row exactly as

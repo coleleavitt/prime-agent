@@ -474,10 +474,18 @@ fn image_turn_delegation_lands_the_child_answer_on_a_text_only_parent() {
         .filter(|event| matches!(event, crate::engine::EngineEvent::UserMessage(_)))
         .count();
     assert_eq!(user_rows, 1, "one accepted user row, no stripped twin");
+    // (The rows the harness adds to the turn, the session context and the
+    // digest, are journaled too and are not this flow's.)
     let description_row = events
         .iter()
         .filter_map(|event| match event {
-            crate::engine::EngineEvent::CustomMessage(row) => Some(row.clone()),
+            crate::engine::EngineEvent::CustomMessage(row)
+                if !row["customType"].as_str().is_some_and(
+                    pa_core::session_engine::context_rows::is_journaled_turn_row_type,
+                ) =>
+            {
+                Some(row.clone())
+            }
             _ => None,
         })
         .collect::<Vec<_>>();

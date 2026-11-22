@@ -198,10 +198,16 @@ impl EmitContext {
 
     /// The abort gate: once the delivery is cancelled, only the abort's settle frames pass
     /// (durable model cleanup is independent of visual abort-row suppression and emits no
-    /// client-facing frame).
+    /// client-facing frame), and the rows the harness added to the turn: the loop settled
+    /// them into the live conversation before the abort reached the run, so the file keeps
+    /// them too.
     fn passes_abort_gate(core: &SessionCore, event: &EngineEvent) -> bool {
         !core.abort_requested
             || matches!(event, EngineEvent::ModelChange(_))
+            || matches!(event, EngineEvent::CustomMessage(row) if row
+                .get("customType")
+                .and_then(Value::as_str)
+                .is_some_and(pa_core::session_engine::context_rows::is_journaled_turn_row_type))
             || (!core.suppress_aborted_row && (is_abort_settle(event) || is_aborted_row(event)))
     }
 
@@ -379,16 +385,6 @@ impl EmitState {
         event: &EngineEvent,
         context: &EmitContext,
     ) -> Option<SessionActionSnapshot> {
-        // A hidden context row (the session context, a reminder, the
-        // features' context, the digest, plan mode's and ultracode's rows) is
-        // journaled as the loop settles it, after the turn's accepted rows;
-        // it is no batch row and moves no phase, so the batch's accepted-row
-        // count stays the rows the delivery picked.
-        if let EngineEvent::CustomMessage(row) = event
-            && is_hidden_context_row(row)
-        {
-            return None;
-        }
         if !self.emitting_prefix_rows
             && self.accepted_rows < context.batch_len
             && matches!(
@@ -717,17 +713,6 @@ fn persist_event(core: &mut SessionCore, event: &EngineEvent) -> bool {
         _ => {}
     }
     true
-}
-
-/// Whether `row` is one of the hidden context rows the engine journals as
-/// the request sends them (`display: false`, a type in
-/// `context_rows::JOURNALED_HIDDEN_ROW_TYPES`).
-fn is_hidden_context_row(row: &Value) -> bool {
-    row.get("display").and_then(Value::as_bool) == Some(false)
-        && row
-            .get("customType")
-            .and_then(Value::as_str)
-            .is_some_and(pa_core::session_engine::context_rows::is_journaled_hidden_row_type)
 }
 
 /// A custom message row's durable `custom_message` entry.

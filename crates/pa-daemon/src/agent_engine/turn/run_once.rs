@@ -139,10 +139,23 @@ impl AgentSessionEngine {
         // item's first run; this subscription forwards them only once a
         // boundary frame already passed.
         let boundary_passed = std::sync::Arc::clone(boundary_passed);
+        // The admitting attempt's input rows (its prompt and batched rows, or
+        // its injected row), which the worker journaled when it accepted the
+        // turn; a retry or a continuation admits none.
+        let input_rows_left =
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(if first_attempt {
+                match prompt {
+                    TurnPrompt::User { batch, .. } => 1 + batch.len(),
+                    TurnPrompt::Injected(_) => 1,
+                }
+            } else {
+                0
+            }));
         let subscription = {
             let tx = tx.clone();
             let pending_model_changes = pending_model_changes.clone();
             let boundary_passed = std::sync::Arc::clone(&boundary_passed);
+            let input_rows_left = std::sync::Arc::clone(&input_rows_left);
             let autonomous_state = std::sync::Arc::clone(&self.autonomous);
             let autonomous_driver =
                 std::sync::Arc::clone(&*self.autonomous_driver.read_or_recover());
@@ -151,6 +164,7 @@ impl AgentSessionEngine {
                     let tx = tx.clone();
                     let pending_model_changes = pending_model_changes.clone();
                     let boundary_passed = std::sync::Arc::clone(&boundary_passed);
+                    let input_rows_left = std::sync::Arc::clone(&input_rows_left);
                     let autonomous_state = std::sync::Arc::clone(&autonomous_state);
                     let autonomous_driver = std::sync::Arc::clone(&autonomous_driver);
                     let goal_runtime = goal_runtime.clone();
@@ -244,9 +258,26 @@ impl AgentSessionEngine {
                             AgentEvent::MessageEnd {
                                 message: agent_message,
                             } => {
-                                // Settled messages persist as entries and reach
-                                // clients: every assistant and tool-result
-                                // message.
+                                // The turn's input rows lead the admitted run's
+                                // prompt messages: the worker journaled them when
+                                // it accepted the turn.
+                                let input_row = matches!(
+                                    agent_message,
+                                    pa_agent::types::AgentMessage::Standard(
+                                        pa_agent::types::Message::User(_)
+                                    ) | pa_agent::types::AgentMessage::Custom(_)
+                                ) && input_rows_left.load(std::sync::atomic::Ordering::SeqCst) > 0;
+                                if input_row {
+                                    input_rows_left.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                                }
+                                // Every other settled message persists as an entry
+                                // and reaches clients as the loop settles it, so
+                                // the file holds the order the request carries:
+                                // every assistant and tool-result message, a user
+                                // row past the input rows (a folded steer, also
+                                // one an abort parked for this run's first turn),
+                                // a folded notice or agent message, and the rows
+                                // the harness adds to the turn.
                                 match agent_message {
                                     pa_agent::types::AgentMessage::Standard(
                                         pa_agent::types::Message::Assistant(_)
@@ -271,56 +302,23 @@ impl AgentSessionEngine {
                                             }
                                         }
                                     }
-                                    // An in-run continuation's user row: the
-                                    // `boundary_passed` gate separates it from
-                                    // the admitted prompt's row, which the loop
-                                    // already emitted.
                                     pa_agent::types::AgentMessage::Standard(
                                         pa_agent::types::Message::User(_),
-                                    ) if boundary_passed
-                                        .load(std::sync::atomic::Ordering::SeqCst) =>
-                                    {
+                                    ) if !input_row => {
                                         if let Some(value) = session_wire_value(agent_message) {
                                             let _ = tx.send(EngineEvent::UserMessage(value));
                                         }
                                     }
-                                    // A host notice or an agent message folded into
-                                    // the run (a finished background command, a watch
-                                    // event, a child's completion) persists and
-                                    // reaches clients as its custom row, like the row
-                                    // that starts a run.
                                     pa_agent::types::AgentMessage::Custom(row)
-                                        if boundary_passed
-                                            .load(std::sync::atomic::Ordering::SeqCst)
+                                        if !input_row
                                             && row
                                                 .payload
                                                 .get("customType")
                                                 .and_then(Value::as_str)
-                                                .is_some_and(
-                                                    crate::worker::steer_fold::is_folded_row_type,
-                                                ) =>
-                                    {
-                                        if let Some(value) = session_wire_value(agent_message) {
-                                            let _ = tx.send(EngineEvent::CustomMessage(value));
-                                        }
-                                    }
-                                    // The hidden rows the request carries (the
-                                    // session context and reminders, the
-                                    // features' context, the deferred digest,
-                                    // plan mode's and ultracode's rows) are
-                                    // journaled as the loop settles them, in
-                                    // any run. They follow the turn's input
-                                    // rows, which the worker journaled when it
-                                    // accepted the turn, so the file holds the
-                                    // order the request sends.
-                                    pa_agent::types::AgentMessage::Custom(row)
-                                        if row
-                                            .payload
-                                            .get("customType")
-                                            .and_then(Value::as_str)
-                                            .is_some_and(
-                                                pa_core::session_engine::context_rows::is_journaled_hidden_row_type,
-                                            ) =>
+                                                .is_some_and(|kind| {
+                                                    crate::worker::steer_fold::is_folded_row_type(kind)
+                                                        || pa_core::session_engine::context_rows::is_journaled_turn_row_type(kind)
+                                                }) =>
                                     {
                                         if let Some(value) = session_wire_value(agent_message) {
                                             let _ = tx.send(EngineEvent::CustomMessage(value));

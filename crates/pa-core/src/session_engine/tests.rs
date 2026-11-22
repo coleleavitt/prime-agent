@@ -618,8 +618,7 @@ async fn prompt_injected_message_persists_one_custom_row() {
 
     // The provider request carries the notice text as its user-role
     // view — once, with no duplicate user message. The first-turn
-    // harness digest rides ahead of it, exactly like a plain prompt's
-    // request.
+    // harness digest follows it, exactly like a plain prompt's request.
     let calls = provider.calls();
     assert_eq!(calls.len(), 1);
     let user_texts: Vec<String> = calls[0]
@@ -628,8 +627,12 @@ async fn prompt_injected_message_persists_one_custom_row() {
         .filter(|message| matches!(message, pa_agent::types::Message::User(_)))
         .map(user_text)
         .collect();
-    assert_eq!(user_texts.len(), 2, "digest plus notice: {calls:?}");
-    assert_eq!(user_texts[1], notice_text);
+    assert_eq!(user_texts.len(), 2, "notice plus digest: {calls:?}");
+    assert_eq!(user_texts[0], notice_text);
+    assert!(
+        user_texts[1].starts_with("[harness-digest]"),
+        "{user_texts:?}"
+    );
     assert_eq!(
         user_texts
             .iter()

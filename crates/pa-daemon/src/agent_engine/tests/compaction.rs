@@ -1174,11 +1174,17 @@ fn compact_session_command_emits_the_result_on_success() {
     assert!(result.get("usage").is_none());
     // The durable rows stay minimal (TS's queued `/compact` catch arm
     // records no result row): the echo row is the only custom row —
-    // except the kernel-dependent `ipython_state` notice, scoped out of
-    // this assertion.
+    // except the kernel-dependent `ipython_state` notice and the rows the
+    // harness adds to the model turns (the session context, the digest,
+    // the reminders), scoped out of this assertion.
     let rows: Vec<_> = custom_rows(&events)
         .into_iter()
-        .filter(|row| row["customType"] != "ipython_state")
+        .filter(|row| {
+            row["customType"] != "ipython_state"
+                && !row["customType"]
+                    .as_str()
+                    .is_some_and(pa_core::session_engine::context_rows::is_journaled_turn_row_type)
+        })
         .collect();
     assert_eq!(rows.len(), 1, "the /compact echo only: {rows:?}");
     assert_eq!(rows[0]["customType"], "session_slash_command");

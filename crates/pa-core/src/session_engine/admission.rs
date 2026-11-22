@@ -53,7 +53,7 @@ impl AgentSession {
         self.apply_image_model_routing(&[], &[]).await?;
         // The injected row first, then the next-turn and hidden rows: the
         // order the daemon worker's durable file holds them
-        // (`context_rows::JOURNALED_HIDDEN_ROW_TYPES`).
+        // (`context_rows::JOURNALED_TURN_ROW_TYPES`).
         let mut prompt_messages = vec![custom_row];
         prompt_messages.extend(self.take_next_turn_rows().await);
         prompt_messages.extend(self.context_turn_rows().await);
@@ -244,7 +244,7 @@ impl AgentSession {
         });
         if busy {
             // The prompt first, its hidden rows after it, as an idle turn
-            // carries them (`context_rows::JOURNALED_HIDDEN_ROW_TYPES`).
+            // carries them (`context_rows::JOURNALED_TURN_ROW_TYPES`).
             let mut rows = vec![user_prompt_message(&normalized, &images)];
             rows.extend(ultracode_rows);
             rows.extend(feature_row);
@@ -272,7 +272,7 @@ impl AgentSession {
             // reminders, the deferred first-turn harness digest, plan mode,
             // ultracode, and the features' context about the prompt
             // (Claude Code's attachments after the user turn). See
-            // `context_rows::JOURNALED_HIDDEN_ROW_TYPES`.
+            // `context_rows::JOURNALED_TURN_ROW_TYPES`.
             let mut prompt_messages = vec![user_prompt_message(&normalized, &images)];
             // Each batched action contributes its user row after the
             // primary, through the same admission normalization (TS
