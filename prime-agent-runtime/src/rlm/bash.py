@@ -1504,6 +1504,38 @@ class BashHandle:
             repl.emit({"application/vnd.prime-agent.bash-activity+json": {**activity, "active": False}})
             raise
         task.add_done_callback(_consume_notice_task)
+        if _MAY_RUN_GIT.search(self.command):
+            review = loop.create_task(self._review_unawaited(cell_finished))
+            review.add_done_callback(_consume_notice_task)
+
+    async def _review_unawaited(self, cell_finished: asyncio.Event) -> None:
+        """A command that may run git and is still running when its cell ended
+        without awaiting it goes on in the background: ask the host first, and
+        kill it when the host refuses (the `/steward` fence on an unattended
+        turn). Its completion notice names the refusal."""
+        await cell_finished.wait()
+        if (
+            self._done.is_set()
+            or self._killed
+            or self._awaited_by_creating_cell
+            or self._interim is not None
+            or self._in_background_cell()
+        ):
+            return
+        request = _background_request(self, "unawaited")
+        if request is None:
+            return
+        from . import repl
+
+        try:
+            reply = await repl.host_request(request)
+        except Exception:  # noqa: BLE001 - no answer is no refusal
+            return
+        refusal = _background_refusal(reply)
+        if refusal is None or self._done.is_set():
+            return
+        self._background_refused = refusal
+        self.kill()
 
     async def _notify_background_completion(self, cell_finished: asyncio.Event, activity: dict[str, Any]) -> None:
         from . import repl
@@ -1524,7 +1556,11 @@ class BashHandle:
                 "pid": self._pid,
                 "command": command,
                 "exitCode": result.exit_code,
-                "outputTail": _notice_tail(result.output),
+                "outputTail": _notice_tail(
+                    result.output
+                    if self._background_refused is None
+                    else f"{result.output}\n[killed, not left running in the background: {self._background_refused}]"
+                ),
                 "outputBytes": int(self._fields.get("bash.output_bytes", len(result.output.encode()))),
                 "durationMs": int(result.duration * 1000),
             }

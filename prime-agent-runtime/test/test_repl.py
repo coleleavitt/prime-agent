@@ -1561,6 +1561,38 @@ class ReplTest(unittest.TestCase):
             text,
         )
 
+    def _unawaited_git(self, rid: str, seconds: float, answer: dict) -> tuple[dict, dict]:
+        """Start a command that names git and end the cell without awaiting
+        it; answer the kernel's `bash.background` question with ``answer``;
+        the question and the command's completion notice."""
+        started = self.repl.execute(rid, f"from rlm import bash\nh = bash('sleep {seconds}; echo git')\nh.pid")
+        question = wait_for_host_request(self.repl, started)
+        self.repl.send({"type": "host_reply", "id": question["id"], "data": answer})
+        notice = wait_for_host_request(self.repl, [])
+        reply_ok(self.repl, notice)
+        return question["data"], notice["data"]
+
+    def test_an_unawaited_git_command_asks_before_it_goes_on_in_the_background(self):
+        question, notice = self._unawaited_git("unawaited-git-allowed", 2, {"status": "ok", "result": {}})
+        self.assertEqual(
+            {key: question[key] for key in ("type", "command", "reason")},
+            {"type": "bash.background", "command": "sleep 2; echo git", "reason": "unawaited"},
+        )
+        self.assertEqual((notice["type"], notice["exitCode"], notice["outputTail"]), ("bash.completed", 0, "git"))
+
+    def test_a_refused_unawaited_git_command_is_killed_and_its_notice_says_why(self):
+        _, notice = self._unawaited_git(
+            "unawaited-git-refused",
+            20,
+            {"status": "error", "error": "bash.background refused: git does not run in the background"},
+        )
+        self.assertEqual(notice["type"], "bash.completed")
+        self.assertNotEqual(notice["exitCode"], 0)
+        self.assertIn(
+            "[killed, not left running in the background: bash.background refused: git does not run in the background]",
+            notice["outputTail"],
+        )
+
     def test_result_read_before_notice_acceptance_withdraws_at_acceptance(self):
         started = self.repl.execute("early", "from rlm import bash\nhandle = bash('printf early')\nhandle.pid")
         notice = wait_for_host_request(self.repl, started)

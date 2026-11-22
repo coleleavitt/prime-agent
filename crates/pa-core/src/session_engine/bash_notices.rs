@@ -113,7 +113,8 @@ pub fn register_kernel_notice_host_handlers(
         }),
     );
     // The kernel asks before a command that may run git goes on in the
-    // background (its `bash(timeout=)` expired): the session's features review the request, and a
+    // background (its `bash(timeout=)` expired, or its cell ended without
+    // awaiting it): the session's features review the request, and a
     // refusal makes the kernel kill the command instead. Allowed, it needs
     // nothing more from the host.
     handlers.register(

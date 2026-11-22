@@ -809,6 +809,11 @@ async fn git_that_would_go_on_in_the_background_is_refused_on_an_unattended_turn
         ask("gh pr checks 12 --json name,bucket,link", "timeout").await,
         FeatureVerdict::Allow
     );
+    // A git command its cell left running unawaited is refused the same way.
+    assert!(matches!(
+        ask("git fetch origin main", "unawaited").await,
+        FeatureVerdict::Block(reason) if reason.contains("in the background")
+    ));
     set_session_turn_origin(&fixture.context.session_id, TurnOrigin::Typed);
     assert_eq!(
         ask("git fetch origin main", "timeout").await,

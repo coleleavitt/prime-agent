@@ -62,7 +62,7 @@ pub const TRANSCRIPT_READ_DISPLAY_MIME: &str = "application/vnd.prime-agent.tran
 /// default on its presence.
 pub const BASH_COMPLETED_REQUEST_TYPE: &str = "bash.completed";
 /// The kernel's question before a command that may run git goes on in the
-/// background (`{id, pid, command, reason}`); a refusal
+/// background (`{id, pid, command, reason: timeout|unawaited}`); a refusal
 /// (`bash.background refused: ...`) makes it kill the command instead.
 pub const BASH_BACKGROUND_REQUEST_TYPE: &str = "bash.background";
 

@@ -484,11 +484,13 @@ running turn takes it at its next boundary, an idle session starts a turn.
 
 - `bash.background {id, pid, command, reason}`: asked before a command that may
   run git (its text names `git`) goes on in the background; `reason` is
-  `timeout` (its `bash(timeout=)` expired with `on_timeout="background"`).
-  The host answers `{}`; a
+  `timeout` (its `bash(timeout=)` expired with `on_timeout="background"`) or
+  `unawaited` (its cell ended while it ran and nothing in the cell awaited
+  it). The host answers `{}`; a
   session policy may refuse it (`bash.background refused: ...`, the `/steward`
   fence on an unattended turn), and the kernel then kills the command (a
-  timeout ends it as timed out, the refusal named in its output). Any other
+  timeout ends it as timed out, the refusal named in its output; an unawaited
+  command's completion notice names the refusal). Any other
   error, an older host's included, lets it go on.
 - `bash.completed {pid, command, exitCode, outputTail?, outputBytes?, outputPath?, durationMs?}`: a
   detached `bash()` command finished and nothing read its result. The tail
