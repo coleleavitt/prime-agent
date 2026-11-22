@@ -9,6 +9,7 @@ mod feature;
 mod gate;
 mod js;
 mod outcome;
+mod record;
 mod reducer;
 mod referee;
 mod run;
@@ -42,6 +43,7 @@ pub use feature::{
 };
 pub use gate::*;
 pub use js::{canonical_json, locale_compare, sha256_hex};
+pub use record::*;
 pub use reducer::*;
 pub use referee::*;
 pub use run::{

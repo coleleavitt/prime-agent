@@ -75,6 +75,7 @@ use crate::gate::{
     set_stored_ravo_state,
     stored_ravo_state,
 };
+use crate::record::ravo_report_record;
 use crate::reducer::RavoWindowClock;
 use crate::referee::ReplayRunner;
 use crate::trigger::{FailureRequest, RequestKind, failure_refine, queue, read_trigger};
@@ -859,10 +860,7 @@ impl RavoVerdict {
             report.rationale
         );
         let mut extensions = Map::new();
-        extensions.insert(
-            RAVO_KEY.to_string(),
-            serde_json::to_value(report).unwrap_or(Value::Null),
-        );
+        extensions.insert(RAVO_KEY.to_string(), ravo_report_record(report));
         extensions.insert("rejectionCause".to_string(), Value::from(cause.as_str()));
         if !self.triggers.is_empty() {
             extensions.insert(
@@ -979,10 +977,9 @@ impl RefinementGateVerdict for RavoVerdict {
                 stored_ravo_state(state).as_ref(),
             );
             set_stored_ravo_state(state, &next);
-            result.extensions.insert(
-                RAVO_KEY.to_string(),
-                serde_json::to_value(&self.report).unwrap_or(Value::Null),
-            );
+            result
+                .extensions
+                .insert(RAVO_KEY.to_string(), ravo_report_record(&self.report));
         }
         if !self.triggers.is_empty() {
             result.extensions.insert(

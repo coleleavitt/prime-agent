@@ -479,6 +479,27 @@ async fn a_measured_commit_regresses_when_its_claim_recurs_in_the_window() {
     );
     // The ledger's own key survived the refine's save.
     assert_eq!(session.stored().failures().failures[&fingerprint].count, 2);
+    // The result records the next state by reference (the store holds it
+    // whole), in the session row and in the local mirror alike.
+    let reference = json!({
+        "championId": result.id,
+        "lineageDepth": 1,
+        "opponentCount": 6,
+        "evaluatedProposalCount": 1
+    });
+    assert_eq!(
+        result.extensions["ravo"]["authorization"]["nextStateRef"],
+        reference
+    );
+    assert_eq!(
+        result.extensions["ravo"]["authorization"].get("nextState"),
+        None
+    );
+    let mirror =
+        std::fs::read_to_string(session.global_dir.join("local_refinement_history.jsonl")).unwrap();
+    let row: Value = serde_json::from_str(mirror.lines().last().unwrap()).unwrap();
+    assert_eq!(row["ravo"]["authorization"]["nextStateRef"], reference);
+    assert_eq!(row["ravo"]["authorization"].get("nextState"), None);
 
     session.failing_turn();
     assert_eq!(
