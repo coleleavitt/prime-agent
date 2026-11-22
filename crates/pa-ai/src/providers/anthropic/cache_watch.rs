@@ -10,6 +10,16 @@
 //! message history (with the first rewritten message). With nothing
 //! changed the gap since the previous reply names an expired lifetime, and
 //! a short gap a cache the server dropped.
+//!
+//! Two additions over Claude Code's check:
+//! - **Account.** The cache belongs to the organization the request is
+//!   billed to. A request whose `metadata.user_id` names another account
+//!   (the shared store moved the session to another login) starts with an
+//!   empty cache: `account_changed`.
+//! - **Content shape.** A user turn whose `content` is a string is the same
+//!   prompt as that string in one text block. The breakpoint on the last
+//!   user turn turns its string into such a block, so the request after it
+//!   sends the same turn as a string again; that is not a rewrite.
 
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -45,6 +55,8 @@ pub(crate) struct Fingerprint {
     model: String,
     betas: Vec<String>,
     params: u64,
+    /// The account the request is billed to (`metadata.user_id`).
+    account: u64,
     messages: Vec<u64>,
     retention: CacheRetention,
 }
@@ -64,6 +76,9 @@ pub(crate) struct CacheBreak {
     pub(crate) causes: Vec<&'static str>,
     /// The first message that differs from the previous request's.
     pub(crate) first_changed_message: Option<usize>,
+    /// How many messages the previous request and this one sent.
+    pub(crate) previous_messages: usize,
+    pub(crate) messages: usize,
     pub(crate) added_tools: Vec<String>,
     pub(crate) removed_tools: Vec<String>,
     pub(crate) changed_tools: Vec<String>,
@@ -105,6 +120,37 @@ fn hash_without_markers(value: &Value, hasher: &mut DefaultHasher) {
             }
         }
     }
+}
+
+/// One message's digest: its string `content` as the one text block it
+/// stands for, so the breakpoint's string-to-block wrap reads as the same
+/// message.
+fn message_digest(message: &Value) -> u64 {
+    match message.get("content") {
+        Some(Value::String(text)) => {
+            let mut block = message.clone();
+            block["content"] = serde_json::json!([{ "type": "text", "text": text }]);
+            digest(Some(&block))
+        }
+        _ => digest(Some(message)),
+    }
+}
+
+/// The account a request is billed to: `metadata.user_id`, or the
+/// `account_uuid` inside it when it is Claude Code's JSON form (whose
+/// device and session ids may change with the account alone).
+fn account_digest(payload: &Value) -> u64 {
+    let Some(user_id) = payload
+        .get("metadata")
+        .and_then(|metadata| metadata.get("user_id"))
+    else {
+        return digest(None);
+    };
+    let account = user_id
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|parsed| parsed.get("account_uuid").cloned());
+    digest(Some(account.as_ref().unwrap_or(user_id)))
 }
 
 fn digest(value: Option<&Value>) -> u64 {
@@ -163,15 +209,11 @@ pub(crate) fn fingerprint(
             .to_string(),
         betas,
         params: params.finish(),
+        account: account_digest(payload),
         messages: payload
             .get("messages")
             .and_then(Value::as_array)
-            .map(|messages| {
-                messages
-                    .iter()
-                    .map(|message| digest(Some(message)))
-                    .collect()
-            })
+            .map(|messages| messages.iter().map(message_digest).collect())
             .unwrap_or_default(),
         retention,
     }
@@ -213,6 +255,8 @@ fn diagnose(
     let mut found = CacheBreak {
         previous_cache_read: prior.cache_read,
         gap_ms: now_ms - prior.finished_ms,
+        previous_messages: prior.fingerprint.messages.len(),
+        messages: current.messages.len(),
         ..CacheBreak::default()
     };
     if previous.system != current.system {
@@ -247,6 +291,9 @@ fn diagnose(
     }
     if previous.retention != current.retention {
         found.causes.push("cache_ttl_changed");
+    }
+    if previous.account != current.account {
+        found.causes.push("account_changed");
     }
     let shared = previous.messages.len().min(current.messages.len());
     let first_changed = (0..shared)
@@ -393,6 +440,8 @@ mod tests {
                     "messages_rewritten",
                 ],
                 first_changed_message: Some(1),
+                previous_messages: 3,
+                messages: 4,
                 added_tools: vec!["bash".to_string()],
                 removed_tools: vec!["edit".to_string()],
                 changed_tools: Vec::new(),
@@ -429,6 +478,71 @@ mod tests {
                 diagnose(&prior(print.clone(), 50_000), &print, usage(0), gap_ms).expect("a break");
             assert_eq!(found.causes, [cause], "{retention:?} after {gap_ms} ms");
         }
+    }
+
+    /// The breakpoint wraps the last user turn's string in a text block;
+    /// the next request sends that turn as a string again, which is the
+    /// same prompt. 2026-11-22 14:22:00: a subagent's break was logged as
+    /// `messages_rewritten` at the previous request's last message.
+    #[test]
+    fn a_marked_string_turn_is_the_same_turn_unmarked() {
+        let mut before = body("s", &[], &["task", "notice"]);
+        before["messages"][1]["content"] = json!([
+            {"type": "text", "text": "notice", "cache_control": {"type": "ephemeral"}}
+        ]);
+        let mut after = body("s", &[], &["task", "notice", "reply", "next"]);
+        after["messages"][2]["role"] = json!("assistant");
+        let found = diagnose(
+            &prior(fingerprint(&before, &[], CacheRetention::Short), 50_000),
+            &fingerprint(&after, &[], CacheRetention::Short),
+            usage(0),
+            1_000,
+        )
+        .expect("a break");
+        assert_eq!(found.causes, ["likely_server_side"]);
+        assert_eq!(found.first_changed_message, None);
+        // A changed text is still a rewrite.
+        after["messages"][1]["content"] = json!("notice, edited");
+        let found = diagnose(
+            &prior(fingerprint(&before, &[], CacheRetention::Short), 50_000),
+            &fingerprint(&after, &[], CacheRetention::Short),
+            usage(0),
+            1_000,
+        )
+        .expect("a break");
+        assert_eq!(found.first_changed_message, Some(1));
+    }
+
+    /// A request billed to another account (the shared store moved the
+    /// session to another login) starts with that organization's empty
+    /// cache. 2026-11-22 14:21:56/14:24:52: both of a subagent's breaks
+    /// inside the cache lifetime followed such a move by under 4 s.
+    #[test]
+    fn another_account_is_named() {
+        let user = |account: &str, session: &str| {
+            let mut payload = body("s", &[], &["a"]);
+            payload["metadata"] = json!({
+                "user_id": json!({"device_id": "d", "account_uuid": account, "session_id": session}).to_string()
+            });
+            fingerprint(&payload, &[], CacheRetention::Short)
+        };
+        let found = diagnose(
+            &prior(user("acct-1", "s-1"), 50_000),
+            &user("acct-2", "s-2"),
+            usage(0),
+            1_000,
+        )
+        .expect("a break");
+        assert_eq!(found.causes, ["account_changed"]);
+        // The same account under another session id is the same cache.
+        let found = diagnose(
+            &prior(user("acct-1", "s-1"), 50_000),
+            &user("acct-1", "s-2"),
+            usage(0),
+            1_000,
+        )
+        .expect("a break");
+        assert_eq!(found.causes, ["likely_server_side"]);
     }
 
     /// The watch remembers each conversation's last request separately.

@@ -948,6 +948,8 @@ fn report_cache(
         ttl_reason = decision.reason,
         causes = found.causes.join(","),
         first_changed_message = found.first_changed_message,
+        previous_messages = found.previous_messages,
+        messages = found.messages,
         added_tools = found.added_tools.join(","),
         removed_tools = found.removed_tools.join(","),
         changed_tools = found.changed_tools.join(","),
