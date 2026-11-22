@@ -13,13 +13,16 @@ use crate::surrogate::SurrogateModel;
 
 /// Escalation ladder: each step forces a lower eviction floor (chars).
 /// The `tool_use` floor tracks at half the text floor (min 60).
-// Loaded from config.jsonc at runtime (falls back to default if missing).
+// Read from the embedded config.jsonc (this default where it has none).
 const DEFAULT_FLOOR_LADDER: [usize; 5] = [800, 400, 200, 120, 60];
 
 fn load_floor_ladder() -> Vec<usize> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/config.jsonc");
-    let content = std::fs::read_to_string(&path).unwrap_or_default();
-    let json = crate::filter::strip_comments(&content);
+    floor_ladder_from(crate::filter::BUNDLED_CONFIG)
+}
+
+/// The eviction floor ladder of `config.jsonc` text.
+fn floor_ladder_from(content: &str) -> Vec<usize> {
+    let json = crate::filter::strip_comments(content);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
     if let Some(arr) = v["eviction_floor_ladder"].as_array() {
         arr.iter()
@@ -215,6 +218,21 @@ impl RefusalGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ladder comes from the `config.jsonc` embedded in the binary, not
+    /// from the build machine's source tree at run time.
+    #[test]
+    fn the_floor_ladder_is_read_from_the_embedded_config() {
+        assert_eq!(load_floor_ladder(), vec![800, 400, 200, 120, 60]);
+        assert_eq!(
+            floor_ladder_from(
+                r#"{ // a comment
+                "eviction_floor_ladder": [500, 50] }"#
+            ),
+            vec![500, 50]
+        );
+        assert_eq!(floor_ladder_from(""), DEFAULT_FLOOR_LADDER.to_vec());
+    }
 
     #[test]
     fn test_guard_new() {

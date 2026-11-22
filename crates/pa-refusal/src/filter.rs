@@ -20,9 +20,11 @@
 //! ## Configuration
 //!
 //! All thresholds, rewrite rules, and strip patterns load from `config.jsonc`
-//! in the same crate directory. At runtime the file is read from the binary's
-//! resource path (`env!("CARGO_MANIFEST_DIR")`), so rebuilding is required
-//! for new rules. A future improvement is a hot-reload path via a config watcher.
+//! in the same crate directory, embedded in the binary at build time
+//! ([`BUNDLED_CONFIG`]); rebuilding is required for new rules. (It used to be
+//! read at run time from `env!("CARGO_MANIFEST_DIR")`, the build machine's
+//! source tree, which an installed binary has no business reading.)
+//! [`ContentFilter::reload_from`] still reads a file the caller names.
 //!
 //! ## Audit trail
 //!
@@ -296,6 +298,13 @@ impl TermDict {
             );
             String::new()
         });
+        Self::from_jsonc_str(&content)
+    }
+
+    /// Load a `TermDict` from `config.jsonc` text.
+    /// Returns the legacy default if the text is empty or malformed.
+    #[must_use]
+    pub fn from_jsonc_str(content: &str) -> Self {
         if content.trim().is_empty() {
             return Self::default();
         }
@@ -319,7 +328,7 @@ impl TermDict {
         strip_patterns.push(("```toml".into(), 0.4));
 
         // Parse the JSONC manually (strip // and /* */ comments, then parse as JSON).
-        let json = strip_comments(&content);
+        let json = strip_comments(content);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap_or_else(|e| {
             debug!("Failed to parse config.jsonc: {e}");
             serde_json::Value::Null
@@ -493,6 +502,10 @@ pub struct ContentFilter {
     cache: std::sync::Mutex<HashMap<String, ClassificationResult>>,
 }
 
+/// The crate's `config.jsonc`, embedded at build time: the configuration
+/// [`ContentFilter::default`] and the guard's eviction ladder read.
+pub const BUNDLED_CONFIG: &str = include_str!("config.jsonc");
+
 impl ContentFilter {
     #[must_use]
     pub fn new() -> Self {
@@ -502,7 +515,7 @@ impl ContentFilter {
 
 impl Default for ContentFilter {
     fn default() -> Self {
-        Self::from_path(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/config.jsonc"))
+        Self::from_jsonc_str(BUNDLED_CONFIG)
     }
 }
 
@@ -1194,10 +1207,16 @@ impl ContentFilter {
     /// Load from a specific config.jsonc path.
     #[must_use]
     pub fn from_path(path: &std::path::Path) -> Self {
-        let terms = TermDict::from_jsonc(path);
-        // Read thresholds from the same file
-        let jsonc = std::fs::read_to_string(path).unwrap_or_default();
-        let json = strip_comments(&jsonc);
+        Self::from_jsonc_str(&std::fs::read_to_string(path).unwrap_or_default())
+    }
+
+    /// Load from `config.jsonc` text (the built-in defaults where it is
+    /// empty or malformed).
+    #[must_use]
+    pub fn from_jsonc_str(jsonc: &str) -> Self {
+        let terms = TermDict::from_jsonc_str(jsonc);
+        // Read thresholds from the same text
+        let json = strip_comments(jsonc);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
         let t = &v["thresholds"];
         let rewrite = t["rewrite"].as_f64().unwrap_or(0.4);
