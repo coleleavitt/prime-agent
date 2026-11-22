@@ -426,9 +426,6 @@ session that is not its fork child, so a session cannot label a question as anot
 - Claude Code's mode inheritance for bubble (a parent in `plan`/`dontAsk`/`acceptEdits`/
   `bypassPermissions`/`auto` hands its mode to the fork): how a child's `pa-permissions` mode
   relates to its parent's is unchanged here and was not examined.
-- A test that drives a real daemon fork worker end to end: the child route over a supervisor link,
-  the parent's handler and the registry's fork check are tested apart (6.6), the worker's wiring of
-  the parent lookup into the engine build is not.
 
 ### 6.6 Implementation and tests
 
@@ -456,5 +453,12 @@ session that is not its fork child, so a session cannot label a question as anot
   `spawn_name_reservation_tests::a_fork_child_is_created_over_a_copy_of_the_parents_conversation`
   (now also: the registry names its fork child, not a plain child or a stranger), and
   `protocol::tests::parent_confirmations_route_to_the_parent_session`.
+- End to end, `pa-daemon/tests/fork_bubble_e2e.rs`
+  `a_fork_childs_question_is_answered_on_the_parent`: the real supervisor, a parent worker whose
+  kernel runs `rlm.spawn(..., agent="fork")`, and a fork worker whose kernel sends `goal.propose`
+  (it asks through `features::confirm`). The question appears on the parent's `confirmation`
+  status (`agent: "forked"`), `answer_feature_confirmation` on the parent declines it, and the
+  fork's conversation gets the declined notice. With the worker's route not built it fails: no
+  question reaches the parent. Needs the sandbox kernel venv (skips without one).
 - pa-tui `session_ui/feature_confirm.rs`: `agent` parsed, "<agent> asks:" above the action.
 - The print runtime's inline host (refuses forks).
