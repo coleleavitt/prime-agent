@@ -282,6 +282,11 @@ pub struct AgentSession {
     /// of its prompt; `None` until the engine wiring installs them (a
     /// session built directly sends none).
     context_rows: Option<Arc<context_rows::SessionContextRows>>,
+    /// The next admitted turn's context and reminder rows, computed ahead
+    /// of its admission ([`AgentSession::stage_turn_context_rows`]): the
+    /// daemon worker journals them before the turn's accepted row, so the
+    /// turn must carry exactly these rows, not a second computation.
+    staged_turn_rows: std::sync::Mutex<Option<Vec<pa_agent::types::AgentMessage>>>,
     /// Serializes notice admissions with parent input and generation close.
     terminal_admission: tokio::sync::Mutex<TerminalAdmission>,
     /// Agent-message reply IDs pre-synced by the parent inbox. Ordinary
@@ -411,6 +416,7 @@ impl AgentSession {
             refinement_gate: None,
             auto_refine_policy: None,
             context_rows: None,
+            staged_turn_rows: std::sync::Mutex::new(None),
             terminal_admission: tokio::sync::Mutex::new(TerminalAdmission::default()),
             pre_synced_reply_ids,
             terminal_pump_shutdown,

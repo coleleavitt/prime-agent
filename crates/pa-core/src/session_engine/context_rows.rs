@@ -36,6 +36,24 @@ pub const SESSION_CONTEXT_CUSTOM_TYPE: &str = "session_context";
 /// The custom type of a context delta row.
 pub const SESSION_CONTEXT_UPDATE_CUSTOM_TYPE: &str = "session_context_update";
 
+/// The hidden rows a turn sends that an embedding with its own durable
+/// file must journal (the daemon worker), in request order, so a resumed
+/// session rebuilds the conversation the model saw: the session context and
+/// its updates, the reminders, and the installed features' context.
+pub const JOURNALED_HIDDEN_ROW_TYPES: [&str; 4] = [
+    SESSION_CONTEXT_CUSTOM_TYPE,
+    SESSION_CONTEXT_UPDATE_CUSTOM_TYPE,
+    super::reminders::SYSTEM_REMINDER_CUSTOM_TYPE,
+    super::admission::FEATURE_CONTEXT_CUSTOM_TYPE,
+];
+
+/// Whether a custom row of `custom_type` is one of
+/// [`JOURNALED_HIDDEN_ROW_TYPES`].
+#[must_use]
+pub fn is_journaled_hidden_row_type(custom_type: &str) -> bool {
+    JOURNALED_HIDDEN_ROW_TYPES.contains(&custom_type)
+}
+
 /// Builds the session's current context. Blocking (git probes, instruction
 /// file reads): called off the async runtime.
 pub type SessionContextSource = Arc<dyn Fn() -> SessionContext + Send + Sync>;

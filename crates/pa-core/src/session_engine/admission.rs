@@ -1,3 +1,5 @@
+use pa_types::sync::MutexExt;
+
 use super::slash_commands::parse_session_command;
 use super::{
     AgentSession,
@@ -89,7 +91,10 @@ impl AgentSession {
         message: &pa_types::session::CustomMessage,
     ) -> anyhow::Result<PromptOutcome> {
         let admission = self.terminal_admission.lock().await;
-        self.refuse_if_busy().await?;
+        if let Err(error) = self.refuse_if_busy().await {
+            self.discard_staged_turn_context_rows();
+            return Err(error);
+        }
         let prompt_messages = self.injected_prompt_messages(message).await?;
         let agent_admission = self.agent.admission().await;
         let turn = self
@@ -240,6 +245,8 @@ impl AgentSession {
                 .unwrap_or(crate::features::TurnOrigin::Program)
         });
         if busy {
+            // Rows staged for an idle turn do not ride a queued one.
+            self.discard_staged_turn_context_rows();
             let message = user_prompt_message(&normalized, &images);
             let mut rows: Vec<_> = feature_row.into_iter().collect();
             rows.extend(ultracode_rows);
@@ -271,7 +278,6 @@ impl AgentSession {
             }
             prompt_messages.extend(self.take_next_turn_rows().await);
             prompt_messages.extend(self.plan_mode_context_row());
-            prompt_messages.extend(feature_row);
             prompt_messages.extend(ultracode_rows);
             prompt_messages.push(user_prompt_message(&normalized, &images));
             // Each batched action contributes its user row after the
@@ -293,6 +299,12 @@ impl AgentSession {
                 };
                 prompt_messages.push(user_prompt_message(&row_text, &row.images));
             }
+            // The features' context about the prompt follows it (Claude
+            // Code's attachments after the user turn). The daemon worker
+            // journals the turn's accepted rows before admission and this
+            // row when the loop settles it, so after the prompt is where the
+            // durable file can put it: a resume rebuilds the order sent.
+            prompt_messages.extend(feature_row);
             // A refinement committing at the idle boundary holds the agent's
             // admission: the prompt waits it out instead of reading busy.
             let agent_admission = self.agent.admission().await;
@@ -361,8 +373,37 @@ impl AgentSession {
         self.context_rows.as_ref()
     }
 
-    /// The context and reminder rows an admitted turn carries first.
+    /// The context and reminder rows an admitted turn carries first: the
+    /// staged ones when [`Self::stage_turn_context_rows`] computed them for
+    /// this turn, else computed now.
     async fn context_turn_rows(&self) -> Vec<pa_agent::types::AgentMessage> {
+        if let Some(staged) = self.staged_turn_rows.lock_or_recover().take() {
+            return staged;
+        }
+        self.compute_context_turn_rows().await
+    }
+
+    /// Compute the next idle turn's context and reminder rows now and keep
+    /// them for its admission, which carries exactly these rows (the
+    /// reminders consume what they report, so a second computation would
+    /// differ). The daemon worker journals the returned rows ahead of the
+    /// turn's accepted row: the durable file then holds the rows in the
+    /// order the request sends them, and a resumed session rebuilds the
+    /// conversation the model saw (`context_rows::announced` finds the
+    /// journaled `session_context`). A turn that is not admitted idle (a busy
+    /// session queues it) discards them.
+    pub async fn stage_turn_context_rows(&self) -> Vec<pa_agent::types::AgentMessage> {
+        let rows = self.compute_context_turn_rows().await;
+        *self.staged_turn_rows.lock_or_recover() = Some(rows.clone());
+        rows
+    }
+
+    /// Drop rows staged for a turn that will not be admitted idle.
+    pub fn discard_staged_turn_context_rows(&self) {
+        self.staged_turn_rows.lock_or_recover().take();
+    }
+
+    async fn compute_context_turn_rows(&self) -> Vec<pa_agent::types::AgentMessage> {
         let Some(rows) = self.context_rows.as_ref() else {
             return Vec::new();
         };

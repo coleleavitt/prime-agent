@@ -221,14 +221,14 @@ async fn a_feature_refuses_a_tool_call_and_shapes_prompts() {
     assert_eq!(
         rows,
         vec![
-            ("feature_context".to_string(), "policy context".to_string()),
             ("user".to_string(), "call the danger tool".to_string()),
+            ("feature_context".to_string(), "policy context".to_string()),
             (
                 "toolResult error=true".to_string(),
                 "policy forbids the danger tool".to_string()
             ),
         ],
-        "the refused prompt left nothing; the admitted one carries the context row first"
+        "the refused prompt left nothing; the admitted one carries the context row after it"
     );
 }
 
