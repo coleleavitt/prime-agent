@@ -320,6 +320,7 @@ impl AgentsViewMode {
             }
         }
         self.rows = rows;
+        self.list_layout = None;
         if let Some(view) = self.shell_view.as_mut() {
             view.apply_activities(super::persistent_shells::activities(
                 &self.persistent_shells,

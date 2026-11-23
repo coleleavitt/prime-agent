@@ -629,8 +629,13 @@ impl Worker {
                 None,
             );
         };
-        let mut stats =
-            crate::session_stats::session_stats(store, self.engine.model_context_window());
+        let context_window = self.engine.model_context_window();
+        let mut stats = if payload.get("contextOnly").and_then(Value::as_bool) == Some(true) {
+            crate::session_stats::store_context_usage(store, context_window)
+                .map_or_else(|| json!({}), |usage| json!({ "contextUsage": usage }))
+        } else {
+            crate::session_stats::session_stats(store, context_window)
+        };
         drop(core);
         // The session's messaging counters (upstream #2352), only on
         // request (`includeMessagingStats: true`): the default reply stays

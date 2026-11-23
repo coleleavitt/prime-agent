@@ -26,7 +26,121 @@ use super::{
     truncate_text,
 };
 
+enum DisplayItem {
+    Spacer,
+    Heading(Section, usize),
+    ShellsHeading(usize),
+    Row(usize),
+    Status(usize, String),
+}
+
+pub(super) struct ListLayout {
+    width: usize,
+    ranked: bool,
+    columns: RowLayout,
+    counts: [(Section, usize); 4],
+    items: Vec<DisplayItem>,
+    blocks: Vec<Option<std::ops::Range<usize>>>,
+}
+
 impl AgentsViewMode {
+    /// The cached list layout's identity (its display items' address), so a
+    /// test can tell a reused layout from a rebuilt one.
+    #[cfg(test)]
+    pub(super) fn list_layout_identity(&self) -> Option<usize> {
+        self.list_layout
+            .as_ref()
+            .map(|layout| layout.items.as_ptr() as usize)
+    }
+
+    fn ensure_list_layout(&mut self, width: usize) {
+        let ranked = !self.query.trim().is_empty();
+        if self.list_layout.as_ref().is_some_and(|layout| {
+            layout.width == width
+                && layout.ranked == ranked
+                && layout.blocks.len() == self.rows.len()
+        }) {
+            return;
+        }
+        let counts = [
+            Section::Running,
+            Section::Idle,
+            Section::Inactive,
+            Section::External,
+        ]
+        .map(|section| {
+            (
+                section,
+                self.rows
+                    .iter()
+                    .filter(|row| row.kind == RowKind::Agent && row.section == section)
+                    .count(),
+            )
+        });
+        let mut items = Vec::new();
+        let mut blocks = vec![None; self.rows.len()];
+        let push_row = |items: &mut Vec<_>, blocks: &mut [_], index, row: &AgentsViewRow| {
+            let start = items.len();
+            items.push(DisplayItem::Row(index));
+            if row.kind == RowKind::Agent {
+                items.extend(
+                    feature_status_lines(&row.summary)
+                        .into_iter()
+                        .map(|line| DisplayItem::Status(index, line)),
+                );
+            }
+            blocks[index] = Some(start..items.len());
+        };
+        if ranked {
+            for (index, row) in self.rows.iter().enumerate() {
+                push_row(&mut items, &mut blocks, index, row);
+            }
+        } else {
+            let shell_count = self
+                .rows
+                .iter()
+                .filter(|row| row.kind == RowKind::PersistentShell)
+                .count();
+            if shell_count > 0 {
+                items.push(DisplayItem::ShellsHeading(shell_count));
+                for (index, row) in self
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.kind == RowKind::PersistentShell)
+                {
+                    push_row(&mut items, &mut blocks, index, row);
+                }
+            }
+            for (section, count) in counts {
+                if count == 0 {
+                    continue;
+                }
+                if !items.is_empty() {
+                    items.push(DisplayItem::Spacer);
+                }
+                items.push(DisplayItem::Heading(section, count));
+                let mut include = false;
+                for (index, row) in self.rows.iter().enumerate() {
+                    if row.depth == 0 {
+                        include = row.kind == RowKind::Agent && row.section == section;
+                    }
+                    if include {
+                        push_row(&mut items, &mut blocks, index, row);
+                    }
+                }
+            }
+        }
+        self.list_layout = Some(ListLayout {
+            width,
+            ranked,
+            columns: build_layout(&self.rows, width),
+            counts,
+            items,
+            blocks,
+        });
+    }
+
     pub(super) fn render_frame(
         &mut self,
         width: usize,
@@ -43,19 +157,12 @@ impl AgentsViewMode {
             return (lines, None);
         }
         let mut lines: Vec<Line> = Vec::new();
-        // The splash counts agent-kind rows only — nested subagent and summary rows never
-        // inflate the header.
-        let count_agents = |section: Section| {
-            self.rows
-                .iter()
-                .filter(|row| row.kind == RowKind::Agent && row.section == section)
-                .count()
-        };
-        let (running, idle, inactive) = (
-            count_agents(Section::Running),
-            count_agents(Section::Idle),
-            count_agents(Section::Inactive),
-        );
+        self.ensure_list_layout(width);
+        let [(_, running), (_, idle), (_, inactive), _] = self
+            .list_layout
+            .as_ref()
+            .expect("layout was prepared")
+            .counts;
         let mut extra_metadata = vec![(
             "agents".to_string(),
             format!("{running} running, {idle} idle, {inactive} inactive"),
@@ -303,32 +410,6 @@ impl AgentsViewMode {
         max_rows: usize,
         frame_row: usize,
     ) -> Vec<Line> {
-        /// One rendered display entry: the spacer between section blocks, a section heading,
-        /// one row (carrying its `self.rows` index — the click surface's row identity), or one
-        /// of an agent row's feature status sub-lines (TS `ravo`/`dream` display items, under
-        /// their row and carrying its index).
-        enum DisplayItem<'a> {
-            Spacer,
-            Heading(Section),
-            ShellsHeading(usize),
-            Row(usize, &'a AgentsViewRow),
-            Status(usize, &'a AgentsViewRow, String),
-            /// One note line of the selected row's expansion; one item per
-            /// line so the viewport clips at line granularity.
-            Detail(Line),
-        }
-        /// A row's display entries: the row, then (agent rows only, as TS) one sub-line per
-        /// feature status by feature name.
-        fn push_row<'a>(display: &mut Vec<DisplayItem<'a>>, index: usize, row: &'a AgentsViewRow) {
-            display.push(DisplayItem::Row(index, row));
-            if row.kind == RowKind::Agent {
-                display.extend(
-                    feature_status_lines(&row.summary)
-                        .into_iter()
-                        .map(|line| DisplayItem::Status(index, row, line)),
-                );
-            }
-        }
         // The click surface records this render's visible rows; the early exits below leave it
         // empty.
         self.click_rows.clear();
@@ -356,111 +437,44 @@ impl AgentsViewMode {
             };
             return vec![vec![self.theme.fg(ThemeColor::Dim, text)]];
         }
-        let layout = build_layout(&self.rows, width);
-        let mut note_details = self
-            .rows
+        self.ensure_list_layout(width);
+        let cached = self.list_layout.as_ref().expect("layout was prepared");
+        let layout = &cached.columns;
+        let (selected_display_index, detail_start, details) = cached
+            .blocks
             .get(self.selected)
-            .map(|row| self.render_note_details(row, width))
-            .filter(|details| !details.is_empty());
-        // Each non-empty section contributes a spacer (when not first), its heading, then its rows.
-        let counts: Vec<(Section, usize)> = [
-            Section::Running,
-            Section::Idle,
-            Section::Inactive,
-            Section::External,
-        ]
-        .into_iter()
-        .map(|section| {
-            (
-                section,
-                self.rows
-                    .iter()
-                    .filter(|row| row.kind == RowKind::Agent && row.section == section)
-                    .count(),
-            )
-        })
-        .collect();
-        let mut display: Vec<DisplayItem> = Vec::new();
-        // While a query is active the list is a ranked picker: one flat, relevance-ordered run
-        // of hits (per-row icons carry the status), not status section blocks.
-        if self.query.trim().is_empty() {
-            let shells: Vec<(usize, &AgentsViewRow)> = self
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.kind == RowKind::PersistentShell)
-                .collect();
-            if !shells.is_empty() {
-                display.push(DisplayItem::ShellsHeading(shells.len()));
-                display.extend(
-                    shells
-                        .into_iter()
-                        .map(|(index, row)| DisplayItem::Row(index, row)),
-                );
-            }
-            for (section, count) in &counts {
-                if *count == 0 {
-                    continue;
-                }
-                if !display.is_empty() {
-                    display.push(DisplayItem::Spacer);
-                }
-                display.push(DisplayItem::Heading(*section));
-                let mut include = false;
-                for (index, row) in self.rows.iter().enumerate() {
-                    if row.depth == 0 {
-                        include = row.kind == RowKind::Agent && row.section == *section;
-                    }
-                    if include {
-                        push_row(&mut display, index, row);
-                        if index == self.selected
-                            && let Some(details) = note_details.take()
-                        {
-                            display.extend(details.into_iter().map(DisplayItem::Detail));
-                        }
-                    }
-                }
-            }
+            .and_then(Option::as_ref)
+            .map_or((-1, 0, Vec::new()), |block| {
+                let row = &self.rows[self.selected];
+                let details =
+                    if self.query.trim().is_empty() && row.kind == RowKind::PersistentShell {
+                        Vec::new()
+                    } else {
+                        self.render_note_details(row, width)
+                    };
+                (block.start as isize, block.end, details)
+            });
+        let detail_end = detail_start + details.len();
+        let display_len = cached.items.len() + details.len();
+        let block_end = if selected_display_index >= 0 {
+            detail_end as isize - 1
         } else {
-            for (index, row) in self.rows.iter().enumerate() {
-                push_row(&mut display, index, row);
-                if index == self.selected
-                    && let Some(details) = note_details.take()
-                {
-                    display.extend(details.into_iter().map(DisplayItem::Detail));
-                }
+            selected_display_index
+        };
+        let display_at = |index: usize| {
+            if index < detail_start {
+                Some(&cached.items[index])
+            } else if index >= detail_end {
+                Some(&cached.items[index - details.len()])
+            } else {
+                None
             }
-        }
-        // The viewport: reserve the column header and its spacer, center the slice on the
-        // selected row, clip the overflow — a re-sorting rebuild keeps the selection on-screen.
+        };
+        // Reserve the header and center the viewport on the selected row.
         let header_rows = max_rows.saturating_sub(1).min(2);
         let visible_rows = max_rows - header_rows;
-        let selected_identity = self
-            .rows
-            .get(self.selected)
-            .map(|row| row.identity.as_str());
-        let selected_display_index = display
-            .iter()
-            .position(
-                |item| matches!(item, DisplayItem::Row(_, row) if Some(row.identity.as_str()) == selected_identity),
-            )
-            .map_or(-1, |index| index as isize);
-        // The selected row's block (the row, its feature status sub-lines and its
-        // note lines) stays in the slice while it fits; the row itself always does.
-        let block_end = match usize::try_from(selected_display_index) {
-            Ok(selected) => {
-                selected_display_index
-                    + display[selected + 1..]
-                        .iter()
-                        .take_while(|item| {
-                            matches!(item, DisplayItem::Status(..) | DisplayItem::Detail(_))
-                        })
-                        .count() as isize
-            }
-            Err(_) => selected_display_index,
-        };
         let anchor = selected_display_index - (visible_rows / 2) as isize;
-        let upper = display.len() as isize - visible_rows as isize;
+        let upper = display_len as isize - visible_rows as isize;
         let start = anchor.min(upper).max(0) as usize;
         // The clip markers read the FINAL slice: the shift below can move
         // the slice past the section heading of a top selection, and a
@@ -470,7 +484,7 @@ impl AgentsViewMode {
         // hides — the markers only turn on as the budget shrinks, so the
         // fold settles in a pass or two.
         let mut show_leading = start > 0 && visible_rows > 1;
-        let mut show_trailing = start + visible_rows < display.len() && visible_rows > 2;
+        let mut show_trailing = start + visible_rows < display_len && visible_rows > 2;
         let mut content_rows =
             visible_rows - usize::from(show_leading) - usize::from(show_trailing);
         let mut slice_start;
@@ -484,9 +498,9 @@ impl AgentsViewMode {
             } else {
                 start
             };
-            slice_end = (slice_start + content_rows).min(display.len());
+            slice_end = (slice_start + content_rows).min(display_len);
             let leading = slice_start > 0 && visible_rows > 1;
-            let trailing = slice_end < display.len() && visible_rows > 2;
+            let trailing = slice_end < display_len && visible_rows > 2;
             if (leading, trailing) == (show_leading, show_trailing) {
                 break;
             }
@@ -500,25 +514,26 @@ impl AgentsViewMode {
         let mut lines: Vec<Line> = Vec::with_capacity(content_rows);
         let mut click_rows: Vec<(usize, usize)> = Vec::new();
         // The hover rides the session under the mouse: a hovered status sub-line bands its row.
-        let hovered_index = display[slice_start..slice_end].iter().enumerate().find_map(
-            |(local, item)| match item {
-                DisplayItem::Row(index, _) | DisplayItem::Status(index, _, _)
-                    if self.hover_row == Some(frame_row + local + shift) =>
-                {
-                    Some(*index)
+        let hovered_index = self
+            .hover_row
+            .and_then(|row| row.checked_sub(frame_row + shift))
+            .filter(|local| *local < slice_end - slice_start)
+            .and_then(|local| display_at(slice_start + local))
+            .and_then(|item| match item {
+                DisplayItem::Row(index) | DisplayItem::Status(index, _) => Some(*index),
+                DisplayItem::Spacer | DisplayItem::Heading(..) | DisplayItem::ShellsHeading(_) => {
+                    None
                 }
-                _ => None,
-            },
-        );
-        for item in &display[slice_start..slice_end] {
+            });
+        for display_index in slice_start..slice_end {
             let local = lines.len();
+            let Some(item) = display_at(display_index) else {
+                lines.push(details[display_index - detail_start].clone());
+                continue;
+            };
             match item {
                 DisplayItem::Spacer => lines.push(Vec::new()),
-                DisplayItem::Heading(section) => {
-                    let count = counts
-                        .iter()
-                        .find(|(count_section, _)| count_section == section)
-                        .map_or(0, |(_, count)| *count);
+                DisplayItem::Heading(section, count) => {
                     let title = match section {
                         Section::External => self
                             .external_section_label()
@@ -538,26 +553,25 @@ impl AgentsViewMode {
                         truncate_text(&format!("Persistent shells ({count})"), width),
                     )]);
                 }
-                DisplayItem::Row(index, row) => {
+                DisplayItem::Row(index) => {
+                    let row = &self.rows[*index];
                     // The row's frame position carries the hover (operator directive
                     // 2026-09-29): the light band rides the row the mouse rests on.
                     let hovered = hovered_index == Some(*index);
-                    lines.push(self.render_row(row, &layout, width, hovered));
+                    lines.push(self.render_row(row, layout, width, hovered));
                     // Only selectable rows open on a click (a program
                     // row is read-only context).
                     if row.selectable() {
                         click_rows.push((local, *index));
                     }
                 }
-                DisplayItem::Status(index, row, line) => {
+                DisplayItem::Status(index, line) => {
+                    let row = &self.rows[*index];
                     lines.push(self.render_status_line(row, line, width));
                     // A sub-line is part of its session's click target.
                     if row.selectable() {
                         click_rows.push((local, *index));
                     }
-                }
-                DisplayItem::Detail(detail) => {
-                    lines.push(detail.clone());
                 }
             }
         }
@@ -574,7 +588,7 @@ impl AgentsViewMode {
             lines.insert(
                 0,
                 vec![crate::Span::styled(
-                    layout.legend,
+                    layout.legend.clone(),
                     self.theme
                         .fg_style(ThemeColor::Text)
                         .add_modifier(ratatui::style::Modifier::BOLD),

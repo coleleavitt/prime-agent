@@ -289,8 +289,13 @@ pub struct IndexListing {
 
 /// `git ls-files -s -v -z`: `T mode object stage\tpath\0`, where T is the
 /// one-letter tag.
-#[must_use]
-pub fn parse_index_listing(output: &[u8]) -> IndexListing {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CapturePaths {
+    DigestOnly,
+    IncludeTracked,
+}
+
+fn parse_index_listing(output: &[u8], paths: CapturePaths) -> IndexListing {
     let mut hash = Sha256::new();
     let mut listing = IndexListing {
         paths: HashSet::new(),
@@ -298,6 +303,10 @@ pub fn parse_index_listing(output: &[u8]) -> IndexListing {
         skip_worktree: Vec::new(),
         assume_unchanged: Vec::new(),
     };
+    // The index lists entries sorted by path, so a conflicted path's stages
+    // are adjacent: comparing with the previous record's path keeps the first
+    // stage, as the path set does, without a set entry per tracked path.
+    let mut previous_path: &[u8] = &[];
     let mut start = 0;
     while start < output.len() {
         let nul = output[start..]
@@ -311,15 +320,22 @@ pub fn parse_index_listing(output: &[u8]) -> IndexListing {
         if nul.is_some() {
             hash.update([0u8]);
         }
-        let text = String::from_utf8_lossy(record);
-        if let Some(tab) = text.find('\t') {
-            let path = &text[tab + 1..];
-            if !path.is_empty() && listing.paths.insert(path.to_string()) {
-                let tag = if tagged { record[0] } else { 0 };
-                if tag.is_ascii_lowercase() {
-                    listing.assume_unchanged.push(path.to_string());
-                } else if tag == b'S' {
-                    listing.skip_worktree.push(path.to_string());
+        let tag = if tagged { record[0] } else { 0 };
+        if let Some(tab) = record.iter().position(|&byte| byte == b'\t') {
+            let path_bytes = &record[tab + 1..];
+            if !path_bytes.is_empty() && path_bytes != previous_path {
+                previous_path = path_bytes;
+                let tagged_path = tag.is_ascii_lowercase() || tag == b'S';
+                if paths == CapturePaths::IncludeTracked || tagged_path {
+                    let path = String::from_utf8_lossy(path_bytes).into_owned();
+                    if paths == CapturePaths::IncludeTracked {
+                        listing.paths.insert(path.clone());
+                    }
+                    if tag.is_ascii_lowercase() {
+                        listing.assume_unchanged.push(path);
+                    } else if tag == b'S' {
+                        listing.skip_worktree.push(path);
+                    }
                 }
             }
         }
@@ -530,13 +546,24 @@ async fn split_skip_worktree_by_presence(
 /// # Errors
 ///
 /// The [`CaptureFailure`] that stopped the capture.
+pub async fn capture_workspace(
+    repo_root: &str,
+    agent_dir: Option<&Path>,
+) -> Result<WorkspaceSnapshot, CaptureFailure> {
+    capture_workspace_paths(repo_root, agent_dir, CapturePaths::IncludeTracked).await
+}
+
+/// [`capture_workspace`] with a choice of whether the snapshot keeps the
+/// tracked path set: the digest-only form skips a set entry per tracked path
+/// for callers that only compare digests.
 #[expect(
     clippy::too_many_lines,
     reason = "one pass over the TS capture, kept together for review against it"
 )]
-pub async fn capture_workspace(
+pub(crate) async fn capture_workspace_paths(
     repo_root: &str,
     agent_dir: Option<&Path>,
+    paths: CapturePaths,
 ) -> Result<WorkspaceSnapshot, CaptureFailure> {
     let root = Path::new(repo_root);
     let toplevel = run_git(root, &["rev-parse", "--show-toplevel"]).await?;
@@ -581,7 +608,7 @@ pub async fn capture_workspace(
         Err(GitFailure::Unavailable) => None,
         Err(GitFailure::Timeout) => return Err(CaptureFailure::GitTimeout),
     };
-    let listing = parse_index_listing(&index);
+    let listing = parse_index_listing(&index, paths);
 
     let mut targets: Vec<(String, bool)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -793,7 +820,7 @@ mod tests {
             b"H 100644 aaa 0\tplain.txt\0S 100644 bbb 0\tskip.txt\0h 100644 ccc 0\tassume.txt\0";
         let untagged =
             b"100644 aaa 0\tplain.txt\x00100644 bbb 0\tskip.txt\x00100644 ccc 0\tassume.txt\x00";
-        let listing = parse_index_listing(tagged);
+        let listing = parse_index_listing(tagged, CapturePaths::IncludeTracked);
         assert_eq!(
             listing,
             IndexListing {
@@ -804,6 +831,106 @@ mod tests {
                 digest: recall_digest(untagged),
                 skip_worktree: vec!["skip.txt".to_string()],
                 assume_unchanged: vec!["assume.txt".to_string()],
+            }
+        );
+    }
+
+    /// Digest-only capture keeps every field but the tracked path set exactly
+    /// as the full capture computes it, a conflicted path's stages included:
+    /// its first stage decides the tag, as the path set's first insert did.
+    #[test]
+    fn digest_only_listing_matches_the_full_listing_but_the_path_set() {
+        let conflicted =
+            b"H 100644 aaa 1\tboth.txt\0h 100644 bbb 2\tboth.txt\0S 100644 ccc 3\tboth.txt\0\
+              h 100644 ddd 0\tz.txt\0";
+        let full = parse_index_listing(conflicted, CapturePaths::IncludeTracked);
+        assert_eq!(
+            full,
+            IndexListing {
+                paths: ["both.txt", "z.txt"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+                digest: full.digest.clone(),
+                skip_worktree: Vec::new(),
+                assume_unchanged: vec!["z.txt".to_string()],
+            }
+        );
+        assert_eq!(
+            parse_index_listing(conflicted, CapturePaths::DigestOnly),
+            IndexListing {
+                paths: HashSet::new(),
+                ..full
+            }
+        );
+    }
+
+    /// The same parity over a real index: a merge conflict's three stages,
+    /// skip-worktree and assume-unchanged entries, and names with spaces,
+    /// tabs and non-UTF-8 bytes.
+    #[cfg(unix)]
+    #[test]
+    fn digest_only_listing_matches_the_full_listing_on_real_git_output() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let output = pa_core::git_env::fixture_git(repo)
+                .args([
+                    "-c",
+                    "core.hooksPath=/nonexistent",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(["-c", "init.defaultBranch=main", "-c", "gc.auto=0"])
+                .args(args)
+                .output()
+                .expect("git runs");
+            output.stdout
+        };
+        git(&["init", "-q"]);
+        let names: [&[u8]; 6] = [
+            b"plain.txt",
+            b"skip.txt",
+            b"assume.txt",
+            b"with space.txt",
+            b"tab\there.txt",
+            b"bytes-\xff.txt",
+        ];
+        for name in names {
+            std::fs::write(repo.join(std::ffi::OsStr::from_bytes(name)), name).expect("write");
+        }
+        std::fs::write(repo.join("both.txt"), "base\n").expect("write");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        git(&["checkout", "-qb", "side"]);
+        std::fs::write(repo.join("both.txt"), "side\n").expect("write");
+        git(&["commit", "-qam", "side"]);
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(repo.join("both.txt"), "main\n").expect("write");
+        git(&["commit", "-qam", "main"]);
+        git(&["merge", "-q", "side"]);
+        git(&["update-index", "--skip-worktree", "skip.txt"]);
+        git(&["update-index", "--assume-unchanged", "assume.txt"]);
+        let index = git(&["ls-files", "-s", "-v", "-z"]);
+        assert_eq!(
+            index
+                .split(|byte| *byte == 0)
+                .filter(|record| record.ends_with(b"\tboth.txt"))
+                .count(),
+            3,
+            "the merge left a three-stage conflict"
+        );
+
+        let full = parse_index_listing(&index, CapturePaths::IncludeTracked);
+        assert_eq!(full.paths.len(), names.len() + 1);
+        assert_eq!(full.skip_worktree, vec!["skip.txt".to_string()]);
+        assert_eq!(full.assume_unchanged, vec!["assume.txt".to_string()]);
+        assert_eq!(
+            parse_index_listing(&index, CapturePaths::DigestOnly),
+            IndexListing {
+                paths: HashSet::new(),
+                ..full
             }
         );
     }

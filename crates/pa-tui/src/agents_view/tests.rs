@@ -18,6 +18,7 @@ mod heartbeat_badge;
 mod hints_render;
 mod hover_band;
 mod key_bindings;
+mod list_layout_cache;
 mod notices;
 mod optimistic_rename;
 mod progress_note;

@@ -235,6 +235,17 @@ async fn the_attach_state_carries_the_stats_context_usage() {
         snapshot_state.get("contextUsage"),
         "the snapshot fill equals the stats response"
     );
+    // The tray's lightweight read (`contextOnly`) carries that same usage
+    // and nothing else: no counts, no spend walk.
+    let context_only = worker
+        .dispatch("get_session_stats", &json!({"contextOnly": true}))
+        .await;
+    assert!(context_only.success, "{context_only:?}");
+    assert_eq!(
+        context_only.data,
+        Some(json!({"contextUsage": snapshot_state.get("contextUsage").unwrap()})),
+        "the context-only reply is the usage alone"
+    );
 
     // A model-less engine keeps the field off the wire exactly like a TS
     // session without a model (the scripted default).

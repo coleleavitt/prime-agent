@@ -702,21 +702,24 @@ fn at_completion(ctx: &RunCtx, child: &mut PtyChild) -> anyhow::Result<Measured>
     Ok(Measured::single(Mark::since(child, started)))
 }
 
-/// From the resumed tail: PAGES `PageUps`, each timed to the first frame whose
-/// topmost block ordinal is above the previous frame's.
+/// From the resumed tail: PAGES `PageUps`, each timed to the first frame
+/// scrolled up from the previous one (see [`paged_up`]).
 fn transcript_paging(ctx: &RunCtx, child: &mut PtyChild) -> anyhow::Result<Measured> {
     wait_ordinal_frame(ctx, child)?;
     let first = topmost_ordinal(&child.screen_text());
     let mut pages = Vec::with_capacity(PAGES);
     for page in 1..=PAGES {
-        let before = topmost_ordinal(&child.screen_text())
+        let before = topmost_ordinal_row(&child.screen_text())
             .with_context(|| format!("no block ordinal on screen before page {page}"))?;
         let started = Instant::now();
         child.write(PAGE_UP)?;
         child.wait_screen(
-            &format!("page {page} above block ordinal {before}"),
+            &format!(
+                "page {page} scrolled up from block ordinal {} on row {}",
+                before.0, before.1
+            ),
             started + ctx.liveness,
-            |screen| topmost_ordinal(screen).is_some_and(|top| top < before),
+            |screen| paged_up(before, screen),
         )?;
         pages.push(Mark::since(child, started));
     }
@@ -751,6 +754,24 @@ fn wait_ordinal_frame(ctx: &RunCtx, child: &mut PtyChild) -> anyhow::Result<Inst
         Instant::now() + ctx.liveness,
         |screen| topmost_ordinal(screen).is_some(),
     )
+}
+
+/// The topmost block ordinal on screen and the screen row it sits on.
+fn topmost_ordinal_row(screen: &str) -> Option<(u64, usize)> {
+    screen
+        .lines()
+        .enumerate()
+        .filter_map(|(row, line)| topmost_ordinal(line).map(|ordinal| (ordinal, row)))
+        .min()
+}
+
+/// Whether `screen` is scrolled up from the frame whose topmost ordinal was
+/// `before`: an older block came into view, or that same block moved down.
+/// Only text blocks carry ordinals, so half a viewport of tool rows can move
+/// in above the topmost tagged block without a smaller ordinal appearing.
+fn paged_up(before: (u64, usize), screen: &str) -> bool {
+    topmost_ordinal_row(screen)
+        .is_some_and(|(ordinal, row)| ordinal < before.0 || (ordinal == before.0 && row > before.1))
 }
 
 /// The smallest block ordinal on screen is the topmost block.
@@ -1210,6 +1231,34 @@ mod idle {
 
 #[cfg(test)]
 mod tests {
+    /// The captured failure (`transcript-paging`, page 4): the key scrolled
+    /// 13 rows of tool output in above `ord2399`, which moved from row 4 to
+    /// row 17 and stayed the topmost tagged block. That is a page up; an
+    /// unchanged frame or one scrolled down is not.
+    #[test]
+    fn a_page_up_is_seen_when_untagged_rows_move_in_above_the_topmost_block() {
+        let screen = |rows: &[(usize, &str)]| {
+            let mut lines = vec![String::new(); 36];
+            for (row, text) in rows {
+                lines[*row] = (*text).to_string();
+            }
+            lines.join("\n")
+        };
+        let before_screen = screen(&[(4, " ord2399 a"), (9, " ord2400 b"), (13, " ord2401 c")]);
+        let before = super::topmost_ordinal_row(&before_screen).expect("ordinal");
+        assert_eq!(before, (2399, 4));
+        assert!(super::paged_up(
+            before,
+            &screen(&[(1, "    \"query\": \"x\""), (17, " ord2399 a")])
+        ));
+        assert!(super::paged_up(before, &screen(&[(30, " ord2398 z")])));
+        assert!(!super::paged_up(before, &before_screen));
+        assert!(!super::paged_up(
+            before,
+            &screen(&[(2, " ord2399 a"), (7, " ord2400 b")])
+        ));
+        assert!(!super::paged_up(before, &screen(&[(1, "no ordinals")])));
+    }
     use super::*;
 
     fn tiny_context(root: &Path) -> RunCtx {

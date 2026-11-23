@@ -38,7 +38,9 @@ pub fn register_host_handlers(handlers: &mut HostRequestHandlers, root: PathBuf)
             name,
             host_handler(move |payload| {
                 let store = store.clone();
-                async move { dispatch(name, &store, &payload) }
+                async move {
+                    tokio::task::spawn_blocking(move || dispatch(name, &store, &payload)).await?
+                }
             }),
         );
     }

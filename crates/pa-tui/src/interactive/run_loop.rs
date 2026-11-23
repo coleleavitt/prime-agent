@@ -915,18 +915,23 @@ pub(super) async fn fold_session_events(
     session: &mut SessionUi,
     view: &mut AgentView,
 ) {
+    // The whole batch shares one frame interval: a long queued burst yields to a paint and to
+    // input, and the frames left in the channel wake the next pass in order.
+    let deadline = Instant::now() + MIN_RENDER_INTERVAL;
     session.apply_client_event(first, view);
-    while let Ok(event) = events.try_recv() {
+    while Instant::now() < deadline
+        && let Ok(event) = events.try_recv()
+    {
         session.apply_client_event(event, view);
     }
     // A settled turn or compaction refreshes the tray's context usage; a model call that ended
     // inside a still-running turn refreshes it in the background.
     let compaction_settled = std::mem::take(&mut session.compaction_settled);
     let context_refresh_due = std::mem::take(&mut session.context_refresh_due);
-    if compaction_settled || (was_active && !session.turn_active) {
-        session.refresh_stats().await;
-        session.rebuild_tray(view);
-    } else if context_refresh_due && session.turn_active {
+    if compaction_settled
+        || (was_active && !session.turn_active)
+        || (context_refresh_due && session.turn_active)
+    {
         session.spawn_stats_refresh();
     }
     // A `session_binding` supersede notice: the session lives under a new active

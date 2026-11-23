@@ -30,7 +30,6 @@ use crate::mark::{
     WorkspaceSnapshot,
     WorkspaceState,
     absent_skip_worktree_digest,
-    capture_workspace,
     hex,
     workspace_digest,
 };
@@ -354,7 +353,12 @@ pub async fn write_recall_mark(
     let _lock = acquire_mark_lock(&mark_path).await?;
     // Captured under the lock so two sessions can never land an older
     // snapshot over a newer one.
-    let snapshot = capture_workspace(repo_root, Some(agent_dir)).await?;
+    let snapshot = crate::mark::capture_workspace_paths(
+        repo_root,
+        Some(agent_dir),
+        crate::mark::CapturePaths::DigestOnly,
+    )
+    .await?;
     let previous = read_recall_mark(repo_root, agent_dir);
     let digest = workspace_digest(&snapshot.state);
     let added: Vec<RecallClaim> = claims

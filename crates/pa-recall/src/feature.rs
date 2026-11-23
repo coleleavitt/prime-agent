@@ -35,13 +35,7 @@ use crate::claims::{
     mentions_build_command,
 };
 use crate::git::{find_recall_repo, resolve_repo_root};
-use crate::mark::{
-    CaptureFailure,
-    RECALL_UNVERIFIABLE,
-    capture_workspace,
-    is_fully_verifiable,
-    workspace_digest,
-};
+use crate::mark::{CaptureFailure, RECALL_UNVERIFIABLE, is_fully_verifiable, workspace_digest};
 use crate::render::{RECALL_BLOCK_MAX_BYTES, render_recall_block};
 use crate::store::{
     MarkSkipReason,
@@ -434,7 +428,11 @@ impl Inner {
             }
             let captured = tokio::time::timeout(
                 TOOL_PATH_DEADLINE,
-                capture_workspace(repo_root, Some(agent_dir)),
+                crate::mark::capture_workspace_paths(
+                    repo_root,
+                    Some(agent_dir),
+                    crate::mark::CapturePaths::DigestOnly,
+                ),
             )
             .await;
             let snapshot = match captured {

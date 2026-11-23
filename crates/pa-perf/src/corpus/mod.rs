@@ -243,6 +243,8 @@ pub fn generate(options: &CorpusOptions) -> anyhow::Result<Manifest> {
         serde_json::json!({
             "onboardingShown": true,
             "agentTraces": { "enabled": false },
+            "sessionArchiveMaxAgeDays": "off",
+            "sessionArchiveMaxSessions": "off",
         })
         .to_string(),
     )?;

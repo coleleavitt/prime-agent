@@ -157,6 +157,7 @@ impl SessionUi {
             queue_hold: None,
             context: None,
             stats_epoch: 0,
+            stats_task: None,
             stats_updates: activity_updates.context_stats,
             list_rows: Vec::new(),
             turn_active: false,
@@ -791,58 +792,33 @@ impl SessionUi {
         self.dirty = true;
     }
 
-    /// Refresh context usage from `get_session_stats`: tokens, context window,
-    /// and percent. The title's spend comes from the roster pushes instead.
-    pub(crate) async fn refresh_stats(&mut self) {
-        // A background read still in flight is older than this one.
-        self.stats_epoch += 1;
-        let Ok(data) = self
-            .bounded_request(
-                Duration::from_millis(UI_REQUEST_TIMEOUT_MS),
-                DaemonCommand::GetSessionStats {
-                    id: None,
-                    active_session_id: self.active_session_id.clone(),
-                    rest: Map::default(),
-                },
-            )
-            .await
-        else {
-            return;
-        };
-        // Unknown usage (tokens null right after a compaction, or a
-        // response without the field) clears the tray display.
-        self.context = data
-            .get("contextUsage")
-            .and_then(crate::chrome::ContextUsage::from_wire);
-        self.dirty = true;
-    }
-
-    /// Refresh context usage without holding the event loop: a model call ended while the run
-    /// goes on, so the tray follows the context as it grows instead of waiting for the run's end.
+    /// Refresh the tray's context usage without holding the event loop.
     pub(crate) fn spawn_stats_refresh(&mut self) {
         self.stats_epoch += 1;
         let epoch = self.stats_epoch;
         let client = self.client.clone();
         let session = self.active_session_id.clone();
         let tx = self.stats_updates.clone();
-        tokio::spawn(async move {
-            if let Ok(data) = client
-                .request_ok(DaemonCommand::GetSessionStats {
-                    id: None,
-                    active_session_id: session.clone(),
-                    rest: Map::default(),
-                })
-                .await
-            {
-                let _ = tx.send(ContextStatsUpdate {
-                    session,
-                    epoch,
-                    context: data
-                        .get("contextUsage")
-                        .and_then(crate::chrome::ContextUsage::from_wire),
-                });
-            }
-        });
+        self.stats_task = Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+            async move {
+                if let Ok(data) = client
+                    .request_ok(DaemonCommand::GetSessionStats {
+                        id: None,
+                        active_session_id: session.clone(),
+                        rest: Map::from_iter([("contextOnly".to_string(), Value::Bool(true))]),
+                    })
+                    .await
+                {
+                    let _ = tx.send(ContextStatsUpdate {
+                        session,
+                        epoch,
+                        context: data
+                            .get("contextUsage")
+                            .and_then(crate::chrome::ContextUsage::from_wire),
+                    });
+                }
+            },
+        )));
     }
 
     /// Land a background stats read: only the latest read for the attached session.

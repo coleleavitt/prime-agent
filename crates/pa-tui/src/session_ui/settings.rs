@@ -255,11 +255,7 @@ impl SessionUi {
         // The replacement's fresh branch renders from scratch, then the status row
         // lands.
         self.rebuild_transcript(view).await;
-        self.refresh_stats().await;
-        // The transcript rebuild ran before the refresh, so the refreshed context usage rides the
-        // chrome through this tray rebuild — without it the tray keeps the pre-import usage until
-        // the next settled turn.
-        self.rebuild_tray(view);
+        self.spawn_stats_refresh();
         self.note(&format!("Session imported from: {input_path}"), view);
         Ok(())
     }

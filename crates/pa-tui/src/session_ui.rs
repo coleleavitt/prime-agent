@@ -279,6 +279,9 @@ pub(crate) struct SessionUi {
     /// Monotonic id of the latest issued `get_session_stats` read; an older read's reply must
     /// not overwrite a newer tray value.
     stats_epoch: u64,
+    /// The latest background stats read: a newer read supersedes it, and the session's end
+    /// stops it, so an unanswered read never holds the daemon connection past either.
+    stats_task: Option<tokio_util::task::AbortOnDropHandle<()>>,
     stats_updates: mpsc::UnboundedSender<ContextStatsUpdate>,
     list_rows: Vec<Value>,
     pub(crate) turn_active: bool,

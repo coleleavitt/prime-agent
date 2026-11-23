@@ -1,8 +1,7 @@
 //! Local file-backed memory store: all memory lives under one directory,
 //! files are plain UTF-8, no index file. Writes are atomic (temp + rename);
-//! deletes remove empty parent directories up to the root. No locking: a
-//! single session serves a single kernel at a time, so there is no concurrent
-//! writer in practice.
+//! deletes remove empty parent directories up to the root. Mutations share
+//! an OS file lock across sessions using the same personal store.
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -69,6 +68,7 @@ impl LocalStore {
     /// the write fails.
     pub fn write(&self, path: &MemoryPath, content: &str) -> Result<(), MemoryError> {
         check_content_size(content)?;
+        let _lock = self.lock_mutations()?;
         let resolved = path.resolve(&self.root);
         if let Some(parent) = resolved.parent() {
             fs::create_dir_all(parent)?;
@@ -84,6 +84,7 @@ impl LocalStore {
     /// would exceed [`crate::memory::MAX_CONTENT_BYTES`], and
     /// [`MemoryError::Io`] when the write fails.
     pub fn append(&self, path: &MemoryPath, content: &str) -> Result<(), MemoryError> {
+        let _lock = self.lock_mutations()?;
         let resolved = path.resolve(&self.root);
         if let Some(parent) = resolved.parent() {
             fs::create_dir_all(parent)?;
@@ -114,6 +115,7 @@ impl LocalStore {
     /// the replacement would push the file past the content cap, and
     /// [`MemoryError::Io`] when the write fails.
     pub fn str_replace(&self, path: &MemoryPath, old: &str, new: &str) -> Result<(), MemoryError> {
+        let _lock = self.lock_mutations()?;
         let current = self.read(path)?;
         let occurrences = count_substring(&current, old);
         if occurrences != 1 {
@@ -135,6 +137,7 @@ impl LocalStore {
     /// Returns [`MemoryError::NotFound`] when `path` does not exist and
     /// [`MemoryError::Io`] when the removal fails.
     pub fn delete(&self, path: &MemoryPath) -> Result<(), MemoryError> {
+        let _lock = self.lock_mutations()?;
         let resolved = path.resolve(&self.root);
         match fs::remove_file(&resolved) {
             Ok(()) => {}
@@ -183,6 +186,29 @@ impl LocalStore {
         search_tree(&self.root, &self.root, query, limit, &mut hits)?;
         hits.sort_by(|a, b| (&a.path, a.line_number).cmp(&(&b.path, b.line_number)));
         Ok(hits)
+    }
+
+    fn lock_mutations(&self) -> io::Result<fs::File> {
+        let mut lock_name = self
+            .root
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "memory root has no name"))?
+            .to_os_string();
+        lock_name.push(".lock");
+        let lock_path = self.root.with_file_name(lock_name);
+        if let Some(parent) = lock_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path)?;
+        crate::platform::lock_exclusive(&lock)?;
+        Ok(lock)
     }
 }
 
@@ -349,7 +375,97 @@ fn search_file(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Barrier, mpsc};
+    use std::time::Duration;
+
     use super::*;
+
+    /// The store's lock file: a sibling of the root, outside the memory tree.
+    fn lock_path(store: &LocalStore) -> PathBuf {
+        let mut name = store.root().file_name().expect("root name").to_os_string();
+        name.push(".lock");
+        store.root().with_file_name(name)
+    }
+
+    /// A held lock on the store's lock file stops a second, independently
+    /// opened store's write until it is released.
+    #[test]
+    fn a_held_lock_holds_another_stores_write() {
+        let parent = tempfile::tempdir().expect("tempdir");
+        let root = parent.path().join("memory");
+        let first = LocalStore::new(root.clone());
+        let path = MemoryPath::parse("notes.md").unwrap();
+        first.write(&path, "first\n").unwrap();
+        assert_eq!(lock_path(&first), parent.path().join("memory.lock"));
+
+        let held = fs::OpenOptions::new()
+            .write(true)
+            .open(lock_path(&first))
+            .expect("the lock file exists after a write");
+        crate::platform::lock_exclusive(&held).expect("lock");
+        let (done_tx, done_rx) = mpsc::channel();
+        let writer = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let second = LocalStore::new(root);
+                let outcome = second.write(&path, "second\n");
+                done_tx.send(()).expect("send");
+                outcome
+            }
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the write waits for the held lock"
+        );
+        assert_eq!(first.read(&path).unwrap(), "first\n");
+        drop(held);
+        done_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the write lands once the lock is released");
+        writer.join().expect("writer").unwrap();
+        assert_eq!(first.read(&path).unwrap(), "second\n");
+    }
+
+    /// Appends from independently opened stores never interleave past the
+    /// size check, and the lock file never appears in list or search.
+    #[test]
+    fn concurrent_appends_from_two_stores_all_land_and_the_lock_stays_out_of_the_tree() {
+        let parent = tempfile::tempdir().expect("tempdir");
+        let root = parent.path().join("memory");
+        let path = MemoryPath::parse("log.md").unwrap();
+        let writers = 8;
+        let per_writer = 25;
+        let barrier = Arc::new(Barrier::new(writers));
+        let handles: Vec<_> = (0..writers)
+            .map(|writer| {
+                let (root, path, barrier) = (root.clone(), path.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    let store = LocalStore::new(root);
+                    barrier.wait();
+                    for line in 0..per_writer {
+                        store
+                            .append(&path, &format!("w{writer} l{line}\n"))
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("writer");
+        }
+        let store = LocalStore::new(root);
+        let text = store.read(&path).unwrap();
+        assert_eq!(text.lines().count(), writers * per_writer);
+        assert!(lock_path(&store).exists());
+        let listed: Vec<String> = store
+            .list(None)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        assert_eq!(listed, vec!["log.md".to_string()]);
+        assert!(store.search("lock", 10).unwrap().is_empty());
+    }
 
     fn store() -> (tempfile::TempDir, LocalStore) {
         let dir = tempfile::tempdir().expect("tempdir");

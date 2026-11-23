@@ -463,6 +463,7 @@ struct AgentsViewMode {
     roster: Vec<Value>,
     saved: Vec<Value>,
     rows: Vec<AgentsViewRow>,
+    list_layout: Option<render::ListLayout>,
     selected: usize,
     query: String,
     /// The status line: rendered at the bottom hint row in its tone, expired by the
@@ -736,6 +737,7 @@ impl AgentsViewMode {
             roster: Vec::new(),
             saved: Vec::new(),
             rows: Vec::new(),
+            list_layout: None,
             selected: 0,
             query,
             status,
