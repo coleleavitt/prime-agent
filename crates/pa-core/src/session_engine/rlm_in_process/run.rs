@@ -522,6 +522,12 @@ async fn child_usage_origin(
             };
         }
         if let FileEntry::CustomMessage { payload, .. } = entry {
+            // The rows the harness adds to a turn follow its input row
+            // (the spawn row, a message, a prompt): they never label it.
+            if crate::session_engine::context_rows::is_journaled_turn_row_type(&payload.custom_type)
+            {
+                continue;
+            }
             let message_id = payload
                 .details
                 .as_ref()

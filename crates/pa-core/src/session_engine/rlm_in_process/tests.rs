@@ -1809,6 +1809,25 @@ fn request_ends_with_notice(context: &pa_agent::stream::LlmContext, header: &str
         .is_some_and(|text| text.contains(header))
 }
 
+/// Whether the request's newest input row carries the notice `header`: the
+/// notice row, then only rows the harness adds to a turn (reminders, the
+/// harness digest), which follow a turn's input rows.
+fn request_turn_input_is_notice(context: &pa_agent::stream::LlmContext, header: &str) -> bool {
+    let texts: Vec<String> = context
+        .messages
+        .iter()
+        .map(|message| serde_json::to_string(message).unwrap_or_default())
+        .collect();
+    let Some(notice) = texts.iter().rposition(|text| text.contains(header)) else {
+        return false;
+    };
+    texts[notice + 1..].iter().all(|text| {
+        text.contains(r#""role":"user""#)
+            && (text.contains(r#""text":"<system-reminder>"#)
+                || text.contains(r#""text":"[harness-digest]"#))
+    })
+}
+
 /// One deterministic seam pause: the production arm confirms arrival
 /// (a two-party barrier) and then blocks until the test opens the latch.
 /// The latch is stateful — a release before arrival also passes.
@@ -4397,7 +4416,9 @@ async fn a_forced_assistant_persistence_failure_leaves_the_notice_pending() {
         calls_before + 1,
         "the replay drove exactly one notice-only turn"
     );
-    assert!(request_ends_with_notice(
+    // The notice is the replayed turn's input row; the rows the harness adds
+    // to the turn (a reminder here) follow it.
+    assert!(request_turn_input_is_notice(
         facts.catalog.provider("glm-5.3").calls().last().unwrap(),
         &json_marker("Agent \"persist-failed\" completed")
     ));
@@ -5159,10 +5180,25 @@ async fn a_fork_child_starts_from_the_parents_request() {
         wire_json(&expected),
         "the fork's request starts with the parent's"
     );
-    // The directive is the fork's input row, right after the parent's
-    // conversation (the turn's hidden rows follow it).
-    let directive = serde_json::to_string(&child.messages[expected.len()]).unwrap();
-    assert!(directive.contains("You are a worker fork"), "{directive}");
+    // The directive is the fork's input row after the parent's conversation.
+    // Only the fork's own harness digest may sit between them: a session that
+    // opens on a non-empty context appends (and persists) its stale digest at
+    // open, ahead of its first input row; the turn's hidden rows follow it.
+    let rest: Vec<String> = child.messages[expected.len()..]
+        .iter()
+        .map(|message| serde_json::to_string(message).unwrap())
+        .collect();
+    let at = rest
+        .iter()
+        .position(|message| message.contains("You are a worker fork"))
+        .unwrap_or_else(|| panic!("the fork's directive: {rest:#?}"));
+    assert!(
+        rest[..at]
+            .iter()
+            .all(|message| message.contains(r#""text":"[harness-digest]"#)),
+        "only the open's digest precedes the directive: {rest:#?}"
+    );
+    let directive = &rest[at];
     assert!(
         directive.contains("Directive: check the lane"),
         "{directive}"

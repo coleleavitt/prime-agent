@@ -1190,6 +1190,29 @@ fn compact_session_command_emits_the_result_on_success() {
     assert_eq!(rows[0]["customType"], "session_slash_command");
 }
 
+/// The reserve that puts the threshold halfway into a ~20k-token tool turn
+/// above the measured seed-turn baseline (the system prompt and tools the
+/// faux request carries grow with the product, so a fixed threshold drifts
+/// under the baseline and fires before the run).
+fn mid_run_threshold_reserve() -> u64 {
+    let (probe, _probe_dir) = faux_engine_with_settings(
+        &serde_json::json!({ "responses": [{"text": "seed reply"}] }),
+        1,
+    );
+    let mut events: Vec<EngineEvent> = Vec::new();
+    admit(&probe, "seed".to_string(), &mut events);
+    let baseline = events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::AssistantMessage(message) => message["usage"]["totalTokens"].as_u64(),
+            _ => None,
+        })
+        .expect("probe turn produced usage");
+    128_000u64
+        .saturating_sub(FAUX_REQUEST_BUDGET + baseline + 10_000)
+        .max(1)
+}
+
 #[test]
 fn threshold_crossing_inside_one_run_compacts_before_the_next_model_turn() {
     let (engine, _dir) = faux_engine_with_settings(
@@ -1202,7 +1225,7 @@ fn threshold_crossing_inside_one_run_compacts_before_the_next_model_turn() {
                 {"text":"task finished"}
             ]
         }),
-        128_000 - FAUX_REQUEST_BUDGET - 20_000,
+        mid_run_threshold_reserve(),
     );
     let mut events = Vec::new();
     admit(&engine, "seed".into(), &mut events);
@@ -1242,7 +1265,7 @@ fn failed_mid_run_compaction_resumes_without_retrying_each_tool_round() {
                 {"text":"task finished"}
             ]
         }),
-        128_000 - FAUX_REQUEST_BUDGET - 20_000,
+        mid_run_threshold_reserve(),
     );
     let mut events = Vec::new();
     admit(&engine, "seed".into(), &mut events);

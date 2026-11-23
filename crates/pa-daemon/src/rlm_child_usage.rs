@@ -23,7 +23,8 @@ fn message_role(entry: &SessionEntry, role: &str) -> bool {
 }
 
 /// The nearest preceding user or agent-session message row labels a completion's origin; non-agent
-/// custom rows and plain user rows label `direct_user`.
+/// custom rows and plain user rows label `direct_user`. The rows the harness adds to a turn
+/// (`context_rows::JOURNALED_TURN_ROW_TYPES`) follow the turn's input row and label nothing.
 fn child_usage_origin(entries: &[SessionEntry], assistant_index: usize) -> ChildUsageOrigin {
     for index in (0..assistant_index).rev() {
         let entry = &entries[index];
@@ -33,10 +34,16 @@ fn child_usage_origin(entries: &[SessionEntry], assistant_index: usize) -> Child
         if entry.type_ != "custom_message" {
             continue;
         }
-        let is_agent_message = entry
+        let custom_type = entry
             .fields
             .get("customType")
-            .and_then(serde_json::Value::as_str)
+            .and_then(serde_json::Value::as_str);
+        if custom_type
+            .is_some_and(pa_core::session_engine::context_rows::is_journaled_turn_row_type)
+        {
+            continue;
+        }
+        let is_agent_message = custom_type
             == Some(pa_core::session_engine::agent_messaging::AGENT_MESSAGE_CUSTOM_TYPE);
         let message_id = entry
             .fields
@@ -260,6 +267,40 @@ mod tests {
         assert_eq!(delta[0].0, ChildUsageOrigin::AgentMessage);
         assert_eq!(delta[0].1.input, 5);
         assert_eq!(delta[0].1.output, 1);
+    }
+
+    /// The rows the harness journals after a turn's input row (the session
+    /// context, a reminder, the harness digest) never label its completion:
+    /// a spawn task followed by them stays `spawn_task`, an agent message
+    /// `agent_message`.
+    #[test]
+    fn journaled_turn_rows_after_the_input_row_label_nothing() {
+        let hidden = |id: &str, custom_type: &str| custom_message_row(id, custom_type, &json!({}));
+        let entries = vec![
+            spawn_kickoff_row("c0", "ship the lane"),
+            hidden("h0", "session_context"),
+            hidden("h1", "system_reminder"),
+            hidden("h2", "harness_digest"),
+            assistant_row("a1", &captured_usage(10, 1, 11, 0.0), "stop"),
+            custom_message_row(
+                "c1",
+                "agent_message",
+                &json!({"id": "agentmsg_1", "message": "follow up"}),
+            ),
+            hidden("h3", "session_context_update"),
+            assistant_row("a2", &captured_usage(20, 2, 22, 0.0), "stop"),
+        ];
+        let (batches, _) = child_usage_batches(&entries, 0);
+        assert_eq!(
+            batches
+                .iter()
+                .map(|(origin, usage)| (*origin, usage.input))
+                .collect::<Vec<_>>(),
+            [
+                (ChildUsageOrigin::SpawnTask, 10),
+                (ChildUsageOrigin::AgentMessage, 20)
+            ]
+        );
     }
 
     /// The usage fold itself: rows accumulate per origin across the walk

@@ -310,12 +310,17 @@ async fn a_turn_without_a_model_turn_keeps_the_bare_fallback_frames() {
 /// carries only the retry's messages; no bare synthesized frame trails.
 #[tokio::test]
 async fn a_retried_turn_broadcasts_one_agent_end_per_run() {
+    // The faux worker engine reads the test process's cwd (`worker.rs`
+    // builds it from `current_dir`), so a large instruction file above the
+    // crate adds an `instruction_size_warning` boot row; it is the
+    // environment's, not this turn's, and stays out of the role list.
     fn roles_of(frame: &Value) -> Vec<String> {
         frame["messages"]
             .as_array()
             .map(|messages| {
                 messages
                     .iter()
+                    .filter(|message| message["customType"] != "instruction_size_warning")
                     .map(|message| message["role"].as_str().unwrap_or_default().to_string())
                     .collect()
             })
@@ -421,8 +426,11 @@ async fn a_retried_turn_broadcasts_one_agent_end_per_run() {
         "the failed run's message set (the session context and deferred digest rows follow the user row): {events:?}"
     );
     assert_eq!(
-        first["messages"][3]["stopReason"],
-        json!("error"),
+        first["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .map(|message| &message["stopReason"]),
+        Some(&json!("error")),
         "the failed run ends on the error row"
     );
     let second = &events[agent_ends[1]];
