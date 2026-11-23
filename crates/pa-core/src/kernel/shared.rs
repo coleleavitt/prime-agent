@@ -50,7 +50,9 @@ pub const DIFF_DISPLAY_MIME: &str = "application/vnd.prime-agent.diff+json";
 pub const ATTACHMENT_DISPLAY_MIME: &str = "application/vnd.prime-agent.attachment+json";
 /// MIME tag the `agent-message` skill emits after sending a message.
 pub const AGENT_MESSAGE_DISPLAY_MIME: &str = "application/vnd.prime-agent.agent-message+json";
-/// Internal lifetime notices, consumed before user display rendering.
+/// Internal lifetime notices of background work (a background `bash()`
+/// command, a cell moved to the background), consumed before user display
+/// rendering.
 pub const BASH_ACTIVITY_DISPLAY_MIME: &str = "application/vnd.prime-agent.bash-activity+json";
 /// One `bash()` call's command text (capped) and non-blank line count.
 pub const BASH_COMMAND_DISPLAY_MIME: &str = "application/vnd.prime-agent.bash-command+json";

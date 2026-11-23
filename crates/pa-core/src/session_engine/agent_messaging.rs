@@ -141,6 +141,12 @@ pub trait AgentMessageController: Send + Sync {
     /// The addressable family: the parent, siblings, and children of this
     /// session, excluding the session itself.
     fn family(&self) -> impl Future<Output = anyhow::Result<Vec<AgentFamilyMember>>> + Send;
+    /// Additional addressable siblings to check when the live roster has no match.
+    fn fallback_siblings(
+        &self,
+    ) -> impl Future<Output = anyhow::Result<Vec<AgentFamilyMember>>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
     fn send_agent_message(
         &self,
         input: AgentMessageSendInput,
@@ -479,7 +485,7 @@ pub fn register_agent_message_host_handlers<C: AgentMessageController + 'static>
                     None => "null".to_string(),
                 };
                 let family = controller.family().await?;
-                let matches: Vec<AgentFamilyMember> = family
+                let mut matches: Vec<AgentFamilyMember> = family
                     .into_iter()
                     .filter(|member| {
                         member.relationship == role
@@ -489,6 +495,20 @@ pub fn register_agent_message_host_handlers<C: AgentMessageController + 'static>
                                 }))
                     })
                     .collect();
+                if matches.is_empty()
+                    && role == AgentFamilyRelationship::Sibling
+                    && let Some(selector) = selector
+                {
+                    matches.extend(
+                        controller
+                            .fallback_siblings()
+                            .await?
+                            .into_iter()
+                            .filter(|member| {
+                                member.relationship == role && member.matches_selector(selector)
+                            }),
+                    );
+                }
                 // Exactly one match resolves; zero or many keep the TS
                 // error strings.
                 let member = match matches.as_slice() {

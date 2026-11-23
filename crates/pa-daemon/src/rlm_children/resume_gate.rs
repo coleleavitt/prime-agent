@@ -100,9 +100,17 @@ impl SupervisorChildSessions {
     /// is live again with a fresh notice owed and its settle watcher, and a
     /// still-queued stop notice for it leaves the parent's queue.
     pub(crate) async fn finish_resume(&self, ticket: ResumeTicket) {
-        let ResumeTicket { record, gate, .. } = ticket;
+        let ResumeTicket {
+            record,
+            gate,
+            user_stop_count,
+        } = ticket;
         let (stop, child_id) = {
             let mut row = record.lock().await;
+            if !row.stop.swept_by_stop || row.stop.user_stop_count != user_stop_count {
+                gate.note_outcome(ResumeRefusal::ChangedInSetUp.code());
+                return;
+            }
             row.stop.resume();
             row.run.apply(RunEvent::ResumeAfterStop);
             row.notice_delivered = false;

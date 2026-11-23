@@ -47,6 +47,13 @@ fn kernel_python() -> Option<PathBuf> {
 }
 
 async fn started_manager(session: &str) -> Option<ReplKernelManager> {
+    started_manager_with(session, None).await
+}
+
+async fn started_manager_with(
+    session: &str,
+    on_background_work_settled: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+) -> Option<ReplKernelManager> {
     let python = kernel_python()?;
     let options = KernelManagerOptions {
         python: Some(python),
@@ -55,7 +62,7 @@ async fn started_manager(session: &str) -> Option<ReplKernelManager> {
         session_id: Some(session.to_string()),
         host_handlers: HostRequestHandlers::new(),
         python_skills: Vec::new(),
-        on_background_work_settled: None,
+        on_background_work_settled,
         snapshot: None,
         bootstrap_code: None,
         stderr_log_path: None,
@@ -285,6 +292,47 @@ async fn a_cell_that_cannot_move_is_interrupted_at_its_time_limit() {
     assert!(result.auto_backgrounded, "the detach was tried first");
     assert_eq!(result.timed_out_after_ms, Some(1_000));
 
+    manager
+        .shutdown(pa_core::kernel::shared::KernelShutdownOptions::default())
+        .await
+        .expect("shutdown");
+}
+
+/// A cell moved to the background is live background work until it ends: a
+/// parent's busy check of its child reads this count, so a child that ended
+/// its turn to wait on such a cell is not reported finished meanwhile.
+#[tokio::test]
+async fn a_detached_cell_is_background_work_until_it_ends() {
+    let settled = std::sync::Arc::new(tokio::sync::Notify::new());
+    let on_settled = std::sync::Arc::clone(&settled);
+    let Some(manager) = started_manager_with(
+        "cell-auto-bg-work",
+        Some(std::sync::Arc::new(move || on_settled.notify_one())),
+    )
+    .await
+    else {
+        return;
+    };
+    let result = manager
+        .execute(
+            "import asyncio\nfinished = False\nawait asyncio.sleep(1.5)\nfinished = True",
+            ExecuteOptions {
+                auto_background_ms: Some(300),
+                ..ExecuteOptions::default()
+            },
+        )
+        .await
+        .expect("execute must not fail");
+    assert!(result.auto_backgrounded, "{result:?}");
+    assert!(manager.has_background_work());
+    tokio::time::timeout(Duration::from_secs(30), settled.notified())
+        .await
+        .expect("the cell's end settles the background work");
+    assert!(!manager.has_background_work());
+    assert_eq!(
+        finished_in_the_background(&manager).await,
+        Some("True".to_string())
+    );
     manager
         .shutdown(pa_core::kernel::shared::KernelShutdownOptions::default())
         .await

@@ -544,39 +544,20 @@ impl Worker {
         // A child its parent's sweeping Stop ended takes a message only from
         // that parent, whose own check admitted the resume; the message then
         // carries the resumed note (Claude Code's `Fo`).
-        let resumed = {
-            let mut core = self.core.lock_or_recover();
-            if !core.stop.stopped_by_user {
-                false
-            } else if super::sender_is_parent_of(&sender, &core) {
-                core.stop.stopped_by_user = false;
-                true
-            } else {
+        let stop_refusal = |core: &super::SessionCore, sender_is_parent| {
+            (core.stop.stopped_by_user && !sender_is_parent).then(|| {
                 let agent = core
                     .rlm_child_id
-                    .clone()
-                    .unwrap_or_else(|| core.active_session_id.clone());
-                return Err(response_failure(
+                    .as_deref()
+                    .unwrap_or(&core.active_session_id);
+                response_failure(
                     None,
                     "worker_deliver_message",
-                    &pa_core::session_engine::rlm_stop::ResumeRefusal::NotMain.text(&agent),
+                    &pa_core::session_engine::rlm_stop::ResumeRefusal::NotMain.text(agent),
                     None,
-                ));
-            }
+                )
+            })
         };
-        // An agent message wakes a suspended idle session (upstream #1646):
-        // after an abort or manual compact, a child's completion reply to its
-        // idle parent must start the parent's turn, not bounce off the
-        // suspension (TS v0.9.8 `acceptAgentMessagePrompt` passed
-        // `resumeIfIdle: false` and stranded it until a human typed). A
-        // busy or compacting session keeps the delivery parked behind the
-        // suspension, as before.
-        {
-            let mut core = self.core.lock_or_recover();
-            if core.queued_input_suspended && !core.busy && !core.compacting {
-                core.queued_input_suspended = false;
-            }
-        }
         // A delivery from one of this session's RLM children counts as the
         // child's reply: the settle watcher's no-reply suppression is
         // applied by the CALLER (the unkeyed path at admission, the keyed
@@ -597,10 +578,10 @@ impl Worker {
         // never the runtime kind alone: a subagent spawned by a DIFFERENT parent
         // is not this session's child.
         let from_relationship = {
-            let core = self
-                .core
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let core = self.core.lock_or_recover();
+            if let Some(refusal) = stop_refusal(&core, super::sender_is_parent_of(&sender, &core)) {
+                return Err(refusal);
+            }
             sender_is_child_of(&sender, &core).then_some(AgentFamilyRelationship::Child)
         };
         // The digest inbox lane (swarm PR C/D): the receiving worker owns
@@ -664,11 +645,6 @@ impl Worker {
                 sent_at: Some(timestamp.clone()),
             },
         );
-        let prompt = if resumed {
-            pa_core::session_engine::rlm_stop::resumed_prompt(&prompt)
-        } else {
-            prompt
-        };
         let lane = if payload.get("deliveryMode").and_then(Value::as_str) == Some("follow_up") {
             Lane::FollowUp
         } else {
@@ -676,6 +652,10 @@ impl Worker {
         };
         let (id, queued, snapshot, target) = {
             let (mut core, inputs) = self.summary_inputs();
+            let sender_is_parent = super::sender_is_parent_of(&sender, &core);
+            if let Some(refusal) = stop_refusal(&core, sender_is_parent) {
+                return Err(refusal);
+            }
             let pending = core.steering.len() + core.follow_up.len();
             if let Err(error) =
                 pa_core::session_engine::agent_messaging::assert_agent_message_queue_capacity(
@@ -694,6 +674,19 @@ impl Worker {
                     &error.to_string(),
                     None,
                 ));
+            }
+            let prompt = if sender_is_parent && core.stop.stopped_by_user {
+                pa_core::session_engine::rlm_stop::resumed_prompt(&prompt)
+            } else {
+                prompt
+            };
+            if sender_is_parent {
+                core.stop.held_by_parent = false;
+                core.stop.stopped_by_user = false;
+            }
+            // Wake a suspended idle session only once the message can enter its queue.
+            if core.queued_input_suspended && !core.busy && !core.compacting {
+                core.queued_input_suspended = false;
             }
             let id = message_id;
             let queued = core.busy;

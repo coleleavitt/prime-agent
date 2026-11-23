@@ -28,7 +28,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,6 +37,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use super::types::{
     RouterCloseOptions,
@@ -63,7 +63,7 @@ struct Shared {
     stderr_tail: Mutex<String>,
     /// The terminal failure that ended the adapter; later requests fail fast.
     failure: Mutex<Option<String>>,
-    closed: AtomicBool,
+    closed: CancellationToken,
 }
 
 impl Shared {
@@ -72,7 +72,7 @@ impl Shared {
             pending: Mutex::new(HashMap::new()),
             stderr_tail: Mutex::new(String::new()),
             failure: Mutex::new(None),
-            closed: AtomicBool::new(false),
+            closed: CancellationToken::new(),
         }
     }
 
@@ -119,12 +119,25 @@ impl Shared {
     }
 }
 
+/// Remove the reply slot even if the caller drops the request future.
+struct PendingRequest<'a> {
+    shared: &'a Shared,
+    id: u64,
+}
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.shared.pending.lock() {
+            pending.remove(&self.id);
+        }
+    }
+}
+
 struct Inner {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     pid: Option<u32>,
     next_id: u64,
-    closed: bool,
 }
 
 /// A JSON-lines stdio environment adapter.
@@ -157,7 +170,6 @@ impl StdioRouterEnvironment {
                 stdin: None,
                 pid: None,
                 next_id: 0,
-                closed: false,
             }),
         }
     }
@@ -221,15 +233,11 @@ impl StdioRouterEnvironment {
         {
             return Err(anyhow!("{failure}"));
         }
-        let (id, receiver) = {
+        let exchange = async {
             let mut inner = self.inner.lock().await;
             self.ensure_child(&mut inner)?;
             let id = inner.next_id;
             inner.next_id += 1;
-            let (sender, receiver) = oneshot::channel();
-            if let Ok(mut pending) = self.shared.pending.lock() {
-                pending.insert(id, sender);
-            }
             let mut request = Map::new();
             request.insert("id".to_string(), Value::from(id));
             request.insert("type".to_string(), Value::String(request_type.to_string()));
@@ -240,33 +248,38 @@ impl StdioRouterEnvironment {
                 anyhow!("failed to encode the environment adapter request: {error}")
             })?;
             line.push(b'\n');
-            let write_result = match &mut inner.stdin {
-                Some(stdin) => stdin
-                    .write_all(&line)
-                    .await
-                    .map_err(|error| anyhow!("failed writing to the environment adapter: {error}")),
-                None => Err(anyhow!("environment adapter stdin is not a pipe")),
-            };
-            if let Err(error) = write_result {
-                if let Ok(mut pending) = self.shared.pending.lock() {
-                    pending.remove(&id);
-                }
-                return Err(error);
+            let (sender, receiver) = oneshot::channel();
+            if let Ok(mut pending) = self.shared.pending.lock() {
+                pending.insert(id, sender);
             }
-            (id, receiver)
+            let _pending = PendingRequest {
+                shared: &self.shared,
+                id,
+            };
+            // A cancelled write may leave part of a JSON line in the pipe.
+            // Restore stdin only after the entire frame was written.
+            let mut stdin = inner
+                .stdin
+                .take()
+                .ok_or_else(|| anyhow!("environment adapter stdin is not a pipe"))?;
+            stdin
+                .write_all(&line)
+                .await
+                .map_err(|error| anyhow!("failed writing to the environment adapter: {error}"))?;
+            inner.stdin = Some(stdin);
+            drop(inner);
+            receiver
+                .await
+                .map_err(|_| anyhow!("environment adapter closed"))?
         };
-        match tokio::time::timeout(Duration::from_millis(self.request_timeout_ms), receiver).await {
-            Ok(Ok(Ok(reply))) => Ok(reply),
-            Ok(Ok(Err(error))) => Err(error),
-            Ok(Err(_)) => Err(anyhow!("environment adapter closed")),
-            Err(_) => {
-                if let Ok(mut pending) = self.shared.pending.lock() {
-                    pending.remove(&id);
-                }
-                Err(anyhow!(
+        tokio::select! {
+            biased;
+            () = self.shared.closed.cancelled() => Err(anyhow!("environment adapter closed")),
+            result = tokio::time::timeout(Duration::from_millis(self.request_timeout_ms), exchange) => {
+                result.map_err(|_| anyhow!(
                     "environment adapter {request_type} timed out after {}ms",
                     self.request_timeout_ms
-                ))
+                ))?
             }
         }
     }
@@ -354,29 +367,31 @@ impl RouterEnvironment for StdioRouterEnvironment {
         options: RouterCloseOptions,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
+            self.shared.closed.cancel();
+            let started = Instant::now();
             let mut inner = self.inner.lock().await;
-            if inner.closed {
-                return;
-            }
-            inner.closed = true;
-            self.shared.closed.store(true, Ordering::Relaxed);
             if inner.child.is_none() {
                 return;
             }
-            let started = Instant::now();
             let budget = options.budget_ms;
+            // Reserve part of the budget for SIGTERM even if stdin is full.
+            let sigterm_reserve = budget.map_or(0, |budget| (budget / 2).min(1_000));
             // Ask the adapter to exit, then close its stdin.
             let close_id = inner.next_id;
-            if let Some(stdin) = &mut inner.stdin {
+            if let Some(mut stdin) = inner.stdin.take() {
                 let line = format!("{}\n", json!({ "id": close_id, "type": "close" }));
-                let _ = stdin.write_all(line.as_bytes()).await;
-                let _ = stdin.flush().await;
+                let write_ms = remaining_ms(started, budget, sigterm_reserve).min(1_500);
+                if write_ms > 0 {
+                    let _ = tokio::time::timeout(Duration::from_millis(write_ms), async {
+                        stdin.write_all(line.as_bytes()).await?;
+                        stdin.flush().await
+                    })
+                    .await;
+                }
             }
-            inner.stdin = None;
             // Half the budget is reserved for the SIGTERM wait: an adapter
             // that ignores the close request but forwards SIGTERM (a
             // container wrapper) still gets its stop relayed before SIGKILL.
-            let sigterm_reserve = budget.map_or(0, |budget| (budget / 2).min(1_000));
             let graceful_ms = remaining_ms(started, budget, sigterm_reserve).min(1_500);
             let pid = inner.pid;
             if let Some(child) = &mut inner.child {
@@ -422,7 +437,7 @@ impl RouterEnvironment for StdioRouterEnvironment {
                         // outlive it, and on Windows the relay is a no-op -
                         // so after a bounded drain grace the enforced kill
                         // below must land too, or the descendants outlive
-                        // the segment (`closed` keeps `Drop` from reaching
+                        // the segment (clearing the child keeps `Drop` from reaching
                         // them).
                         if let Some(pid) = pid {
                             let relayed =
@@ -484,7 +499,7 @@ impl Drop for StdioRouterEnvironment {
         // A handle dropped without `close` must not leak a live adapter
         // (kill_on_drop reaps the direct child; this reaches its group).
         if let Ok(inner) = self.inner.try_lock()
-            && !inner.closed
+            && inner.child.is_some()
             && let Some(pid) = inner.pid
         {
             let _ = crate::platform::kill_process_group_or_pid(pid as i32);
@@ -606,7 +621,7 @@ async fn read_loop(mut stdout: ChildStdout, shared: Arc<Shared>) {
             break;
         }
     }
-    if shared.closed.load(Ordering::Relaxed) {
+    if shared.closed.is_cancelled() {
         // The exit is the deliberate close (the flag is stored before the
         // close request is written): `close` records the failure itself, so
         // a supervised shutdown must not read as an adapter crash.

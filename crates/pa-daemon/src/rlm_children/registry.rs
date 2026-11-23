@@ -762,6 +762,7 @@ fn ledger_child_records(
             attributed_rows: None,
             pending_usage_report: None,
             usage_watch_live: false,
+            settle_watch_live: false,
             usage_rearm: false,
             emit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             last_emitted_status: None,

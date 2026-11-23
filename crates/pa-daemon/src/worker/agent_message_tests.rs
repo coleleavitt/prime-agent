@@ -95,6 +95,42 @@ async fn a_stopped_child_takes_messages_only_from_its_parent() {
     assert!(after.success, "{after:?}");
 }
 
+/// A child its parent interrupted is held, idle or not: its own notices
+/// queue without starting a turn and its summary says so (the parent does not
+/// count it as running); a sibling's message does not release it, the
+/// parent's does.
+#[tokio::test]
+async fn an_interrupted_child_is_held_until_its_parent_writes() {
+    let worker = created_worker().await;
+    worker.core.lock().unwrap().parent_active_session_id = Some("parent-live".to_string());
+    let interrupted = worker
+        .dispatch(
+            "abort",
+            &json!({ crate::rlm_children::INTERRUPT_RUN_MARKER: true }),
+        )
+        .await;
+    assert!(interrupted.success, "{interrupted:?}");
+    let state = worker.dispatch("get_state", &json!({})).await;
+    assert_eq!(state.data.expect("state")["heldByParent"], json!(true));
+    let deliver = |from: &str| {
+        json!({
+            "targetActiveSessionId": "target-session",
+            "message": "carry on",
+            "sender": { "activeSessionId": from, "sessionName": from, "runtimeKind": "subagent" },
+        })
+    };
+    let sibling = worker
+        .dispatch("worker_deliver_message", &deliver("sibling-live"))
+        .await;
+    assert!(sibling.success, "{sibling:?}");
+    assert!(worker.core.lock().unwrap().stop.held_by_parent);
+    let parent = worker
+        .dispatch("worker_deliver_message", &deliver("parent-live"))
+        .await;
+    assert!(parent.success, "{parent:?}");
+    assert!(!worker.core.lock().unwrap().stop.held_by_parent);
+}
+
 /// Receipt shape: id, source, target, sender echo, delivered status + timestamp,
 /// and the rendered prompt on the steering lane.
 #[tokio::test]
@@ -381,12 +417,16 @@ async fn user_input_jumps_parked_agent_message_deliveries() {
     }
 }
 
-/// The pending-capacity guard fails with the TS error string.
+/// A full queue refuses the parent's delivery without consuming the child's Stop.
 #[tokio::test]
-async fn deliver_message_respects_the_pending_capacity() {
+async fn a_full_queue_does_not_release_a_stopped_child() {
     let worker = created_worker().await;
     {
         let mut core = worker.core.lock().unwrap();
+        core.parent_active_session_id = Some("parent-live".to_string());
+        core.stop.stopped_by_user = true;
+        core.stop.held_by_parent = true;
+        core.queued_input_suspended = true;
         for _ in 0..DEFAULT_AGENT_MESSAGE_MAX_PENDING_PER_SESSION {
             core.follow_up.push_back(QueuedItem {
                 priority: QueuePriority::Human,
@@ -411,7 +451,7 @@ async fn deliver_message_respects_the_pending_capacity() {
             &json!({
                 "targetActiveSessionId": "target-session",
                 "message": "over the limit",
-                "sender": { "activeSessionId": "source-session" },
+                "sender": { "activeSessionId": "parent-live" },
             }),
         )
         .await;
@@ -419,6 +459,15 @@ async fn deliver_message_respects_the_pending_capacity() {
     assert_eq!(
         response.error.as_deref(),
         Some("Target session has too many pending messages: 20 unfinished, limit is 20")
+    );
+    let core = worker.core.lock().unwrap();
+    assert_eq!(
+        (
+            core.stop.stopped_by_user,
+            core.stop.held_by_parent,
+            core.queued_input_suspended
+        ),
+        (true, true, true)
     );
 }
 

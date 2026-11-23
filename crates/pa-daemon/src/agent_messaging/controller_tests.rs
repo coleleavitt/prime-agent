@@ -58,7 +58,9 @@ async fn spawn_fake_supervisor(
                         "list_agent_peers" => response_success(
                             Some(&id),
                             "list_agent_peers",
-                            Some(json!({ "peers": roster["sessions"] })),
+                            Some(
+                                json!({ "peers": roster.get("peers").unwrap_or(&roster["sessions"]) }),
+                            ),
                         ),
                         // Target-specific transcripts let resolver regressions prove
                         // which worker was read; older fixtures retain their five-row tail.
@@ -111,7 +113,7 @@ async fn spawn_fake_supervisor(
                                 "id": "agentmsg_direct",
                                 "source": "agent_message",
                                 "target": {
-                                    "activeSessionId": "bbb222",
+                                    "activeSessionId": command["targetActiveSessionId"],
                                     "sessionId": "sess-b",
                                     "runtimeKind": "top-level",
                                 },
@@ -241,6 +243,50 @@ async fn family_reads_siblings_from_the_supervisor_roster() {
     assert_eq!(family[0].name.as_deref(), Some("beta"));
     assert_eq!(family[1].id, "ccc333");
     assert_eq!(family[1].name, None);
+}
+
+#[tokio::test]
+async fn kernel_send_resolves_a_passive_sibling_from_the_catalog() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let socket = dir.path().join("sup.sock");
+    let parent = "/sessions/parent.jsonl";
+    let session = |id, parent_path| {
+        json!({
+            "id": id, "sessionId": id, "sessionName": "beta",
+            "parentSessionPath": parent_path, "rlmDepth": 1,
+        })
+    };
+    spawn_fake_supervisor(
+        socket.clone(),
+        json!({
+            "peers": [],
+            "sessions": [
+                session("saved-sibling", parent),
+                session("unrelated-child", "/sessions/other.jsonl"),
+            ],
+        }),
+        None,
+    )
+    .await;
+    let controller = Arc::new(controller(
+        socket,
+        Some(json!({
+            "sessionId": "saved-self", "parentSessionPath": parent, "rlmDepth": 1,
+        })),
+    ));
+    let mut handlers = pa_core::kernel::shared::HostRequestHandlers::default();
+    pa_core::session_engine::agent_messaging::register_agent_message_host_handlers(
+        controller,
+        &mut handlers,
+    );
+    let receipt = handlers.get("agent_message.send").unwrap()(
+        pa_core::kernel::shared::HostRequestPayload {
+            data: json!({ "receiver_role": "sibling", "receiver_name": "beta", "message": "hello" }),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt["target"]["activeSessionId"], "saved-sibling");
 }
 
 #[tokio::test]
@@ -476,6 +522,37 @@ async fn a_swept_child_resumes_only_from_a_turn_the_user_typed() {
     assert_eq!(children.child_snapshots().await[0]["status"], "running");
     assert_eq!(*gate.withdrawn.lock().unwrap(), vec!["sub-1".to_string()]);
     assert_eq!(*gate.outcomes.lock().unwrap(), vec!["not_typed", "resumed"]);
+}
+
+#[tokio::test]
+async fn a_late_resume_receipt_keeps_a_cancelled_child_stopped() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let controller = controller_with_children(dir.path().join("sup.sock"), own_summary());
+    admit_child(
+        &controller,
+        RlmChildIdentity {
+            rlm_child_id: "sub-1".to_string(),
+            active_session_id: "bbb222".to_string(),
+            session_id: None,
+            session_name: "lane".to_string(),
+        },
+    )
+    .await;
+    let children = controller.children.as_ref().unwrap();
+    children.stop_test_child("sub-1").await;
+    let gate = Arc::new(ScriptedResumeGate::default());
+    gate.answers_typed_prompt
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    children.set_resume_gate(Arc::clone(&gate) as Arc<dyn crate::rlm_children::ResumeGate>);
+    let ticket = children.admit_resume("sub-1").await.unwrap().unwrap();
+    children.confirm_resume(&ticket).await.unwrap();
+    assert!(children.cancel_child_run("sub-1").await);
+
+    children.finish_resume(ticket).await;
+
+    assert_eq!(children.child_snapshots().await[0]["status"], "cancelled");
+    assert!(children.admit_resume("sub-1").await.is_err());
+    assert!(gate.withdrawn.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -59,27 +59,29 @@ pub fn generate_refinement_id() -> String {
 /// arguments) the refine prompt's overview shows.
 pub(crate) const OVERVIEW_SNIPPET_CHARS: usize = 240;
 
+/// Characters of a status-lane entry's content the overview shows. Status
+/// notes are replaced in place, so the refiner must see the note it replaces:
+/// a 240-character view made every update of a grown note a refused edit.
+const STATUS_OVERVIEW_CHARS: usize = 4_000;
+
 /// Entries per kind the refine prompt's overview lists.
 const OVERVIEW_ENTRIES_PER_KIND: usize = 40;
 
-/// The overview's view of one text: its first [`OVERVIEW_SNIPPET_CHARS`]
-/// characters (cut on a char boundary) and how many characters it hides.
-fn snippet(text: &str) -> (String, usize) {
+/// The overview's view of one text: its first `limit` characters (cut on a
+/// char boundary) and how many characters it hides.
+fn snippet(text: &str, limit: usize) -> (String, usize) {
     let total = text.chars().count();
-    if total <= OVERVIEW_SNIPPET_CHARS {
+    if total <= limit {
         (text.to_string(), 0)
     } else {
-        (
-            text.chars().take(OVERVIEW_SNIPPET_CHARS).collect(),
-            total - OVERVIEW_SNIPPET_CHARS,
-        )
+        (text.chars().take(limit).collect(), total - limit)
     }
 }
 
 /// A snippet as the overview renders it: a truncated one says how much is
 /// not shown, so the refiner can tell a fragment from a whole entry.
-fn render_snippet(text: &str) -> String {
-    match snippet(text) {
+fn render_snippet(text: &str, limit: usize) -> String {
+    match snippet(text, limit) {
         (shown, 0) => shown,
         (shown, hidden) => format!("{shown}... (+{hidden} chars not shown)"),
     }
@@ -92,6 +94,15 @@ fn overview_content(entry: &super::HarnessEntry) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Characters of the entry's content the overview shows.
+fn overview_content_limit(entry: &super::HarnessEntry) -> usize {
+    if entry.lane.is_status() {
+        STATUS_OVERVIEW_CHARS
+    } else {
+        OVERVIEW_SNIPPET_CHARS
+    }
 }
 
 /// The serialized skill reference/arguments the overview shows, if any.
@@ -107,11 +118,11 @@ fn overview_skill_maps(entry: &super::HarnessEntry) -> [Option<String>; 2] {
 /// skill's reference and arguments); `0` when the refiner saw it whole.
 #[must_use]
 pub(crate) fn overview_hidden_chars(entry: &super::HarnessEntry) -> usize {
-    let content_hidden = snippet(&overview_content(entry)).1;
+    let content_hidden = snippet(&overview_content(entry), overview_content_limit(entry)).1;
     overview_skill_maps(entry)
         .iter()
         .flatten()
-        .map(|text| snippet(text).1)
+        .map(|text| snippet(text, OVERVIEW_SNIPPET_CHARS).1)
         .sum::<usize>()
         + content_hidden
 }
@@ -130,13 +141,13 @@ pub fn overview_for_prompt(state: &HarnessState) -> String {
             .unwrap_or_default();
         lines.push(format!("{kind}: {}", entries.len()));
         for entry in entries.iter().take(OVERVIEW_ENTRIES_PER_KIND) {
-            let content = render_snippet(&overview_content(entry));
+            let content = render_snippet(&overview_content(entry), overview_content_limit(entry));
             let [reference, arguments] = overview_skill_maps(entry);
             let arguments_text = arguments
-                .map(|text| format!(" args={}", render_snippet(&text)))
+                .map(|text| format!(" args={}", render_snippet(&text, OVERVIEW_SNIPPET_CHARS)))
                 .unwrap_or_default();
             let reference_text = reference
-                .map(|text| format!(" ref={}", render_snippet(&text)))
+                .map(|text| format!(" ref={}", render_snippet(&text, OVERVIEW_SNIPPET_CHARS)))
                 .unwrap_or_default();
             let label = super::package_harness::harness_entry_label(entry);
             // A disabled entry is marked so the refiner neither recreates
@@ -1180,6 +1191,56 @@ mod tests {
         assert_eq!(
             state.entries[&RefinementKind::Memory]["short"].content,
             "APPEND - prior clauses stand"
+        );
+    }
+
+    /// A status note is replaced in place, so the refiner sees it whole: an
+    /// update of a grown note (here ~1,900 chars) lands instead of being
+    /// refused as truncated.
+    #[test]
+    fn an_update_to_a_grown_status_note_applies() {
+        let long = "step done; ".repeat(170);
+        let mut note = entry(RefinementKind::Memory, "status", &long);
+        note.lane = super::super::RefinementLane::Status;
+        let mut state = state_with(vec![note]);
+        assert!(
+            overview_for_prompt(&state)
+                .contains(&long.split_whitespace().collect::<Vec<_>>().join(" "))
+        );
+        let result = apply_refinement_proposal(
+            &mut state,
+            &RefinementProposal {
+                summary: "edit".to_string(),
+                edits: vec![super::super::planner::RefinementEdit {
+                    action: Some(super::super::RefinementAction::Update),
+                    kind: Some(RefinementKind::Memory),
+                    id: Some("status".to_string()),
+                    title: Some("Title".to_string()),
+                    content: Some("all steps done".to_string()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ApplyOptions {
+                id: "r1".to_string(),
+                rollback_of: None,
+                scope: Some(HarnessScope::Local),
+                baseline_state: None,
+                factory_enabled: false,
+                package_state: None,
+            },
+        );
+        assert_eq!(
+            result
+                .applied_edits
+                .iter()
+                .map(|edit| (edit.applied, edit.error.clone()))
+                .collect::<Vec<_>>(),
+            [(true, None)]
+        );
+        assert_eq!(
+            state.entries[&RefinementKind::Memory]["status"].content,
+            "all steps done"
         );
     }
 

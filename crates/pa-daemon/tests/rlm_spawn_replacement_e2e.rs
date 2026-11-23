@@ -350,8 +350,6 @@ async fn concurrent_spawns_prompt_exactly_once_across_a_worker_replacement() {
         .expect("kill kid-a worker");
     assert!(killed.success(), "kill -9 {kid_a_pid}");
 
-    children.notify_turn_done();
-
     // kid-a's prompt must survive the replacement; the budget covers the
     // replacement window end to end.
     for (child_id, name) in child_ids.iter().zip(names.iter()) {

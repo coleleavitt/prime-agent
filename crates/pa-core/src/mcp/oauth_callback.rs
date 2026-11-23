@@ -131,7 +131,8 @@ impl CallbackShared {
         if slot.is_none() {
             *slot = Some(result);
             drop(slot);
-            self.notify.notify_waiters();
+            // Only one consumer takes the result. Keep a permit if it has not subscribed yet.
+            self.notify.notify_one();
         }
     }
 }
@@ -634,6 +635,17 @@ mod tests {
             )),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn settlement_in_the_registration_window_leaves_a_wake_permit() {
+        let shared = CallbackShared::default();
+        assert!(shared.result.lock().await.is_none());
+        shared.settle(None).await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), shared.notify.notified())
+            .await
+            .expect("settlement must wake a waiter that just observed an empty result");
+        assert_eq!(*shared.result.lock().await, Some(None));
     }
 
     #[tokio::test]

@@ -27,6 +27,25 @@ use serde_json::{Value, json};
 
 use crate::supervisor_link::SupervisorLink;
 
+/// The supervisor catalog includes saved roots and passivated ledger children.
+async fn list_family_sessions(
+    link: &SupervisorLink,
+    session_dir: Option<&str>,
+) -> anyhow::Result<Vec<Value>> {
+    let mut command = json!({ "type": "list", "all": true });
+    if let Some(dir) = session_dir {
+        command["sessionDir"] = json!(dir);
+    }
+    let data = link
+        .request_success(command, std::time::Duration::from_secs(30))
+        .await?;
+    Ok(data
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
 /// One session's durable family identity: the ids its family references it
 /// by, and its recorded parent edge in every identifier form the roster
 /// exposes. Membership derives from these edges alone, never from names.
@@ -71,6 +90,16 @@ impl FamilyIdentity {
         self.parent_active_session_id.is_none()
             && self.parent_session_id.is_none()
             && self.parent_session_path.is_none()
+    }
+
+    /// Saved roots share their session directory. Ledger children use the supervisor catalog.
+    pub(crate) fn catalog_dir(&self) -> Option<&str> {
+        self.session_file
+            .as_deref()
+            .filter(|_| self.is_top_level())
+            .and_then(|file| Path::new(file).parent())
+            .and_then(Path::to_str)
+            .filter(|dir| !dir.is_empty())
     }
 }
 

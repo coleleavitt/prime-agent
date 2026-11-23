@@ -60,24 +60,13 @@ impl LinkAgentObserveController {
         // The full session walk (`all: true`): live residents plus the
         // passive ledger children, so a released child's durable row stays
         // in the caller's nuclear family exactly like the TS roster.
-        let data = self
-            .link
-            .request_success(
-                json!({ "type": "list", "all": true }),
-                std::time::Duration::from_secs(30),
-            )
-            .await?;
-        let sessions = data
-            .get("sessions")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
         let summary = self
             .own_summary
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let identity = FamilyIdentity::from_summary(summary.as_ref(), &self.active_session_id);
+        let sessions = super::list_family_sessions(&self.link, identity.catalog_dir()).await?;
         Ok((sessions, identity))
     }
 

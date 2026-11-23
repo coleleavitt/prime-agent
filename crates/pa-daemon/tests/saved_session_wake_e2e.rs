@@ -432,10 +432,16 @@ fn saved_session_wake(location: SavedLocation) {
         "reuse keeps the same worker: {resent}"
     );
     wait_until(Duration::from_secs(30), || {
-        let text = messages(&mut client, "gm3", &woken_id);
-        // The second send's card carries the body in the row content and
-        // in details.message: two occurrences for the one delivery.
-        (text.matches("again").count() == 2).then_some(())
+        let transcript: Value =
+            serde_json::from_str(&messages(&mut client, "gm3", &woken_id)).expect("transcript");
+        let deliveries = transcript["messages"]
+            .as_array()
+            .expect("transcript rows")
+            .iter()
+            .filter(|row| {
+                row["customType"] == "agent_message" && row["details"]["message"] == "again"
+            });
+        (deliveries.count() == 1).then_some(())
     });
 
     client.send_command(

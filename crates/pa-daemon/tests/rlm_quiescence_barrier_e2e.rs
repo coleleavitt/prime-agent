@@ -272,6 +272,48 @@ fn messages_text(client: &mut Client, id: &str, parent_id: &str) -> String {
     client.read_response(id)["data"].to_string()
 }
 
+#[test]
+fn a_spawned_child_runs_before_the_parent_tool_call_returns() {
+    let Some(kernel_python) = kernel_python() else {
+        return;
+    };
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let socket = dir.path().join("supervisor.sock");
+    let child_ready = dir.path().join("child-ready");
+    let overlap = dir.path().join("overlap");
+    let child_script = dir.path().join("child.json");
+    let child_cell = format!("from pathlib import Path\nPath({child_ready:?}).touch()");
+    std::fs::write(
+        &child_script,
+        json!({ "engine": "faux", "responses": [
+            { "content": [
+                { "type": "toolCall", "name": "python_repl", "arguments": { "code": child_cell } },
+            ] },
+            { "text": "kid done" },
+        ] })
+        .to_string(),
+    )
+    .expect("write child script");
+    let spawn = spawn_cell(
+        &dir.path().join("spawn.json"),
+        &dir.path().join("spawn.error"),
+    );
+    let parent_cell = format!(
+        "{spawn}\nimport asyncio\nfrom pathlib import Path\nasync with asyncio.timeout(15):\n    while not Path({child_ready:?}).exists():\n        await asyncio.sleep(0.02)\nPath({overlap:?}).touch()"
+    );
+    let parent_script = write_parent_script(dir.path(), &parent_cell);
+    let _daemon = spawn_supervisor(&socket, &dir.path().join("agent"), &kernel_python);
+    wait_socket_ready(&socket);
+    let (mut client, _) = Client::connect(&socket);
+    let parent = create_parent(&mut client, dir.path(), &parent_script, &child_script, "c1");
+    let parent_id = parent["activeSessionId"].as_str().expect("parent id");
+    run_turn(&mut client, parent_id, "spawn the kid", "t1");
+    assert!(
+        overlap.is_file(),
+        "the child must run while the spawning tool call is still waiting"
+    );
+}
+
 /// One scripted lane with a held scripted child: the parent went idle with the
 /// child's 5s held turn in flight, ready for the barrier.
 struct HeldChildLane {

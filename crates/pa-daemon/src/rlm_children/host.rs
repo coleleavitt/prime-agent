@@ -354,6 +354,7 @@ impl RlmSubagentHost for SupervisorChildSessions {
                     attributed_rows: Some(0),
                     pending_usage_report: None,
                     usage_watch_live: false,
+                    settle_watch_live: false,
                     usage_rearm: false,
                     emit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
                     last_emitted_status: None,
@@ -413,20 +414,7 @@ impl RlmSubagentHost for SupervisorChildSessions {
             let child_active_session_id = created.active_session_id.clone();
             let child_session_file = created.session_file.clone();
             let child_log_id = child_id.clone();
-            // Capture the spawning turn before detaching: a spawn admitted
-            // mid-turn prompts after that turn completes, so the parent's
-            // continuation request reaches the provider first (see
-            // `wait_turn_done`). A spawn admitted while the parent is idle
-            // (a background kernel task, e.g. a factory run) has no turn
-            // to wait for.
-            let spawning_turn = {
-                let turn = *this.parent_turn.borrow();
-                turn.running.then_some(turn.completed)
-            };
             tokio::spawn(async move {
-                if let Some(generation) = spawning_turn {
-                    watcher_this.wait_turn_done(generation).await;
-                }
                 // The parent closed before the prompt admitted: the
                 // child is closed with it, so the detached task prompt
                 // never fires.

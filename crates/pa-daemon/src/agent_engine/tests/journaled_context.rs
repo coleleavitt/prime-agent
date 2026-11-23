@@ -7,7 +7,6 @@
 //! them and is journaled as the loop settles it, on a built or a lazily
 //! built session, after a prompt or an injected row alike.
 use super::*;
-use crate::engine::SessionEngine as _;
 
 /// The injected row the injected-turn test delivers: a child's terminal
 /// notice, which the worker journals itself when it accepts the turn.

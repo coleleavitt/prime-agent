@@ -368,12 +368,17 @@ impl Supervisor {
             })
             .unwrap_or_else(|| "/".to_string());
         let sessions_dir = match source {
-            Some((resident, _)) => {
+            Some((resident, summary)) => {
                 let descriptor = resident.descriptor.lock().await;
+                let identity = crate::agent_messaging::FamilyIdentity::from_summary(
+                    Some(summary),
+                    &resident.worker_id,
+                );
                 descriptor
                     .session_dir
-                    .clone()
-                    .map(|dir| crate::paths::expand_tilde(&dir))
+                    .as_deref()
+                    .or_else(|| identity.catalog_dir())
+                    .map(crate::paths::expand_tilde)
             }
             None => None,
         };

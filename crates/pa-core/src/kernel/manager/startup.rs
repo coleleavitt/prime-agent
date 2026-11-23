@@ -65,17 +65,9 @@ impl Inner {
     /// drained pipe is awaited, bounded (a `bash()` grandchild can hold the
     /// pipe open).
     async fn record_unexpected_exit(&self, exit: ExitInfo) {
-        let drained = async {
-            loop {
-                let notified = self.stderr_closed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if self.stderr_closed_flag.load(Ordering::SeqCst) {
-                    return;
-                }
-                notified.await;
-            }
-        };
+        let drained = super::wait_for_notify_flag(&self.stderr_closed, || {
+            self.stderr_closed_flag.load(Ordering::SeqCst)
+        });
         let _ = tokio::time::timeout(
             Duration::from_millis(UNEXPECTED_EXIT_STDERR_DRAIN_MS),
             drained,
@@ -765,14 +757,9 @@ impl Inner {
                     if exit_rx.borrow().is_some() {
                         // Final stderr chunks can still be in flight; wait for
                         // the drained pipe (the ready deadline still bounds it).
-                        let stderr_drain = async {
-                            loop {
-                                if self.stderr_closed_flag.load(Ordering::SeqCst) {
-                                    return;
-                                }
-                                self.stderr_closed.notified().await;
-                            }
-                        };
+                        let stderr_drain = super::wait_for_notify_flag(&self.stderr_closed, || {
+                            self.stderr_closed_flag.load(Ordering::SeqCst)
+                        });
                         tokio::select! {
                             () = stderr_drain => {}
                             () = tokio::time::sleep_until(deadline) => {}

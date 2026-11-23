@@ -88,7 +88,11 @@ impl TurnRunner {
                 }
                 // A cleared suspension alone must not admit: a manual
                 // compaction is a busy state the resume sites do NOT clear.
-                if self.input_pauses.paused() || core.queued_input_suspended || core.compacting {
+                if self.input_pauses.paused()
+                    || core.queued_input_suspended
+                    || core.compacting
+                    || core.stop.held_by_parent
+                {
                     core.busy = false;
                     None
                 } else if core.steering.front().is_some() {
@@ -396,7 +400,6 @@ impl TurnRunner {
         );
         // The pane reporter's run boundary (TS `agent_start`): working.
         self.herdr.lock_or_recover().run_started();
-        engine.on_turn_start();
 
         let prompt_index = {
             let core = self.core.lock_or_recover();

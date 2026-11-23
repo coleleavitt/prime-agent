@@ -75,6 +75,7 @@ fn record_with_file(child_id: &str, session_file: &Path) -> Arc<Mutex<ChildRecor
         attributed_rows: Some(0),
         pending_usage_report: None,
         usage_watch_live: false,
+        settle_watch_live: false,
         usage_rearm: false,
         emit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         last_emitted_status: None,
@@ -1268,12 +1269,11 @@ async fn settled_watcher_replays_only_one_failed_final_interval(failure: FinalWa
     sessions.set_settle_hook(Arc::new(move || {
         let _ = settle_tx.send(());
     }));
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        sessions.inner.watch_child_settle(&record),
-    )
-    .await
-    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), sessions.inner.watch_run(&record))
+            .await
+            .unwrap()
+    );
     tokio::time::timeout(Duration::from_secs(5), settle_rx.recv())
         .await
         .unwrap()

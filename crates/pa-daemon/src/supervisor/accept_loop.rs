@@ -57,7 +57,11 @@ pub(super) async fn serve(
     let mut recoverable_streak = 0u32;
     let mut socket_watch = tokio::time::interval(SOCKET_WATCH_INTERVAL);
     socket_watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    while !supervisor.accept_exit.load(Ordering::SeqCst) {
+    loop {
+        let shutdown = supervisor.shutdown_notify.notified();
+        if supervisor.accept_exit.load(Ordering::SeqCst) {
+            break;
+        }
         let stream = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
@@ -99,7 +103,7 @@ pub(super) async fn serve(
                 }
             },
             // begin_shutdown fired: loop back and fall out of the loop.
-            () = supervisor.shutdown_notify.notified() => continue,
+            () = shutdown => continue,
             // A socket file that something outside the product removed (a /tmp wipe)
             // leaves the daemon listening on an unlinked inode: no client can connect,
             // and the roster, the workers' registrations and every `--resume` fail until

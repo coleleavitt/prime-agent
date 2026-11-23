@@ -92,7 +92,8 @@ pub(crate) struct Report {
     pub(crate) permitted: bool,
     /// Tokens of the messages the history does not cover.
     pub(crate) tail_tokens: usize,
-    /// Undropped tool outputs outside the history, oldest first.
+    /// Tool outputs outside the history that are neither dropped nor queued
+    /// to drop, oldest first.
     pub(crate) outputs: Vec<Output>,
     /// Tags the emergency drop added.
     pub(crate) emergency_dropped: Vec<u32>,
@@ -395,6 +396,7 @@ pub(crate) fn run(
         if message::kind(message) == Kind::ToolResult
             && let Some(tag) = tags[index]
             && !state.dropped.contains(&tag)
+            && !state.queued.contains(&tag)
         {
             report.outputs.push(Output {
                 tag,
@@ -619,6 +621,19 @@ mod tests {
         assert!(report.permitted);
         assert_eq!(message::text(&applied[2]), "[dropped §2§]");
         assert!(state.queued.is_empty() && state.dropped.contains(&2));
+    }
+
+    /// A tag the model already passed to `ctx.reduce` is not offered again:
+    /// the nudge and `ctx.status` name only outputs still to decide on.
+    #[test]
+    fn a_queued_output_is_not_listed_as_undropped() {
+        let mut state = ContextState::default();
+        let messages = conversation(3, 40);
+        run(&messages, &mut state, &warm(1_000_000));
+        state.queued.insert(2);
+        let (_, report) = run(&messages, &mut state, &warm(1_000_000));
+        let listed: Vec<u32> = report.outputs.iter().map(|output| output.tag).collect();
+        assert_eq!(listed, [4, 6]);
     }
 
     #[test]

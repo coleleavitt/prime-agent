@@ -526,15 +526,18 @@ mod tests {
         let old = format!("{}\n{}\n", row(0), row(1));
         std::fs::write(&history, &old).unwrap();
         std::fs::write(&cursor, (row(0).len() + 1).to_string()).unwrap();
-        append_history_line(&history, &row(2), 1).unwrap();
+        // The first line after the rotation is shorter than the saved offset,
+        // as it is on an install whose mirror rotates at 16 MiB.
+        let first = r#"{"id":"r2"}"#;
+        append_history_line(&history, first, 1).unwrap();
         assert_eq!(
             std::fs::read_to_string(rotated_history_path(&history)).unwrap(),
             old
         );
-        assert_eq!(drain(&history, &cursor), [row(1), row(2)]);
+        assert_eq!(drain(&history, &cursor), [row(1), first.to_string()]);
         assert_eq!(
             std::fs::read_to_string(&cursor).unwrap(),
-            (row(2).len() + 1).to_string()
+            (first.len() + 1).to_string()
         );
         assert!(cursor_head_path(&cursor).exists());
     }

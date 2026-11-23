@@ -1014,13 +1014,7 @@ impl SessionEngine for AgentSessionEngine {
         }
     }
 
-    fn on_turn_start(&self) {
-        if let Some(children) = &self.children {
-            children.notify_turn_started();
-        }
-    }
-
-    /// The worker's turn completed: release child prompt tasks waiting on the boundary.
+    /// Clear the finished turn's prompt context and replay state.
     fn on_turn_done(&self) {
         *self
             .prompt_context_boundary
@@ -1037,9 +1031,6 @@ impl SessionEngine for AgentSessionEngine {
                     .expect("clearing admitted rows cannot fail");
             }
         });
-        if let Some(children) = &self.children {
-            children.notify_turn_done();
-        }
     }
 
     fn run_side_question(

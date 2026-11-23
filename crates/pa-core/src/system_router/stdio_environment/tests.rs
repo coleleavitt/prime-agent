@@ -198,6 +198,50 @@ async fn a_silent_adapter_times_out_per_request() {
 }
 
 #[tokio::test]
+async fn a_full_stdin_pipe_cannot_block_the_request_or_close_deadlines() {
+    let (_dir, command) = adapter("import threading\nthreading.Event().wait()\n");
+    let env = StdioRouterEnvironment::new(command.clone(), None, 100, None);
+    let payload = "x".repeat(4 * 1024 * 1024);
+    let error = tokio::time::timeout(Duration::from_secs(5), env.reset(&payload))
+        .await
+        .expect("the request deadline also covers writing")
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "environment adapter reset timed out after 100ms"
+    );
+    assert!(env.shared.pending.lock().unwrap().is_empty());
+    env.close(RouterCloseOptions {
+        budget_ms: Some(300),
+    })
+    .await;
+
+    let env = StdioRouterEnvironment::new(command, None, 5_000, None);
+    {
+        let mut inner = env.inner.lock().await;
+        env.ensure_child(&mut inner).unwrap();
+        let stdin = inner.stdin.as_mut().unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                stdin.write_all(payload.as_bytes())
+            )
+            .await
+            .is_err()
+        );
+    }
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        env.close(RouterCloseOptions {
+            budget_ms: Some(300),
+        }),
+    )
+    .await
+    .expect("the close deadline also covers writing");
+    assert!(env.inner.lock().await.child.is_none());
+}
+
+#[tokio::test]
 async fn an_oversized_unterminated_line_is_a_protocol_violation() {
     let env = StdioRouterEnvironment::new(
         vec![

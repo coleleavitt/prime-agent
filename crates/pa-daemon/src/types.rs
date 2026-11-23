@@ -90,6 +90,12 @@ pub struct SessionSummary {
     /// its parent: the job's completion notice wakes it to carry on.
     #[serde(default)]
     pub has_running_background_jobs: bool,
+    /// Its parent interrupted this RLM child: the child's own notices
+    /// (background commands, monitors, scheduled fires) queue without
+    /// starting a turn until the parent writes to it again, so neither its
+    /// queue nor its background work keeps it running for the parent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_by_parent: bool,
     pub attached_clients: u32,
     pub message_count: u32,
     pub session_actions: SessionActionSnapshot,

@@ -73,10 +73,6 @@ impl ChildCloseReason {
     }
 }
 
-/// How long a detached child prompt waits for its spawning parent turn
-/// before prompting anyway; a stuck turn must not orphan the child's task.
-const TURN_DONE_WAIT_SECS: u64 = 60;
-
 /// Grace between the first idle observation and the settle decision.
 const WATCH_SETTLE_GRACE_MS: u64 = 250;
 const CREATE_TIMEOUT_MS: u64 = 120_000;
@@ -273,6 +269,9 @@ struct ChildRecord {
     /// A follow-up usage watcher is live for this retained child
     /// (delayed agent messaging after the task run settled).
     usage_watch_live: bool,
+    /// The settle watcher is live: it watches the run, then waits for the
+    /// settled child to run again (one watcher per child).
+    settle_watch_live: bool,
     /// A delivery arrived while the follow-up watcher was live: it re-arms
     /// at its settle instead of stacking a second watcher.
     usage_rearm: bool,
@@ -420,13 +419,6 @@ pub(crate) type ChildUpdateSink = std::sync::Arc<dyn Fn(Value) + Send + Sync>;
 /// The parent engine's live requested thinking level.
 pub(crate) type ThinkingSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
-/// The parent worker's turn state as the detached child prompt tasks read it.
-#[derive(Debug, Clone, Copy, Default)]
-struct ParentTurn {
-    completed: u64,
-    running: bool,
-}
-
 struct SupervisorChildSessionsInner {
     link: Arc<SupervisorLink>,
     agent_dir: PathBuf,
@@ -458,9 +450,6 @@ struct SupervisorChildSessionsInner {
     /// Delete-receipt tombstones: a deleted child's identity stays behind
     /// the registry so `collect` answers a just-deleted selector.
     deleted_children: std::sync::Mutex<std::collections::HashMap<String, DeletedChild>>,
-    /// The parent worker's turn boundary: prompt tasks spawned mid-turn wait for that turn to
-    /// complete (the continuation is in flight before the child's first model turn).
-    parent_turn: tokio::sync::watch::Sender<ParentTurn>,
     /// The parent engine's child-settle hook (goal continuation resume).
     settle_hook: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The parent engine's live requested thinking level, read at each spawn: a child that names
@@ -534,7 +523,6 @@ impl SupervisorChildSessions {
                 pending_spawn_names: std::sync::Mutex::new(std::collections::HashSet::new()),
                 pending_child_ids: std::sync::Mutex::new(std::collections::HashMap::new()),
                 deleted_children: std::sync::Mutex::new(std::collections::HashMap::new()),
-                parent_turn: tokio::sync::watch::Sender::new(ParentTurn::default()),
                 settle_hook: std::sync::Mutex::new(None),
                 parent_thinking: std::sync::Mutex::new(None),
                 running: tokio::sync::watch::Sender::new(false),
@@ -574,23 +562,6 @@ impl SupervisorChildSessions {
             .child_update_sink
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sink);
-    }
-
-    /// The worker started a parent turn: spawns admitted from here on hold
-    /// their task prompt until the turn completes.
-    pub fn notify_turn_started(&self) {
-        self.inner
-            .parent_turn
-            .send_modify(|turn| turn.running = true);
-    }
-
-    /// The worker saw the parent's turn end: release prompt tasks waiting
-    /// on the boundary (called once per `EngineEvent::Done`).
-    pub fn notify_turn_done(&self) {
-        self.inner.parent_turn.send_modify(|turn| {
-            turn.completed += 1;
-            turn.running = false;
-        });
     }
 
     /// Register the child-settle hook: fired once per settled child run
@@ -776,16 +747,19 @@ impl SupervisorChildSessions {
     }
 
     /// Re-arm usage observation for a child after an agent message was
-    /// delivered to it; no-op for non-children or already-observed targets.
+    /// delivered to it, and make sure its settle watcher is live so the run
+    /// the message starts reports its end (a target that is not a child is
+    /// skipped).
     pub async fn observe_child_usage(&self, target: &str) {
         let Some(record) = self.inner.find_record(target).await else {
             return;
         };
         SupervisorChildSessionsInner::arm_usage_watch(&self.inner, &record).await;
+        SupervisorChildSessionsInner::ensure_settle_watch(&self.inner, &record);
     }
 
-    /// Record that this child replied since its task was admitted; the
-    /// settle watcher reads the flag before a no-reply notice.
+    /// Record that this child replied since its task was admitted (the
+    /// roster and collect report it; the terminal notice goes out anyway).
     pub async fn mark_replied(&self, child_active_session_id: &str) {
         let children = self.inner.children.lock().await;
         for record in children.iter() {
@@ -866,6 +840,7 @@ impl SupervisorChildSessions {
                 session_file: None,
                 attributed_rows: Some(0),
                 usage_watch_live: false,
+                settle_watch_live: false,
                 usage_rearm: false,
                 emit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
                 rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
@@ -917,6 +892,7 @@ impl SupervisorChildSessions {
                 attributed_rows: Some(0),
                 pending_usage_report: None,
                 usage_watch_live: false,
+                settle_watch_live: false,
                 usage_rearm: false,
                 emit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
                 last_emitted_status: None,
@@ -1216,18 +1192,6 @@ impl SupervisorChildSessionsInner {
             record.snapshot_value()
         };
         sink(row);
-    }
-
-    /// Wait for the parent turn that spawned a task to complete (generation
-    /// strictly greater than the one captured at spawn admission). Bounded:
-    /// a turn that never settles releases the child anyway.
-    pub async fn wait_turn_done(&self, generation: u64) {
-        let mut receiver = self.parent_turn.subscribe();
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(TURN_DONE_WAIT_SECS),
-            receiver.wait_for(|turn| turn.completed > generation),
-        )
-        .await;
     }
 
     /// Send one daemon command over the link; the link owns timeouts/reconnects.

@@ -281,7 +281,11 @@ status: "ok"|"error", result?, error?, output, durationMs, code?}` (see Backgrou
 notice requests). Code of the moved cell stays attributed to it: a `bash()` it
 starts and awaits is its own, so no separate completion notice follows, and a
 `timeout` on that command no longer moves it to the background a second time
-(the cell waits; its notice carries the command's result).
+(the cell waits; its notice carries the command's result). From the move until
+its `cell.completed` request is answered, the cell counts as background work:
+a `display` with `application/vnd.prime-agent.bash-activity+json` `{id, pid,
+active}` (`pid` is the kernel's own) marks its start and end, the display a
+background command sends too.
 
 A cell that waits in the foreground is refused before it runs (`cell_wait`:
 a sleep of 25 s or more, any sleep in `while True`, a 10 s sleep in another

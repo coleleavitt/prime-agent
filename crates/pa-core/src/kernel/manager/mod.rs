@@ -207,6 +207,17 @@ impl InternalExecuteResult {
     }
 }
 
+/// Subscribe before checking a flag whose changes use `Notify::notify_waiters`.
+async fn wait_for_notify_flag(notify: &Notify, mut ready: impl FnMut() -> bool) {
+    loop {
+        let notified = notify.notified();
+        if ready() {
+            return;
+        }
+        notified.await;
+    }
+}
+
 /// A memoized one-shot operation (start / shutdown / repair / rebootstrap /
 /// flush) that concurrent callers join, with an optional abort-aware wait.
 struct MemoSlot {
@@ -232,12 +243,8 @@ impl MemoSlot {
     }
 
     async fn wait(&self) -> anyhow::Result<()> {
-        loop {
-            if self.done.load(Ordering::SeqCst) {
-                return self.outcome();
-            }
-            self.notify.notified().await;
-        }
+        wait_for_notify_flag(&self.notify, || self.done.load(Ordering::SeqCst)).await;
+        self.outcome()
     }
 
     /// Wait for completion, returning an abort error as soon as `signal` fires.
@@ -267,6 +274,28 @@ impl MemoSlot {
         }
         self.done.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod notify_flag_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn completion_between_the_flag_check_and_await_wakes_the_joiner() {
+        let notify = Notify::new();
+        let mut done = false;
+        let wait = wait_for_notify_flag(&notify, || {
+            let was_done = done;
+            if !was_done {
+                done = true;
+                notify.notify_waiters();
+            }
+            was_done
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .expect("the waiter observed completion without a second wake");
     }
 }
 
@@ -608,7 +637,8 @@ impl ReplKernelManager {
         self.inner.options.session_id.as_deref()
     }
 
-    /// Whether any background `bash()` handle is live: the `> 0` form of
+    /// Whether any background work is live (a background `bash()` handle or
+    /// a cell moved to the background): the `> 0` form of
     /// [`Self::background_bash_handle_count`], read by the CLI's inline
     /// quiescence drive through `SessionEngine::has_background_bash`.
     #[must_use]
@@ -616,8 +646,10 @@ impl ReplKernelManager {
         self.background_bash_handle_count() > 0
     }
 
-    /// The number of live background `bash()` handles (the count behind
-    /// [`Self::has_background_work`], read by the quiescence observation).
+    /// The number of live background `bash()` handles plus cells moved to the
+    /// background (both publish the activity display; the count behind
+    /// [`Self::has_background_work`], read by the quiescence observation and
+    /// a parent's busy check of its child).
     #[must_use]
     pub fn background_bash_handle_count(&self) -> usize {
         lock(&self.inner.guarded).background_bash_handles.len()

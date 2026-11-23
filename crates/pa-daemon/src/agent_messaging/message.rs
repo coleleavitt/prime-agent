@@ -242,6 +242,41 @@ impl AgentMessageController for LinkAgentMessageController {
             .collect())
     }
 
+    async fn fallback_siblings(&self) -> anyhow::Result<Vec<AgentFamilyMember>> {
+        let identity = self.family_identity();
+        Ok(
+            super::list_family_sessions(&self.link, identity.catalog_dir())
+                .await?
+                .into_iter()
+                .filter_map(|row| {
+                    let id = row_str(&row, "activeSessionId").or_else(|| row_str(&row, "id"))?;
+                    let session_id = row_str(&row, "sessionId");
+                    if id == self.active_session_id
+                        || identity
+                            .session_id
+                            .as_deref()
+                            .is_some_and(|own| session_id == Some(own))
+                        || row_is_parent(&row, &identity)
+                        || row_is_child(&row, &identity)
+                        || !row_is_sibling(&row, &identity)
+                    {
+                        return None;
+                    }
+                    Some(AgentFamilyMember {
+                        relationship: AgentFamilyRelationship::Sibling,
+                        id: id.to_string(),
+                        name: row_str(&row, "sessionName").map(str::to_string),
+                        aliases: session_id
+                            .filter(|alias| *alias != id)
+                            .map(str::to_string)
+                            .into_iter()
+                            .collect(),
+                    })
+                })
+                .collect(),
+        )
+    }
+
     async fn send_agent_message(
         &self,
         input: AgentMessageSendInput,

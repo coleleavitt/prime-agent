@@ -200,6 +200,9 @@ _DETACH_FRESH_SECONDS = 2.0
 # Cells moved to the background, by id: their later output is held for the
 # completion notice (bounded to the last characters) instead of streaming.
 _DETACHED_OUTPUT_CHARS = 4000
+# The display that tells the host a piece of background work started or ended
+# (`{id, pid, active}`); background commands send it too.
+_BACKGROUND_ACTIVITY_MIME = "application/vnd.prime-agent.bash-activity+json"
 _detached_output: dict[str, list[str]] = {}
 _detached_tasks: dict[str, "asyncio.Task[None]"] = {}
 # The body tasks of cells moved to the background, by id: code running in one
@@ -1262,8 +1265,14 @@ async def _handle_execute(req: dict[str, Any], ns: dict[str, Any]) -> None:
                 result_text = _DETACHED_RESULT.format(cell_id=cell_id)
                 _detached_output[cell_id] = []
                 _detached_bodies[cell_id] = task
+                # A cell moved to the background is live background work, as a
+                # background command is: the host's busy and settle checks (a
+                # parent waiting on its child, idle passivation) count it until
+                # its notice is in. Published before the cell's done event.
+                activity = {"id": uuid.uuid4().hex, "pid": os.getpid(), "active": True}
+                emit({_BACKGROUND_ACTIVITY_MIME: activity})
                 _detached_tasks[cell_id] = _loop.create_task(
-                    _finish_detached(cell_id, task, has_trailing, cell_started, _first_code_line(req["code"]))
+                    _finish_detached(cell_id, task, has_trailing, cell_started, _first_code_line(req["code"]), activity)
                 )
             try:
                 if _consume_handoff_interrupt() and status == "ok":
@@ -1302,7 +1311,10 @@ async def _handle_execute(req: dict[str, Any], ns: dict[str, Any]) -> None:
         files.close()
         file_access.reset_cell(files_token)
         execution.close_bash_commands()
-        execution.owner = None
+        # A cell moved to the background keeps its body as the owner: the
+        # commands it starts from now on belong to that background cell.
+        if _detached_bodies.get(cell_id) is not execution.owner:
+            execution.owner = None
         execution.finished.set()
         _current_cell_execution.reset(execution_token)
         _current_cell.reset(cell_token)
@@ -1327,9 +1339,12 @@ def _first_code_line(code: str) -> str:
     return ""
 
 
-async def _finish_detached(cell_id: str, task: asyncio.Task[Any], has_trailing: bool, since: float, code: str) -> None:
+async def _finish_detached(
+    cell_id: str, task: asyncio.Task[Any], has_trailing: bool, since: float, code: str, activity: dict[str, Any]
+) -> None:
     """Await a cell moved to the background and hand its outcome to the host
-    (``since`` is the cell's start, so the duration is its whole run)."""
+    (``since`` is the cell's start, so the duration is its whole run); the
+    cell's background activity ends once the host has its notice."""
     status, result_text, error_text = "ok", None, None
     try:
         value = await task
@@ -1365,6 +1380,8 @@ async def _finish_detached(cell_id: str, task: asyncio.Task[Any], has_trailing: 
         await host_request(payload)
     except Exception:  # noqa: BLE001 - a host without the handler (or gone) has no one to tell
         pass
+    finally:
+        emit({_BACKGROUND_ACTIVITY_MIME: {**activity, "active": False}})
 
 
 def _request_detach(target: str | None, sent_at: float) -> None:

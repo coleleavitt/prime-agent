@@ -26,12 +26,13 @@ fn kernel_python() -> Option<PathBuf> {
 }
 
 async fn kernel(workspace: &std::path::Path) -> Option<ReplKernelManager> {
-    kernel_with(workspace, None).await
+    kernel_with(workspace, None, HostRequestHandlers::new()).await
 }
 
 async fn kernel_with(
     workspace: &std::path::Path,
     bash_edit_diff: Option<pa_core::kernel::shared::BashEditDiffOptions>,
+    host_handlers: HostRequestHandlers,
 ) -> Option<ReplKernelManager> {
     let manager = ReplKernelManager::new(KernelManagerOptions {
         sandbox: None,
@@ -41,7 +42,7 @@ async fn kernel_with(
         cwd: Some(workspace.to_path_buf()),
         env: HashMap::new(),
         session_id: Some("bash-run-test".to_string()),
-        host_handlers: HostRequestHandlers::new(),
+        host_handlers,
         python_skills: Vec::new(),
         on_background_work_settled: None,
         snapshot: None,
@@ -82,6 +83,58 @@ finally:
     repl.host_request_blocking, repl.host_request = _blocking, _async
 print([t for t in _types if t.startswith("bash.")], repr(_result.output))
 "#;
+
+/// A cell moved to the background reports the commands it awaits through
+/// its own `cell.completed`: one `bash.completed` per awaited command woke
+/// an idle session once per command (40 to 150 rows in one batch, past the
+/// prompt cache's lookback).
+#[tokio::test]
+async fn commands_a_background_cell_awaits_send_no_completion_notices() {
+    let workspace = tempfile::tempdir().unwrap();
+    let notices = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let cell_done = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut handlers = HostRequestHandlers::new();
+    for kind in ["bash.completed", "cell.completed"] {
+        let notices = std::sync::Arc::clone(&notices);
+        let cell_done = std::sync::Arc::clone(&cell_done);
+        handlers.register(
+            kind,
+            pa_core::kernel::shared::host_handler(move |_| {
+                notices.lock().unwrap().push(kind.to_string());
+                if kind == "cell.completed" {
+                    cell_done.notify_one();
+                }
+                async { Ok(serde_json::json!({})) }
+            }),
+        );
+    }
+    let Some(manager) = kernel_with(workspace.path(), None, handlers).await else {
+        return;
+    };
+    let result = manager
+        .execute(
+            "import asyncio\nfrom rlm.bash import bash\nawait asyncio.sleep(0.5)\n\
+             for n in range(3):\n    await bash(f'sleep 0.5; printf {n}')",
+            ExecuteOptions {
+                auto_background_ms: Some(200),
+                ..ExecuteOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        result
+            .result
+            .as_deref()
+            .is_some_and(|text| text.starts_with("[Still running.")),
+        "{result:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(30), cell_done.notified())
+        .await
+        .expect("the background cell reports its end");
+    assert_eq!(*notices.lock().unwrap(), ["cell.completed"]);
+    shutdown(&manager).await;
+}
 
 #[tokio::test]
 async fn a_short_bash_is_one_host_request() {
@@ -190,7 +243,7 @@ async fn a_bash_write_in_a_repository_reaches_the_cell_as_a_diff() {
         on_outcome: None,
         file_history: Some(history.clone()),
     };
-    let Some(manager) = kernel_with(&repo, Some(options)).await else {
+    let Some(manager) = kernel_with(&repo, Some(options), HostRequestHandlers::new()).await else {
         return;
     };
     let result = manager

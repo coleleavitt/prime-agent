@@ -44,7 +44,14 @@ pub(crate) async fn deliver_message_over_peer_transport(
     sender: &Value,
     delivery_mode: Option<&str>,
 ) -> PeerDeliveryOutcome {
-    let future = deliver_once(ticket, message, sender, delivery_mode);
+    let mut delivery_started = false;
+    let future = deliver_once(
+        ticket,
+        message,
+        sender,
+        delivery_mode,
+        &mut delivery_started,
+    );
     match tokio::time::timeout(
         std::time::Duration::from_millis(DELIVERY_TIMEOUT_MS),
         future,
@@ -52,7 +59,8 @@ pub(crate) async fn deliver_message_over_peer_transport(
     .await
     {
         Ok(outcome) => outcome,
-        Err(_) => PeerDeliveryOutcome::Lost,
+        Err(_) if delivery_started => PeerDeliveryOutcome::Lost,
+        Err(_) => PeerDeliveryOutcome::NotEstablished,
     }
 }
 
@@ -61,6 +69,7 @@ async fn deliver_once(
     message: &str,
     sender: &Value,
     delivery_mode: Option<&str>,
+    delivery_started: &mut bool,
 ) -> PeerDeliveryOutcome {
     // Link establishment: connect, hello, and the grant burn. Any failure
     // here means nothing was delivered.
@@ -103,6 +112,8 @@ async fn deliver_once(
     if let Some(mode) = delivery_mode {
         payload["deliveryMode"] = json!(mode);
     }
+    // A timeout during the write may still leave a complete frame at the target.
+    *delivery_started = true;
     match request(&mut writer, &mut reader, "worker_deliver_message", &payload).await {
         Ok(response) => PeerDeliveryOutcome::Answered(Box::new(response)),
         Err(_) => PeerDeliveryOutcome::Lost,
@@ -155,4 +166,67 @@ async fn read_frame(
         .read_frame()
         .await?
         .ok_or_else(|| anyhow!("peer worker closed the connection"))
+}
+
+#[cfg(test)]
+mod tests {
+    use pa_types::platform::transport::bind_transport;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_peer_timeout_allows_fallback_only_before_delivery_starts() {
+        for after_send in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("worker.sock");
+            let listener = bind_transport(&socket).await.unwrap();
+            let ticket = serde_json::from_value(json!({
+                "purpose": "worker",
+                "socketPath": socket,
+                "socketIdentity": { "dev": 1, "ino": 1 },
+                "workerInstanceId": "worker",
+                "activeSessionId": "target",
+                "grantId": "grant",
+                "token": "token",
+                "expiresAt": "2026-01-01T00:00:30.000Z",
+            }))
+            .unwrap();
+            let send = tokio::spawn(async move {
+                deliver_message_over_peer_transport(&ticket, "hello", &json!({}), None).await
+            });
+            let (reader, mut writer) = listener.accept().await.unwrap().split();
+            if after_send {
+                let limits = DEFAULT_PRIVATE_FRAME_LIMITS;
+                let hello = encode_private_frame(
+                    &json!({ "kind": "outbound", "outboundType": "daemon_hello" }),
+                    b"{}",
+                    limits,
+                )
+                .unwrap();
+                writer.write_all(&hello).await.unwrap();
+                let mut reader = PrivateFrameReader::new(reader, limits);
+                let auth = read_frame(&mut reader).await.unwrap();
+                let request_id = auth.header["requestId"].as_str().unwrap();
+                let response =
+                    crate::protocol::response_success(Some(request_id), "peer_auth", None);
+                let frame = encode_private_frame(
+                    &json!({ "outboundType": "response", "requestId": request_id }),
+                    &serde_json::to_vec(&response).unwrap(),
+                    limits,
+                )
+                .unwrap();
+                writer.write_all(&frame).await.unwrap();
+                let delivery = read_frame(&mut reader).await.unwrap();
+                assert_eq!(delivery.header["commandType"], "worker_deliver_message");
+            }
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_millis(DELIVERY_TIMEOUT_MS)).await;
+            let outcome = send.await.unwrap();
+            tokio::time::resume();
+            assert!(matches!(
+                (after_send, outcome),
+                (false, PeerDeliveryOutcome::NotEstablished) | (true, PeerDeliveryOutcome::Lost)
+            ));
+        }
+    }
 }

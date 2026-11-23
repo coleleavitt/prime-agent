@@ -115,18 +115,18 @@ impl Supervisor {
         let permits = Arc::new(tokio::sync::Semaphore::new(
             crate::tcp::DAEMON_TCP_MAX_CONNECTIONS,
         ));
-        // The loop-top flag check mirrors the unix accept loop: a notify
-        // that lands between iterations (no waiter registered) is still
-        // covered by the next iteration's check, so the gates cannot be
-        // missed by a loop that would otherwise park in `accept`.
-        while !self.accept_exit.load(Ordering::SeqCst) {
+        loop {
+            let shutdown = self.shutdown_notify.notified();
+            if self.accept_exit.load(Ordering::SeqCst) {
+                break;
+            }
             let accepted = tokio::select! {
                 accepted = listener.accept() => accepted,
                 // begin_shutdown / exit_for_update publish accept_exit and
                 // notify: the wake ends the accept block immediately, and
                 // the loop-top flag check falls the loop out (a spurious
                 // wake with the flag down loops back).
-                () = self.shutdown_notify.notified() => continue,
+                () = shutdown => continue,
             };
             if self.accept_exit.load(Ordering::SeqCst) {
                 break;

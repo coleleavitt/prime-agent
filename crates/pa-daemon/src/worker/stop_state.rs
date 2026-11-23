@@ -24,6 +24,10 @@ pub(crate) struct StopState {
     /// This child was ended by its parent's sweeping Stop with
     /// `resumeAfterStop` on, and has not been resumed.
     pub(crate) stopped_by_user: bool,
+    /// Its parent interrupted this child (`rlm.interrupt_subagent`): the
+    /// child's own notices queue without starting a turn until the parent
+    /// or the user writes to it again.
+    pub(crate) held_by_parent: bool,
 }
 
 impl StopState {
@@ -32,6 +36,7 @@ impl StopState {
     pub(crate) fn note_typed_prompt(&mut self) {
         self.typed_since_stop = true;
         self.stopped_by_user = false;
+        self.held_by_parent = false;
     }
 
     /// A sweeping Stop: earlier prompts no longer count as typed after it.

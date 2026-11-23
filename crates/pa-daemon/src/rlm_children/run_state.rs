@@ -49,6 +49,10 @@ pub(super) enum RunEvent {
     /// The parent's model resumed a child a sweeping Stop ended: whatever
     /// verdict the Stop left, the run is live again.
     ResumeAfterStop,
+    /// A settled child ran again without a new task (a notice of its own
+    /// background work woke it, or its parent's follow-up did): the run is
+    /// live again and owes its own settle.
+    Wake,
 }
 
 impl RunState {
@@ -79,9 +83,12 @@ impl RunState {
                 (RunPhase::Verdict(RunVerdict::Cancelled(reason)), true)
             }
             (RunPhase::Verdict(RunVerdict::Cancelled(_)), RunEvent::CancelRefused)
-            | (RunPhase::Verdict(_) | RunPhase::Settled(_), RunEvent::ResumeAfterStop) => {
-                (RunPhase::Running, true)
-            }
+            | (
+                RunPhase::Verdict(_) | RunPhase::Settled(_),
+                RunEvent::ResumeAfterStop | RunEvent::Wake,
+            )
+            | (RunPhase::Verdict(RunVerdict::Done | RunVerdict::Error(_)), RunEvent::Reclear)
+            | (RunPhase::Settled(_), RunEvent::Adopt) => (RunPhase::Running, true),
             (RunPhase::Running | RunPhase::Verdict(_), RunEvent::DeleteCancel) => {
                 (RunPhase::Verdict(deleted_by_parent()), true)
             }
@@ -89,15 +96,14 @@ impl RunState {
                 (RunPhase::Settled(deleted_by_parent()), true)
             }
             (RunPhase::Verdict(verdict), RunEvent::Funnel) => (RunPhase::Settled(verdict), true),
-            (RunPhase::Verdict(RunVerdict::Done | RunVerdict::Error(_)), RunEvent::Reclear)
-            | (RunPhase::Settled(_), RunEvent::Adopt) => (RunPhase::Running, true),
             (
                 phase @ RunPhase::Running,
                 RunEvent::CancelRefused
                 | RunEvent::Funnel
                 | RunEvent::Reclear
                 | RunEvent::Adopt
-                | RunEvent::ResumeAfterStop,
+                | RunEvent::ResumeAfterStop
+                | RunEvent::Wake,
             )
             | (
                 phase @ (RunPhase::Verdict(_) | RunPhase::Settled(_)),

@@ -1546,6 +1546,12 @@ class BashHandle:
             # The cell may do other work before awaiting this handle. Do not classify
             # it as detached until that whole cell has crossed its completion barrier.
             await cell_finished.wait()
+            body = self._creating_cell_task
+            if body is not None and self._in_background_cell():
+                # A cell moved to the background reports through its own
+                # [cell-done] notice, and its reads withdraw this one: decide
+                # when its body has ended, not when the command does.
+                await asyncio.wait({body})
             if self._awaited_by_creating_cell or self._result_consumed or not repl.is_active():
                 return
             command = _capped(self.command)

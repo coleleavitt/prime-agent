@@ -180,9 +180,9 @@ impl EmitContext {
     /// the pane's idle debounce. An internal boundary that
     /// hands the next turn to queued work (the async bash
     /// completion that cut this run) keeps the note for the work
-    /// continuing in the next delivery. Cleared before the frame:
-    /// its roster flush must not publish the stale note. The turn boundary also releases
-    /// RLM child prompt tasks waiting on it, also when the abort gate swallows the frame.
+    /// continuing in the next delivery. Cleared before the frame because
+    /// its roster flush must not publish the stale note. Turn-local engine state
+    /// clears even when the abort gate swallows the completion frame.
     /// Returns whether queued work takes the next turn after an `agent_end`.
     fn note_run_end(&self, core: &SessionCore, event: &EngineEvent) -> bool {
         let agent_end = matches!(event, EngineEvent::AgentEnd { .. });

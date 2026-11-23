@@ -184,6 +184,7 @@ impl SupervisorChildSessionsInner {
             session_file: created.session_file.clone(),
             attributed_rows: Some(0),
             usage_watch_live: false,
+            settle_watch_live: false,
             usage_rearm: false,
             emit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),

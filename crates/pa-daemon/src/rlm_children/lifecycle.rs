@@ -596,16 +596,99 @@ impl SupervisorChildSessionsInner {
         false
     }
 
-    /// Watch one admitted child until its run settles, then deliver the parent's terminal notice
-    /// (the failure row or the no-reply notice) when the child has not replied since its task;
-    /// the watcher stops as soon as the record is removed.
+    /// Watch one admitted child: each run until it settles, delivering the
+    /// parent's terminal notice (the failure row or the completion notice),
+    /// then the settled child until it runs again — a notice of its own
+    /// background work, or its parent's follow-up, starts a run without a new
+    /// task, and that run owes its own notice. One watcher per child; it
+    /// stops once the record is removed or the child can no longer wake.
     pub(super) async fn watch_child_settle(&self, record: &Arc<Mutex<ChildRecord>>) {
+        if !claim_settle_watch(record).await {
+            return;
+        }
+        while self.watch_run(record).await && self.wait_for_child_wake(record).await {}
+        record.lock().await.settle_watch_live = false;
+    }
+
+    /// Start the settle watcher of a settled child the parent is writing
+    /// to, unless one is live: a follow-up to a child whose watcher retired
+    /// (its worker passivated while it sat settled) still reports the run it
+    /// starts.
+    pub(super) fn ensure_settle_watch(this: &Arc<Self>, record: &Arc<Mutex<ChildRecord>>) {
+        let watcher = Arc::clone(this);
+        let record = Arc::clone(record);
+        tokio::spawn(async move {
+            if !claim_settle_watch(&record).await {
+                return;
+            }
+            while watcher.wait_for_child_wake(&record).await && watcher.watch_run(&record).await {}
+            record.lock().await.settle_watch_live = false;
+        });
+    }
+
+    /// Wait for a settled child to run again, polling it while it stays
+    /// reachable: it reads busy, or its final answer is not the one its last
+    /// notice carried (a run that started and ended between two polls).
+    /// Re-arms the record for that run and returns `true`; `false` once the
+    /// child is retired or unreachable.
+    async fn wait_for_child_wake(&self, record: &Arc<Mutex<ChildRecord>>) -> bool {
+        let mut unreachable_polls: u32 = 0;
+        loop {
+            {
+                let record = record.lock().await;
+                if record.retirement.closed_by_parent() || record.retirement.retiring() {
+                    return false;
+                }
+                // Something else brought the run back (a resume, an adoption).
+                if record.run.is_running() {
+                    return true;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(WATCH_POLL_INTERVAL_MS)).await;
+            let (active_session_id, delivered) = {
+                let record = record.lock().await;
+                (record.active_session_id.clone(), record.answer_text.clone())
+            };
+            let Ok(state) = self.child_settlement_state(&active_session_id).await else {
+                unreachable_polls += 1;
+                if unreachable_polls >= WATCH_MAX_UNREACHABLE_POLLS {
+                    return false;
+                }
+                continue;
+            };
+            unreachable_polls = 0;
+            let answer =
+                settlement_answer(&state).map(|answer| cap_text(&answer, ANSWER_TEXT_MAX_CHARS));
+            // A run that ended without a captured answer (a cancel) has none
+            // to compare: only a busy read counts then.
+            let answered_again = delivered.is_some() && answer.is_some() && answer != delivered;
+            if !child_busy_flags(&state) && !answered_again {
+                continue;
+            }
+            {
+                let mut record = record.lock().await;
+                record.run.apply(RunEvent::Wake);
+                record.notice_delivered = false;
+                record.replied_since_task = false;
+                record.interrupted = false;
+                record.return_recorded = false;
+            }
+            self.refresh_running().await;
+            self.emit_child_update(record).await;
+            return true;
+        }
+    }
+
+    /// Watch one run until it settles and its settle tail ran: `true` then,
+    /// `false` when the watcher must stop (the record was closed, or the
+    /// child is gone).
+    pub(super) async fn watch_run(&self, record: &Arc<Mutex<ChildRecord>>) -> bool {
         let mut unreachable_polls: u32 = 0;
         loop {
             // The parent closed with this child running: the child dies
             // with it and no notice is owed — end without polling it.
             if record.lock().await.retirement.closed_by_parent() {
-                return;
+                return false;
             }
             // Slice-top usage flush: rows of turns that completed since the
             // last slice land here (crash loss is bounded to one slice).
@@ -654,7 +737,7 @@ impl SupervisorChildSessionsInner {
                     // watching instead of retiring on a verdict nobody owns.
                     continue;
                 }
-                return;
+                return true;
             }
             // Still running (a timed-out slice or a re-queued continuation):
             // re-check liveness so a dead worker cannot spin the watch.
@@ -671,7 +754,7 @@ impl SupervisorChildSessionsInner {
                         .settle_failed(record, "Child worker unreachable".to_string())
                         .await
                     {
-                        return;
+                        return false;
                     }
                     // The claim lost to a verdict a reader's refresh landed
                     // after this pass's settle read (the worker answered
@@ -680,7 +763,7 @@ impl SupervisorChildSessionsInner {
                     // no verdict left, a cancel or a parent close owns the
                     // tail.
                     if record.lock().await.run.is_running() {
-                        return;
+                        return false;
                     }
                     unreachable_polls = 0;
                     continue;
@@ -845,13 +928,17 @@ impl SupervisorChildSessionsInner {
         recorder.record_child_cancelled(&child_session_id, reason);
     }
 
-    /// Deliver the settled child's terminal notice when it has not replied
-    /// since its task: the failure row for a run whose final turn ended in
-    /// an error, else the no-reply notice. A child that already replied
-    /// gets neither (its answer is the parent's notice; the roster and
-    /// collect still report the error). Exactly-once: the record's notice
-    /// claim collapses the races between the watcher, a natural settle
-    /// during `delete_subagent`, and the delete path itself.
+    /// Deliver the settled run's terminal notice: the failure row for a run
+    /// whose final turn ended in an error, else the completion notice with
+    /// the run's final answer. The completion notice goes out whether or not
+    /// the child sent its parent messages during the run (Claude Code's
+    /// contract: the final message is the result, a progress message is
+    /// not); it is withheld for a run the parent itself interrupted, and the
+    /// failure row for a child that replied before its last call failed.
+    /// Exactly once
+    /// per run: the record's notice claim collapses the races between the
+    /// watcher, a natural settle during `delete_subagent`, and the delete
+    /// path itself.
     ///
     /// The claim is the settle tail's commit, and a verdict a collect's
     /// grace re-cleared while the tail ran its round trips (the child went
@@ -863,9 +950,16 @@ impl SupervisorChildSessionsInner {
             if record.run.is_running() {
                 return false;
             }
-            // A reply already reached the parent, or the parent itself
-            // interrupted the task: no no-reply notice is owed.
-            if record.notice_delivered || record.replied_since_task || record.interrupted {
+            // The parent itself interrupted the run: no notice is owed.
+            if record.notice_delivered || record.interrupted {
+                return true;
+            }
+            let failed = matches!(record.run.verdict(), Some(RunVerdict::Error(Some(_))));
+            // A child that replied and then failed its last model call (a
+            // cleanup call after the reply, #3366) already gave its answer:
+            // the failure is no news for the parent (the roster and collect
+            // still report it).
+            if failed && record.replied_since_task {
                 return true;
             }
             record.notice_delivered = true;
@@ -1219,22 +1313,31 @@ pub(super) fn settlement_answer(state: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Claim the child's one settle watcher: `false` when one is already live.
+async fn claim_settle_watch(record: &Arc<Mutex<ChildRecord>>) -> bool {
+    !std::mem::replace(&mut record.lock().await.settle_watch_live, true)
+}
+
 /// The busy flags of one child `get_state` summary (streaming, its own
 /// descendants, or queued work in flight).
 pub(super) fn child_busy_flags(state: &Value) -> bool {
     let flag = |name: &str| state.get(name).and_then(Value::as_bool).unwrap_or(false);
+    // A child its parent interrupted starts no turn from its queue or its
+    // background work until the parent writes to it: neither keeps it busy.
+    let held = flag("heldByParent");
     flag("isStreaming")
         || flag("hasRunningSubagents")
         // A child that ended its turn to wait for its own background job
         // parks (Claude Code's async subagent): the job's completion notice
         // wakes it, so it has not finished for its parent.
-        || flag("hasRunningBackgroundJobs")
-        || state
-            .get("sessionActions")
-            .and_then(|actions| actions.get("queuedCount"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            > 0
+        || (!held && flag("hasRunningBackgroundJobs"))
+        || (!held
+            && state
+                .get("sessionActions")
+                .and_then(|actions| actions.get("queuedCount"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                > 0)
 }
 
 #[cfg(test)]
@@ -1252,6 +1355,19 @@ pub(super) mod exit_capture_tests {
         let mut waiting = idle.clone();
         waiting["hasRunningBackgroundJobs"] = serde_json::json!(true);
         assert!(child_busy_flags(&waiting));
+    }
+
+    /// A child its parent interrupted is paused: its queued notices and its
+    /// background work wait for the parent, so they do not keep it running.
+    #[test]
+    fn a_child_held_by_its_parent_is_not_busy_with_its_own_work() {
+        let held = serde_json::json!({
+            "isStreaming": false,
+            "heldByParent": true,
+            "hasRunningBackgroundJobs": true,
+            "sessionActions": {"queuedCount": 2},
+        });
+        assert!(!child_busy_flags(&held));
     }
 
     /// One serialized assistant row with the given text.

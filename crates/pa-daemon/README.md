@@ -86,7 +86,11 @@ worker's supervisor link - one supervised worker process per child - and the
 parent-side registry serves `rlm.list_subagents`/`rlm.collect`/
 `rlm.interrupt_subagent`/`rlm.delete_subagent` with TS-parity selector errors
 (interrupt routes the `abort` command with the `interruptRun` marker: the
-child worker aborts only its in-flight run and keeps its queues admitted); child model resolution
+child worker aborts only its in-flight run, keeps its queues admitted, and
+holds them - its own notices start no turn - until its parent or the user
+writes to it). The settle watcher reports every run of a child, not only the
+task run: after a settle it polls the child until it runs again (a follow-up,
+or its own background work's notice) and re-arms the run; child model resolution
 and thinking-level validation live in `rlm_child_model.rs`; the create
 command carries the RLM recursion identity (`rlmDepth`/`rlmMaxDepth`/
 `parentSessionPath`/`thinking`) so respawned children keep their depth. Per-session model binding: the

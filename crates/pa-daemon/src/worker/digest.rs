@@ -657,6 +657,7 @@ impl AgentMessageDigest {
         // ring counts it — never the rejected attempts above).
         self.record_arrival(now_ms);
         self.ensure_digest_notice();
+        self.work_notify.notify_one();
         Ok(Some(json!({
             "target": target,
             "digestAt": digest_at,
@@ -698,8 +699,18 @@ impl AgentMessageDigest {
             .core
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !core.agent_message_digest_mode {
+        if !core.agent_message_digest_mode || sender_is_parent_of(sender, &core) {
             return Ok(None);
+        }
+        if core.stop.stopped_by_user {
+            let agent = core
+                .rlm_child_id
+                .as_deref()
+                .unwrap_or(&core.active_session_id);
+            anyhow::bail!(
+                "{}",
+                pa_core::session_engine::rlm_stop::ResumeRefusal::NotMain.text(agent)
+            );
         }
         if let Some(store) = core.store.as_ref() {
             inbox.load_from(store);
@@ -750,6 +761,9 @@ impl AgentMessageDigest {
             watch: None,
         };
         Self::append_entry_locked(&mut inbox, &mut core, &data)?;
+        if core.queued_input_suspended && !core.busy && !core.compacting {
+            core.queued_input_suspended = false;
+        }
         Ok(Some((target, received_at)))
     }
 
