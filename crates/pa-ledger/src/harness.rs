@@ -13,7 +13,6 @@
 //! kernel's harness store, refine and the RAVO commit, so concurrent
 //! writers serialize and none loses another's records.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -113,8 +112,9 @@ impl HarnessDocument {
     #[must_use]
     pub fn load(harness_state_dir: &Path) -> Self {
         let path = harness_state_path(harness_state_dir);
-        let parsed = std::fs::read_to_string(&path)
+        let parsed = pa_core::refinement::read_harness_document_text(&path)
             .ok()
+            .flatten()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok());
         match parsed {
             Some(Value::Object(map)) => Self { map },
@@ -123,7 +123,7 @@ impl HarnessDocument {
                 Self::empty()
             }
             None => {
-                if path.exists() {
+                if pa_core::refinement::harness_document_exists(&path) {
                     tracing::warn!(path = %path.display(), reason = "unreadable", "harness.state.corrupt");
                 }
                 Self::empty()
@@ -195,58 +195,12 @@ impl HarnessDocument {
             path: path.clone(),
             source,
         };
-        std::fs::create_dir_all(harness_state_dir).map_err(io)?;
         let text = serde_json::to_string_pretty(&self.map)
             .map_err(|error| io(std::io::Error::other(error)))?;
-        write_atomically(&path, &format!("{text}\n")).map_err(io)?;
+        pa_core::refinement::write_harness_document_text(&path, &format!("{text}\n"))
+            .map_err(io)?;
         Ok(path)
     }
-}
-
-/// Temp file + rename over the (symlink-resolved) target, keeping its mode.
-fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mode = pa_core::platform::file_mode(&target);
-    let mut suffix = [0u8; 4];
-    getrandom::fill(&mut suffix).map_err(std::io::Error::other)?;
-    let mut temp = target.as_os_str().to_os_string();
-    temp.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        crate::fingerprint::hex(&suffix)
-    ));
-    let temp = PathBuf::from(temp);
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        pa_core::platform::set_private_mode(&mut options);
-        let mut file = options.open(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        pa_core::platform::rename_onto(&temp, &target)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result?;
-    match mode {
-        Some(mode) => set_mode(&target, mode),
-        None => pa_core::platform::restrict_file(&target),
-    }
-}
-
-#[cfg(unix)]
-fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o777))
-}
-
-/// No mode bits to carry over off unix: the renamed file keeps its ACL;
-/// only confirm it landed.
-#[cfg(not(unix))]
-fn set_mode(path: &Path, _mode: u32) -> std::io::Result<()> {
-    std::fs::metadata(path).map(|_| ())
 }
 
 /// Acquire the harness state lock of `harness_state_dir` (the file's one
@@ -361,7 +315,10 @@ mod tests {
         )
         .unwrap();
         #[cfg(unix)]
-        set_mode(&path, 0o640).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
         let mut document = HarnessDocument::load(&harness);
         document.set_failures(&FailureLedger::default());
         document.save(&harness).unwrap();
