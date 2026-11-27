@@ -769,14 +769,14 @@ mod tests {
         db.tree_write(&TreeScope::Personal, &path("b/z.md"), "z")
             .unwrap();
         let all: Vec<String> = db
-            .tree_list(None)
+            .tree_list(&TreeScope::Personal, None)
             .unwrap()
             .into_iter()
             .map(|entry| entry.path)
             .collect();
         assert_eq!(all, vec!["a/x.md", "a/y.md", "ab.md", "b/z.md"]);
         let under_a: Vec<String> = db
-            .tree_list(Some(&path("a")))
+            .tree_list(&TreeScope::Personal, Some(&path("a")))
             .unwrap()
             .into_iter()
             .map(|entry| entry.path)
