@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use super::controls::MemoryControls;
 use super::corpus::{BrainDoc, BrainPaths, Corpus, Source};
-use super::project::Project;
+use pa_memory::project::Project;
 use super::supersede::{self, Item, Superseded};
 use crate::Query;
 use crate::bm25::Bm25Index;
@@ -49,6 +49,10 @@ pub(crate) enum Scope {
     MagicContext,
     /// Compartments of every session's folded history.
     History,
+    /// Claude Code's memory files.
+    ClaudeCode,
+    /// User-scope agent memory.
+    Agent,
 }
 
 impl Scope {
@@ -62,6 +66,8 @@ impl Scope {
             "files" => Self::Files,
             "magic-context" | "magic_context" | "mc" => Self::MagicContext,
             "history" | "compartments" => Self::History,
+            "claude-code" | "claude_code" => Self::ClaudeCode,
+            "agent" => Self::Agent,
             _ => return None,
         })
     }
@@ -268,6 +274,8 @@ fn in_scope(doc: &BrainDoc, scope: Scope, context: &SearchContext<'_>) -> bool {
         Scope::Files => matches!(doc.source, Source::ProjectFile | Source::Personal),
         Scope::MagicContext => doc.source == Source::MagicContext,
         Scope::History => doc.source == Source::Compartment,
+        Scope::ClaudeCode => doc.source == Source::ClaudeCode,
+        Scope::Agent => doc.source == Source::Agent,
     }
 }
 
@@ -342,10 +350,7 @@ mod tests {
                 serde_json::json!({}),
             )],
         );
-        let mut brain = Brain::new(BrainPaths {
-            agent_dir: a.to_path_buf(),
-            magic_context_db: None,
-        });
+        let mut brain = Brain::new(BrainPaths::isolated(a));
         brain.refresh(&BTreeMap::new());
         (agent, brain)
     }

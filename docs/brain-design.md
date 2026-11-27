@@ -28,17 +28,19 @@ Everything lives in `pa-retrieval` (already installed by `pa-cli`, feature `retr
 protocol, daemon wire or system-prompt change.
 
 ```
-  sources (read-only)                 brain (pa-retrieval/src/brain)
-  ------------------                  ------------------------------
-  global harness_state.json  ─┐       corpus.rs     BrainDoc per memory, cached by (path, mtime, len)
-  session harness_state.json ─┤       mc.rs         magic-context rows (rusqlite, read-only)
-  projects/*/memory/*.md     ─┼──▶    supersede.rs  explicit, series and duplicate supersession
-  memory/personal/*.md       ─┤       search.rs     BM25 over the corpus, flyrag learned prior, boosts
-  magic-context context.db   ─┘       controls.rs   pins / excludes / supersede map + synthesized summaries
-                                      hook.rs       harness prompt hook: pins, withheld, summary section
-                                      synth.rs      side-model consolidation (manual + gated auto)
-                                      host.rs       brain.* host requests
-                                      skills/.features/brain   the model-facing `brain` skill
+  sources (synced by pa-memory)       brain (pa-retrieval/src/brain)
+  -----------------------------       ------------------------------
+  harness_state.json (global)     ─┐   corpus.rs     BrainDoc per database record; reloaded per generation
+  session harness_state.json      ─┤   controls.rs   pins, excludes, supersessions (controls table) + summaries (kv)
+  projects/*/memory/*.md          ─┤   supersede.rs explicit, series and duplicate supersession
+  memory/personal/*.md            ─┤   search.rs    BM25 over the corpus, flyrag learned prior, boosts
+  ~/.claude/projects/*/memory     ─┤   hook.rs      harness prompt hook: pins, withheld, summary section
+  agent-memory/<agent>/*.md       ─┤   synth.rs     side-model consolidation (manual + gated auto)
+  magic-context context.db        ─┤   host.rs      brain.* host requests
+  session context state.json      ─┘   skills/.features/brain   the model-facing `brain` skill
+
+  Every source is a row of `<agent dir>/memory/memory.db` (pa-memory). The brain reads that database only; the
+  pins, excludes, supersessions and synthesized summaries are written there too.
 ```
 
 ## Decisions
@@ -49,10 +51,11 @@ protocol, daemon wire or system-prompt change.
 2. **No new store for memories.** The corpus is rebuilt from the sources on demand (mtime-cached); the brain owns
    only control state. Memories keep exactly one writer each (RAVO for harness entries, the model for files,
    magic-context for its DB).
-3. **Control state rides `harness_state.json` extension keys** (`memoryControls`, `memorySynthesis` in the global
-   file), which every existing writer round-trips untouched, written under the file's lock
-   (`pa_core::refinement::update_harness_state`). This is the claude.ai web contract: one synthesized text per
-   scope, a separate `controls` field, a `synthesized: true` marker.
+3. **Control state lives in the memory database** (`<agent dir>/memory/memory.db`, `pa-memory`): pins, excludes and
+   supersessions are rows of its `controls` table, and the summaries are the kv value `brain.synthesis`. The old
+   `memoryControls` / `memorySynthesis` keys of the global `harness_state.json` are imported once (kv mark
+   `imported.brain_state`) and left in place; the brain never writes that file. The summaries keep the claude.ai web
+   contract: one synthesized text per scope, a separate `controls` field, a `synthesized: true` marker.
 4. **Supersession is explicit first** (magic-context's `superseded_by`, jfc's status field):
    - `memoryControls.superseded[old] = new` (the `brain.supersede` request), an entry's `metadata.supersededBy`,
      and magic-context's archived rows (never loaded);
@@ -80,9 +83,9 @@ protocol, daemon wire or system-prompt change.
    `PRIME_AGENT_BRAIN_AUTO_SYNTHESIZE=0` turns the automatic run off. The model is `auxiliaryModel` when set,
    else the session's model; the call bills the session (`SideBill` source `brain`).
 8. **rusqlite, not sqlx.** The digest hook is synchronous; SQLite is an in-process file, so an async driver adds a
-   worker thread and channels and nothing else. `rusqlite 0.41` with `bundled` (MIT; libsqlite3-sys 0.39 bundles
-   SQLite 3.54.1, past RUSTSEC-2026-0459), opened `SQLITE_OPEN_READ_ONLY` with `query_only`; a missing or locked DB
-   is skipped.
+   worker thread and channels and nothing else. `rusqlite` now lives in `pa-memory`, which owns the database the brain
+   reads (`rusqlite 0.41` with `bundled`). The magic-context source is read by `pa-memory`'s ingest, read-only; a
+   missing or locked source is skipped.
 
 ## Live check (2026-11-15, a copy of the real agent dir, magic-context's real DB read-only)
 
@@ -102,7 +105,8 @@ await brain.synthesize()                   # consolidate now
 ```
 
 Keys are namespaced: `global:<id>`, `session:<session id>:<id>`, `file:<slug>/<name>`, `personal:<name>`,
-`mc:<row id>`. Scopes: `all` (default), `project`, `global`, `session` (this session), `files`, `magic-context`.
+`mc:<row id>`. Scopes: `all` (default), `project`, `global`, `session` (this session), `files`, `magic-context`, `history`
+(compartments), `claude-code`, `agent`.
 
 ## Deferred
 

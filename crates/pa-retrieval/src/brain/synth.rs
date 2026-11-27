@@ -15,7 +15,7 @@ use regex::Regex;
 
 use super::controls::{GLOBAL_SCOPE, MemoryControls, ScopeSummary};
 use super::corpus::{BrainDoc, Source};
-use super::project::{Project, project_of, session_cwd};
+use pa_memory::project::{Project, project_of, session_cwd};
 use super::supersede::Superseded;
 
 /// The most lines a summary keeps.
