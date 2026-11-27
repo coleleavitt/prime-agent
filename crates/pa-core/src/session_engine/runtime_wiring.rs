@@ -196,7 +196,16 @@ pub fn wire_session_runtime(
     if let Some(tasks) = &session_tasks {
         crate::cron::tasks::host::register_host_handlers(&mut handlers, tasks);
     }
-    crate::memory::register_host_handlers(&mut handlers, crate::memory::personal_dir(agent_dir));
+    // The project scope is the session's auto-memory directory; a session
+    // without a working directory, or with auto memory off, has none.
+    let project_memory = (!spawn_cwd.as_os_str().is_empty()
+        && !crate::resources::auto_memory::disabled_by_env())
+    .then(|| crate::resources::auto_memory::memory_dir(agent_dir, &spawn_cwd));
+    crate::memory::register_host_handlers(
+        &mut handlers,
+        crate::memory::personal_dir(agent_dir),
+        project_memory,
+    );
     crate::models::host::register_host_handlers(&mut handlers, agent_dir);
     let model_registry = rlm.model_registry.unwrap_or_else(|| {
         let auth = crate::auth::AuthStorage::create(agent_dir);

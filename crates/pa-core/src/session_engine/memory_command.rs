@@ -113,6 +113,7 @@ mod tests {
                 dir: root.join("mem"),
                 index: "- a\n- b".to_string(),
                 truncated: false,
+                store_backed: false,
                 overlays: Vec::new(),
             }),
         };
