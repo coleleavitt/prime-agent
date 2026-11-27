@@ -29,4 +29,4 @@ pub use feature::MemoryFeature;
 pub use ingest::SourcePaths;
 pub use record::{MemoryRecord, Owner, Source};
 pub use state::{ControlRow, Controls};
-pub use tree::{TreeEntry, TreeHit};
+pub use tree::{TreeEntry, TreeHit, TreeScope};
