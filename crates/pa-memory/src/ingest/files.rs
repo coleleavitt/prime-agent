@@ -1,5 +1,5 @@
-//! Memory files: \`*.md\` in a directory, except its \`MEMORY.md\` index. One
-//! file is one record: frontmatter \`name\`, \`description\` and \`type\`, then the
+//! Memory files: `*.md` in a directory, except its `MEMORY.md` index. One
+//! file is one record: frontmatter `name`, `description` and `type`, then the
 //! body (the description leads the content).
 
 use std::collections::HashMap;
@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::record::{MemoryRecord, Owner, Source};
 
-/// The memory files of \`dir\` (\`*.md\` except \`MEMORY.md\`), unsorted.
+/// The memory files of `dir` (`*.md` except `MEMORY.md`), unsorted.
 pub(crate) fn markdown_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -24,7 +24,7 @@ pub(crate) fn markdown_files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The directories directly inside \`dir\`, as (name, path).
+/// The directories directly inside `dir`, as (name, path).
 pub(crate) fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -43,7 +43,7 @@ pub(crate) fn stem_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// One memory file as a mirror record under \`key\`. \`None\` when the file
+/// One memory file as a mirror record under `key`. `None` when the file
 /// cannot be read.
 pub(crate) fn file_record(
     path: &Path,
@@ -93,7 +93,7 @@ fn modified_iso(path: &Path) -> String {
     pa_ledger::iso_from_millis(millis)
 }
 
-/// A leading \`---\` block's flat \`key: value\` lines, and the rest of the
+/// A leading `---` block's flat `key: value` lines, and the rest of the
 /// text. Nested keys are folded in by name.
 fn split_frontmatter(text: &str) -> (HashMap<String, String>, &str) {
     let mut fields = HashMap::new();

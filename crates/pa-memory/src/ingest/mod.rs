@@ -1,10 +1,10 @@
-//! The mirror sources (\`docs/memory-db-design.md\` section 2): what another
+//! The mirror sources (`docs/memory-db-design.md` section 2): what another
 //! program or an on-disk contract writes, copied into the database when its
 //! origin's stamp (mtime in milliseconds, length) changes. Nothing here
-//! writes a source, and [\`MemoryDb::sync\`] never touches a row whose owner is
-//! \`db\`.
+//! writes a source, and [`MemoryDb::sync`] never touches a row whose owner is
+//! `db`.
 //!
-//! Personal memory files (\`memory/personal/*.md\`) are not mirrored: the
+//! Personal memory files (`memory/personal/*.md`) are not mirrored: the
 //! tree track imports them once as database rows.
 
 mod compartments;
@@ -27,18 +27,18 @@ use crate::record::{self, MemoryRecord, Owner, Source};
 pub struct SourcePaths {
     /// The agent directory (harness state, sessions, auto-memory, agent memory).
     pub agent_dir: PathBuf,
-    /// magic-context's database; \`None\` skips the source.
+    /// magic-context's database; `None` skips the source.
     pub magic_context_db: Option<PathBuf>,
-    /// Claude Code's \`projects\` root (\`<root>/<slug>/memory/*.md\`); \`None\`
+    /// Claude Code's `projects` root (`<root>/<slug>/memory/*.md`); `None`
     /// skips Claude Code memory.
     pub claude_memory_root: Option<PathBuf>,
 }
 
 impl SourcePaths {
-    /// The production locations of \`agent_dir\`: magic-context's database
-    /// (see [\`MAGIC_CONTEXT_DB_ENV\`](magic_context)), and Claude Code's memory
-    /// tree (\`CLAUDE_CODE_REMOTE_MEMORY_DIR\`, else the Claude config dir)
-    /// with its \`projects\` directory. Without a home directory, Claude Code
+    /// The production locations of `agent_dir`: magic-context's database
+    /// (see [`MAGIC_CONTEXT_DB_ENV`](magic_context)), and Claude Code's memory
+    /// tree (`CLAUDE_CODE_REMOTE_MEMORY_DIR`, else the Claude config dir)
+    /// with its `projects` directory. Without a home directory, Claude Code
     /// memory is skipped.
     #[must_use]
     pub fn for_agent_dir(agent_dir: &Path) -> Self {
@@ -67,7 +67,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    /// The name stored in the \`origins.kind\` column.
+    /// The name stored in the `origins.kind` column.
     fn name(&self) -> &'static str {
         match self {
             Self::GlobalHarness => "global-harness",
@@ -103,7 +103,7 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-/// A magic-context database changes in its \`-wal\` file first.
+/// A magic-context database changes in its `-wal` file first.
 fn mc_stamp(db: &Path) -> Option<Stamp> {
     let main = stamp(db)?;
     let wal = stamp(&PathBuf::from(format!("{}-wal", db.display())));
@@ -274,7 +274,7 @@ fn remove_origin(conn: &mut Connection, origin: &str) -> anyhow::Result<bool> {
     Ok(removed > 0)
 }
 
-/// Replaces an origin's rows with \`records\` and stores its stamp. Keys held
+/// Replaces an origin's rows with `records` and stores its stamp. Keys held
 /// by database rows or by another origin are skipped, never overwritten.
 /// The rows are rewritten only when they differ, so an origin that was
 /// re-read to the same memories changes nothing. Returns whether rows changed.

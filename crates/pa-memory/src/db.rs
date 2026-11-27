@@ -1,6 +1,6 @@
 //! The memory database file: one SQLite file per agent dir, opened once per
-//! process and shared behind an \`Arc\`. Every reader and writer goes through
-//! [\`MemoryDb::with_conn\`], so the connection is one \`Mutex\` per process on
+//! process and shared behind an `Arc`. Every reader and writer goes through
+//! [`MemoryDb::with_conn`], so the connection is one `Mutex` per process on
 //! top of SQLite's own locking (WAL, busy timeout).
 
 use std::collections::HashMap;
@@ -17,8 +17,8 @@ use crate::schema;
 /// Overrides the database's path (an absolute path, or a relative one from the working directory).
 pub const MEMORY_DB_ENV: &str = "PRIME_AGENT_MEMORY_DB";
 
-/// The database file of \`agent_dir\`: [\`MEMORY_DB_ENV\`] when set, else
-/// \`<agent dir>/memory/memory.db\`.
+/// The database file of `agent_dir`: [`MEMORY_DB_ENV`] when set, else
+/// `<agent dir>/memory/memory.db`.
 #[must_use]
 pub fn db_path(agent_dir: &Path) -> PathBuf {
     match std::env::var_os(MEMORY_DB_ENV).filter(|value| !value.is_empty()) {
@@ -27,8 +27,8 @@ pub fn db_path(agent_dir: &Path) -> PathBuf {
     }
 }
 
-/// The memory database. Readers see committed rows only; [\`MemoryDb::generation\`]
-/// moves whenever a row of \`memories\` changes.
+/// The memory database. Readers see committed rows only; [`MemoryDb::generation`]
+/// moves whenever a row of `memories` changes.
 #[derive(Debug)]
 pub struct MemoryDb {
     conn: Mutex<Connection>,
@@ -43,7 +43,7 @@ fn open_map() -> &'static OpenMap {
 }
 
 impl MemoryDb {
-    /// The database of \`agent_dir\`, opened on first use and shared by every
+    /// The database of `agent_dir`, opened on first use and shared by every
     /// caller in this process.
     pub fn open(agent_dir: &Path) -> anyhow::Result<Arc<Self>> {
         let path = db_path(agent_dir);
@@ -57,7 +57,7 @@ impl MemoryDb {
     }
 
     /// Opens (creating the file and its parent directory) the database at
-    /// \`path\`, applying the schema. Not shared: use [\`MemoryDb::open\`] for the
+    /// `path`, applying the schema. Not shared: use [`MemoryDb::open`] for the
     /// process's database.
     pub fn open_at(path: &Path) -> anyhow::Result<Self> {
         if let Some(parent) = path.parent() {
@@ -73,7 +73,7 @@ impl MemoryDb {
         })
     }
 
-    /// Runs \`f\` on the connection, holding the process's lock for its duration.
+    /// Runs `f` on the connection, holding the process's lock for its duration.
     pub(crate) fn with_conn<R>(
         &self,
         f: impl FnOnce(&mut Connection) -> anyhow::Result<R>,
@@ -87,10 +87,22 @@ impl MemoryDb {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Bumped whenever rows of \`memories\` change.
+    /// Moves whenever the database changes: this process's own row changes
+    /// ([`MemoryDb::bump`]) plus SQLite's `data_version`, which moves when
+    /// another connection (another process) commits.
     #[must_use]
     pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
+        let own = self.generation.load(Ordering::Relaxed);
+        let other = self
+            .with_conn(|conn| {
+                let version: i64 =
+                    conn.pragma_query_value(None, "data_version", |row| row.get(0))?;
+                Ok(version)
+            })
+            .ok()
+            .and_then(|version| u64::try_from(version).ok())
+            .unwrap_or(0);
+        own.wrapping_add(other.wrapping_shl(32))
     }
 
     /// Every memory, in key order.
@@ -106,7 +118,7 @@ impl MemoryDb {
         })
     }
 
-    /// The memory under \`key\`, if any.
+    /// The memory under `key`, if any.
     pub fn record(&self, key: &str) -> anyhow::Result<Option<MemoryRecord>> {
         self.with_conn(|conn| {
             let found = conn
@@ -120,7 +132,7 @@ impl MemoryDb {
         })
     }
 
-    /// The value of the \`kv\` entry \`name\`.
+    /// The value of the `kv` entry `name`.
     pub fn kv_get(&self, name: &str) -> anyhow::Result<Option<String>> {
         self.with_conn(|conn| {
             let found = conn
@@ -132,7 +144,7 @@ impl MemoryDb {
         })
     }
 
-    /// Sets the \`kv\` entry \`name\`.
+    /// Sets the `kv` entry `name`.
     pub fn kv_set(&self, name: &str, value: &str) -> anyhow::Result<()> {
         self.with_conn(|conn| {
             conn.execute(

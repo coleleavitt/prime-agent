@@ -1,5 +1,5 @@
 //! Compartments: a session's context-manager state
-//! (\`session-artifacts/<id>/context/state.json\`), its folded older history.
+//! (`session-artifacts/<id>/context/state.json`), its folded older history.
 //! The most detailed tier of each compartment is the record's content, so
 //! another session can search what this one folded away.
 
@@ -8,7 +8,7 @@ use std::path::Path;
 use super::harness::session_project;
 use crate::record::{MemoryRecord, Owner, Source};
 
-/// The records of a session's compartment state file at \`path\`.
+/// The records of a session's compartment state file at `path`.
 pub(crate) fn records(
     agent_dir: &Path,
     path: &Path,
@@ -29,7 +29,7 @@ pub(crate) fn records(
     )
 }
 
-/// The \`compartments\` array of a state file; \`None\` when it has none.
+/// The `compartments` array of a state file; `None` when it has none.
 fn compartments_of(path: &Path) -> Option<Vec<serde_json::Value>> {
     let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let compartments = state.get("compartments")?.as_array()?.clone();

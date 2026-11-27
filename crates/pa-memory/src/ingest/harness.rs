@@ -1,5 +1,5 @@
-//! Harness memory entries: \`harness/harness_state.json\` (global) and
-//! \`session-artifacts/<id>/harness/harness_state.json\` (session), in the
+//! Harness memory entries: `harness/harness_state.json` (global) and
+//! `session-artifacts/<id>/harness/harness_state.json` (session), in the
 //! TS-compatible format RAVO writes. Each memory entry is one record.
 
 use std::path::Path;
@@ -9,15 +9,15 @@ use pa_core::refinement::{HarnessScope, HarnessState, RefinementKind, load_harne
 use crate::project::{project_of, session_cwd};
 use crate::record::{MemoryRecord, Owner, Source};
 
-/// The records of a global harness state file at \`path\`.
+/// The records of a global harness state file at `path`.
 pub(crate) fn global_records(path: &Path, origin: &str) -> Vec<MemoryRecord> {
     let dir = path.parent().unwrap_or(path);
     let state = load_harness_state(dir, HarnessScope::Global);
     harness_records(&state, origin, None, (None, None))
 }
 
-/// The records of a session's harness state file at \`path\`; the session's
-/// project is resolved from its transcript header under \`agent_dir\`.
+/// The records of a session's harness state file at `path`; the session's
+/// project is resolved from its transcript header under `agent_dir`.
 pub(crate) fn session_records(
     agent_dir: &Path,
     path: &Path,
@@ -33,7 +33,7 @@ pub(crate) fn session_records(
     harness_records(&state, origin, Some(session_id), (project, slug))
 }
 
-/// A session's project identity and auto-memory slug; \`(None, None)\` when its
+/// A session's project identity and auto-memory slug; `(None, None)` when its
 /// transcript header names no working directory.
 pub(crate) fn session_project(
     agent_dir: &Path,
@@ -104,8 +104,8 @@ fn harness_records(
 pub(crate) mod tests {
     use std::path::Path;
 
-    /// A harness state file with the given memory entries \`(id, title,
-    /// content, metadata)\`.
+    /// A harness state file with the given memory entries `(id, title,
+    /// content, metadata)`.
     pub(crate) fn write_harness(dir: &Path, entries: &[(&str, &str, &str, serde_json::Value)]) {
         let mut memory = serde_json::Map::new();
         for (id, title, content, metadata) in entries {

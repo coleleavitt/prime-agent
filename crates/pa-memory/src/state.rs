@@ -1,11 +1,11 @@
-//! The brain's per-memory controls (the \`controls\` table): pins, excludes
+//! The brain's per-memory controls (the `controls` table): pins, excludes
 //! and supersessions, keyed like the memories they apply to.
 
 use rusqlite::params;
 
 use crate::db::MemoryDb;
 
-/// One row of \`controls\`.
+/// One row of `controls`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlRow {
     pub key: String,
@@ -42,7 +42,54 @@ impl MemoryDb {
         })
     }
 
-    /// Upserts \`row\`. A row with no flag and no supersession carries no
+    /// Read-modify-write of the whole control set in one immediate
+    /// transaction, so two processes never interleave: `change` edits the
+    /// rows, and the table is replaced with what it leaves (rows with no flag
+    /// and no supersession are dropped).
+    pub fn update_controls<R>(&self, change: impl FnOnce(&mut Controls) -> R) -> anyhow::Result<R> {
+        self.with_conn(|conn| {
+            let transaction =
+                conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let mut controls = {
+                let mut statement = transaction.prepare(
+                    "SELECT key, pinned, excluded, superseded_by, updated_at FROM controls ORDER BY key",
+                )?;
+                let rows = statement.query_map([], |row| {
+                    Ok(ControlRow {
+                        key: row.get("key")?,
+                        pinned: row.get("pinned")?,
+                        excluded: row.get("excluded")?,
+                        superseded_by: row.get("superseded_by")?,
+                        updated_at: row.get("updated_at")?,
+                    })
+                })?;
+                Controls {
+                    rows: rows.collect::<rusqlite::Result<Vec<_>>>()?,
+                }
+            };
+            let result = change(&mut controls);
+            transaction.execute("DELETE FROM controls", [])?;
+            for row in &controls.rows {
+                if row.pinned || row.excluded || row.superseded_by.is_some() {
+                    transaction.execute(
+                        "INSERT OR REPLACE INTO controls (key, pinned, excluded, superseded_by, updated_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            row.key,
+                            row.pinned,
+                            row.excluded,
+                            row.superseded_by,
+                            row.updated_at
+                        ],
+                    )?;
+                }
+            }
+            transaction.commit()?;
+            Ok(result)
+        })
+    }
+
+    /// Upserts `row`. A row with no flag and no supersession carries no
     /// information, so it is deleted instead.
     pub fn set_control(&self, row: &ControlRow) -> anyhow::Result<()> {
         self.with_conn(|conn| {

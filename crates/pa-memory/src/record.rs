@@ -1,32 +1,32 @@
-//! One memory: the row shape of \`memories\` (\`docs/memory-db-design.md\`
+//! One memory: the row shape of `memories` (`docs/memory-db-design.md`
 //! section 3). Rows are written by the ingest (mirror rows) or by the
-//! database's own tracks (\`owner = 'db'\`).
+//! database's own tracks (`owner = 'db'`).
 
 use rusqlite::Connection;
 
 /// Where a memory lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// A global harness memory (\`<agent dir>/harness/harness_state.json\`).
+    /// A global harness memory (`<agent dir>/harness/harness_state.json`).
     Global,
     /// A session-local harness memory.
     Session,
-    /// An auto-memory file (\`<agent dir>/projects/<slug>/memory/*.md\`).
+    /// An auto-memory file (`<agent dir>/projects/<slug>/memory/*.md`).
     ProjectFile,
-    /// A personal memory (\`rlm.memory\`'s tree, imported or written in the database).
+    /// A personal memory (`rlm.memory`'s tree, imported or written in the database).
     Personal,
     /// An active magic-context row.
     MagicContext,
     /// A compartment the context manager folded a session's older history into.
     Compartment,
-    /// A Claude Code memory file (\`<claude memory root>/<slug>/memory/*.md\`).
+    /// A Claude Code memory file (`<claude memory root>/<slug>/memory/*.md`).
     ClaudeCode,
-    /// A user-scope agent memory (\`<agent dir>/agent-memory/<agent>/*.md\`).
+    /// A user-scope agent memory (`<agent dir>/agent-memory/<agent>/*.md`).
     Agent,
 }
 
 impl Source {
-    /// The name stored in the \`source\` column and used by the host requests.
+    /// The name stored in the `source` column and used by the host requests.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -41,7 +41,7 @@ impl Source {
         }
     }
 
-    /// The inverse of [\`Source::as_str\`].
+    /// The inverse of [`Source::as_str`].
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
@@ -61,14 +61,14 @@ impl Source {
 /// Who writes a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
-    /// The database is the only store: \`sync\` never touches the row.
+    /// The database is the only store: `sync` never touches the row.
     Db,
-    /// Copied from \`origin\` by \`sync\`; rewritten when the origin changes.
+    /// Copied from `origin` by `sync`; rewritten when the origin changes.
     Mirror,
 }
 
 impl Owner {
-    /// The name stored in the \`owner\` column.
+    /// The name stored in the `owner` column.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -77,7 +77,7 @@ impl Owner {
         }
     }
 
-    /// The inverse of [\`Owner::as_str\`].
+    /// The inverse of [`Owner::as_str`].
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
@@ -88,20 +88,20 @@ impl Owner {
     }
 }
 
-/// One row of \`memories\`.
+/// One row of `memories`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryRecord {
-    /// The namespaced key: \`global:<id>\`, \`session:<session>:<id>\`,
-    /// \`file:<slug>/<stem>\`, \`cc:<slug>/<stem>\`, \`agent:<agent>/<stem>\`,
-    /// \`personal:<relative path>\`, \`mc:<row id>\`, \`fold:<session>:<start>-<end>\`.
+    /// The namespaced key: `global:<id>`, `session:<session>:<id>`,
+    /// `file:<slug>/<stem>`, `cc:<slug>/<stem>`, `agent:<agent>/<stem>`,
+    /// `personal:<relative path>`, `mc:<row id>`, `fold:<session>:<start>-<end>`.
     pub key: String,
     pub source: Source,
     pub owner: Owner,
-    /// The file or database the row was copied from (\`db\` for database rows).
+    /// The file or database the row was copied from (`db` for database rows).
     pub origin: String,
     pub memory_id: Option<String>,
     pub session_id: Option<String>,
-    /// The project's \`git:<root commit>\` identity, when known.
+    /// The project's `git:<root commit>` identity, when known.
     pub project: Option<String>,
     /// The project's auto-memory slug, when known.
     pub slug: Option<String>,
@@ -114,11 +114,11 @@ pub struct MemoryRecord {
     pub declared_superseded_by: Option<String>,
 }
 
-/// The columns of \`memories\`, in the order [\`from_row\`] reads them.
+/// The columns of `memories`, in the order [`from_row`] reads them.
 pub(crate) const COLUMNS: &str = "key, source, owner, origin, memory_id, session_id, project, slug, title, content, \
      path, category, updated_at, declared_superseded_by";
 
-/// Reads one row selected with [\`COLUMNS\`].
+/// Reads one row selected with [`COLUMNS`].
 pub(crate) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
     let source: String = row.get("source")?;
     let owner: String = row.get("owner")?;
@@ -143,7 +143,7 @@ pub(crate) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord
     })
 }
 
-/// Inserts \`record\` unless its key is already taken. A key is never
+/// Inserts `record` unless its key is already taken. A key is never
 /// overwritten here: a database row or another origin's row keeps it.
 /// Returns the number of rows inserted (0 or 1).
 pub(crate) fn insert_ignoring(conn: &Connection, record: &MemoryRecord) -> rusqlite::Result<usize> {

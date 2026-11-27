@@ -1,6 +1,6 @@
-//! The memory database's schema, version 1 (\`docs/memory-db-design.md\`
+//! The memory database's schema, version 1 (`docs/memory-db-design.md`
 //! section 3). Applied on every open: the statements are idempotent, and
-//! \`PRAGMA user_version\` records the version a new file was created at.
+//! `PRAGMA user_version` records the version a new file was created at.
 
 use std::time::Duration;
 
@@ -32,10 +32,13 @@ CREATE TABLE IF NOT EXISTS controls (
   superseded_by TEXT, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS kv (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS documents (
+  name TEXT PRIMARY KEY, body TEXT NOT NULL, updated_ms INTEGER NOT NULL
+);
 ";
 
-/// Configures \`conn\` (WAL, busy timeout) and brings its schema to
-/// [\`SCHEMA_VERSION\`]. A file from a newer build is refused rather than
+/// Configures `conn` (WAL, busy timeout) and brings its schema to
+/// [`SCHEMA_VERSION`]. A file from a newer build is refused rather than
 /// read with the wrong shape.
 pub(crate) fn apply(conn: &Connection) -> anyhow::Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
