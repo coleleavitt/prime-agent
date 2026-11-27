@@ -86,14 +86,6 @@ pub(crate) struct BrainState {
     pub(crate) synthesis: MemorySynthesis,
 }
 
-
-/// Both parts of one brain state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct BrainState {
-    pub(crate) controls: MemoryControls,
-    pub(crate) synthesis: MemorySynthesis,
-}
-
 fn extension<T: for<'de> Deserialize<'de> + Default>(state: &HarnessState, key: &str) -> T {
     state
         .extensions
