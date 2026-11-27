@@ -37,6 +37,11 @@ pub fn enabled_features() -> Vec<Arc<dyn SessionFeature>> {
     features.extend(leading);
     #[cfg(feature = "ledger")]
     features.extend(ledger_features());
+    // The memory database: the one store personal, brain, harness and Claude
+    // Code memories read through. Installed before the retrieval feature, which
+    // reads it.
+    #[cfg(feature = "memory")]
+    features.push(Arc::new(pa_memory::MemoryFeature::new()));
     // Learning memory retrieval: daemon sessions' digest rerank hook and
     // the retrieval tick at every agent stop.
     #[cfg(feature = "retrieval")]
@@ -421,6 +426,8 @@ mod tests {
             "ravo",
             #[cfg(feature = "ledger")]
             "ledger",
+            #[cfg(feature = "memory")]
+            "memory",
             #[cfg(feature = "retrieval")]
             "retrieval",
             #[cfg(feature = "context")]
