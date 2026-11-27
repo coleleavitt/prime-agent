@@ -1,10 +1,14 @@
 //! Active memory: a content-addressed file tree the model reads and writes
 //! through `rlm.memory.*`, modelled on Claude Code 2.1.318's `memory_*`
 //! tool family served by its in-process `memory` MCP server. Prime-agent
-//! has one tree per user — `<agent dir>/memory/personal/` — shared across
-//! projects and sessions, separate from the per-project auto memory tree
-//! under `resources::auto_memory` (that one indexes `MEMORY.md` into every
-//! session's prompt; this one is the model's own scratchpad).
+//! has one tree per user, shared across projects and sessions, separate from
+//! the per-project auto memory tree under `resources::auto_memory` (that one
+//! indexes `MEMORY.md` into every session's prompt; this one is the model's
+//! own scratchpad). Its entries live in `<agent dir>/memory/memory.db` when
+//! the `memory` feature (`pa-memory`) is built in. Without that feature they
+//! are the files under `<agent dir>/memory/personal/`, which the feature
+//! imports once into the database and leaves in place. The native file store
+//! here remains the fallback and the source of the import.
 //!
 //! The CC-side cloud backend (POST `/memories*` on an org account) is NOT
 //! ported: a live probe on this fork's own user showed `/v1/code/local/memory`
