@@ -10,8 +10,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use pa_core::refinement::{HarnessScope, HarnessState, get_global_harness_state_dir, load_harness_state};
-use pa_memory::{ControlRow, MemoryDb};
+use pa_core::refinement::{
+    HarnessScope,
+    HarnessState,
+    get_global_harness_state_dir,
+    load_harness_state,
+};
+use pa_memory::{ControlRow, Controls, MemoryDb};
 use serde::{Deserialize, Serialize};
 
 /// The extension key of [`MemoryControls`] in the old harness file (import only).
@@ -107,84 +112,125 @@ fn import_once(db: &MemoryDb, agent_dir: &Path) -> anyhow::Result<()> {
     if db.kv_get(IMPORTED_MARK)?.is_some() {
         return Ok(());
     }
-    let state = load_harness_state(&get_global_harness_state_dir(agent_dir), HarnessScope::Global);
+    let state = load_harness_state(
+        &get_global_harness_state_dir(agent_dir),
+        HarnessScope::Global,
+    );
     let legacy = BrainState {
         controls: extension(&state, CONTROLS_KEY),
         synthesis: extension(&state, SYNTHESIS_KEY),
     };
-    write_state(db, &BrainState::default(), &legacy)?;
+    apply(db, |brain| *brain = legacy)?;
     db.kv_set(IMPORTED_MARK, "1")
 }
 
+fn read_synthesis(db: &MemoryDb) -> anyhow::Result<MemorySynthesis> {
+    match db.kv_get(SYNTHESIS_NAME)? {
+        Some(text) => Ok(serde_json::from_str(&text)?),
+        None => Ok(MemorySynthesis::default()),
+    }
+}
+
 fn read_state(db: &MemoryDb) -> anyhow::Result<BrainState> {
+    let controls = controls_view(&db.controls()?.rows, db.kv_get(CONTROLS_UPDATED_NAME)?);
+    Ok(BrainState {
+        controls,
+        synthesis: read_synthesis(db)?,
+    })
+}
+
+/// The brain's view of the `controls` rows: the flags of each key, with the
+/// controls' change time.
+fn controls_view(rows: &[ControlRow], updated_at: Option<String>) -> MemoryControls {
     let mut controls = MemoryControls {
-        updated_at: db.kv_get(CONTROLS_UPDATED_NAME)?,
+        updated_at,
         ..MemoryControls::default()
     };
-    for row in db.controls()?.rows {
+    for row in rows {
         if row.pinned {
             controls.pinned.insert(row.key.clone());
         }
         if row.excluded {
             controls.excluded.insert(row.key.clone());
         }
-        if let Some(by) = row.superseded_by {
-            controls.superseded.insert(row.key, by);
+        if let Some(by) = &row.superseded_by {
+            controls.superseded.insert(row.key.clone(), by.clone());
         }
     }
-    let synthesis = match db.kv_get(SYNTHESIS_NAME)? {
-        Some(text) => serde_json::from_str(&text)?,
-        None => MemorySynthesis::default(),
-    };
-    Ok(BrainState { controls, synthesis })
+    controls
 }
 
-/// Write what changed between `before` and `after`: the control rows whose
-/// flags differ (a row with no flag left is deleted), the controls' change
-/// time, and the synthesis when it differs.
-fn write_state(db: &MemoryDb, before: &BrainState, after: &BrainState) -> anyhow::Result<()> {
-    if before.controls != after.controls {
-        let now = pa_ledger::now_iso();
-        let keys: BTreeSet<&str> = [&before.controls, &after.controls]
-            .into_iter()
-            .flat_map(|controls| {
-                controls
-                    .pinned
-                    .iter()
-                    .chain(controls.excluded.iter())
-                    .chain(controls.superseded.keys())
-                    .map(String::as_str)
-            })
-            .collect();
-        for key in keys {
-            let flags = |controls: &MemoryControls| {
-                (
-                    controls.pinned.contains(key),
-                    controls.excluded.contains(key),
-                    controls.superseded.get(key).cloned(),
-                )
-            };
-            let next = flags(&after.controls);
-            if flags(&before.controls) != next {
-                db.set_control(&ControlRow {
-                    key: key.to_string(),
-                    pinned: next.0,
-                    excluded: next.1,
-                    superseded_by: next.2,
-                    updated_at: now.clone(),
-                })?;
-            }
+/// The flags of `key` in `controls`: pinned, excluded and the superseding key.
+fn flags(controls: &MemoryControls, key: &str) -> (bool, bool, Option<String>) {
+    (
+        controls.pinned.contains(key),
+        controls.excluded.contains(key),
+        controls.superseded.get(key).cloned(),
+    )
+}
+
+/// Writes into `rows` the keys whose flags `after` changed relative to
+/// `before`: each such row is replaced, stamped `now`, and a row with no flag
+/// and no supersession left is removed.
+fn write_back(rows: &mut Controls, before: &MemoryControls, after: &MemoryControls, now: &str) {
+    let keys: BTreeSet<&str> = [before, after]
+        .into_iter()
+        .flat_map(|controls| {
+            controls
+                .pinned
+                .iter()
+                .chain(controls.excluded.iter())
+                .chain(controls.superseded.keys())
+                .map(String::as_str)
+        })
+        .collect();
+    for key in keys {
+        let next = flags(after, key);
+        if flags(before, key) == next {
+            continue;
         }
-        if before.controls.updated_at != after.controls.updated_at {
-            if let Some(at) = &after.controls.updated_at {
-                db.kv_set(CONTROLS_UPDATED_NAME, at)?;
-            }
+        rows.rows.retain(|row| row.key != key);
+        let (pinned, excluded, superseded_by) = next;
+        if pinned || excluded || superseded_by.is_some() {
+            rows.rows.push(ControlRow {
+                key: key.to_string(),
+                pinned,
+                excluded,
+                superseded_by,
+                updated_at: now.to_string(),
+            });
         }
     }
-    if before.synthesis != after.synthesis {
+    rows.rows.sort_by(|a, b| a.key.cmp(&b.key));
+}
+
+/// One read-modify-write of the brain state. The controls change inside one
+/// immediate transaction of the database: the rows are read there, `change`
+/// edits the brain's view of them, and only the rows it moved are written
+/// back. The synthesis and the controls' change time are kv entries, written
+/// after the transaction when `change` altered them.
+fn apply<R>(db: &MemoryDb, change: impl FnOnce(&mut BrainState) -> R) -> anyhow::Result<R> {
+    let updated_before = db.kv_get(CONTROLS_UPDATED_NAME)?;
+    let synthesis_before = read_synthesis(db)?;
+    let (result, after) = db.update_controls(|rows| {
+        let before = controls_view(&rows.rows, updated_before.clone());
+        let mut state = BrainState {
+            controls: before.clone(),
+            synthesis: synthesis_before.clone(),
+        };
+        let result = change(&mut state);
+        write_back(rows, &before, &state.controls, &pa_ledger::now_iso());
+        (result, state)
+    })?;
+    if after.controls.updated_at != updated_before {
+        if let Some(at) = &after.controls.updated_at {
+            db.kv_set(CONTROLS_UPDATED_NAME, at)?;
+        }
+    }
+    if after.synthesis != synthesis_before {
         db.kv_set(SYNTHESIS_NAME, &serde_json::to_string(&after.synthesis)?)?;
     }
-    Ok(())
+    Ok(result)
 }
 
 /// The brain state of `agent_dir`'s memory database. A database that cannot
@@ -203,18 +249,14 @@ pub(crate) fn read(agent_dir: &Path) -> BrainState {
     }
 }
 
-/// Read-modify-write of the brain state: `change` edits a copy, and only the
-/// rows and kv values it changed are written.
+/// Read-modify-write of the brain state: `change` edits the state, and only
+/// the control rows and kv values it changed are written (see [`apply`]).
 pub(crate) fn update<R>(
     agent_dir: &Path,
     change: impl FnOnce(&mut BrainState) -> R,
 ) -> anyhow::Result<R> {
     let db = open(agent_dir)?;
-    let before = read_state(&db)?;
-    let mut after = before.clone();
-    let result = change(&mut after);
-    write_state(&db, &before, &after)?;
-    Ok(result)
+    apply(&db, change)
 }
 
 /// The brain state for the digest's render path. The state lives in the
@@ -294,7 +336,41 @@ mod tests {
         })
         .unwrap();
         assert!(!read(agent.path()).controls.pinned.contains("global:old"));
-        assert_eq!(std::fs::read(&file).unwrap(), before, "the file is never written");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            before,
+            "the file is never written"
+        );
+    }
+
+    #[test]
+    fn a_change_rewrites_only_the_rows_it_moves() {
+        let agent = tempfile::tempdir().unwrap();
+        update(agent.path(), |brain| {
+            brain.controls.pinned.insert("global:a".to_string());
+            brain.controls.excluded.insert("mc:2".to_string());
+        })
+        .unwrap();
+        let db = MemoryDb::open(agent.path()).unwrap();
+        let stamp = |db: &MemoryDb, key: &str| {
+            db.controls()
+                .unwrap()
+                .rows
+                .into_iter()
+                .find(|row| row.key == key)
+                .map(|row| row.updated_at)
+        };
+        let excluded_at = stamp(&db, "mc:2").unwrap();
+        update(agent.path(), |brain| {
+            brain.controls.pinned.remove("global:a");
+        })
+        .unwrap();
+        assert_eq!(stamp(&db, "global:a"), None, "the unpinned row is removed");
+        assert_eq!(
+            stamp(&db, "mc:2"),
+            Some(excluded_at),
+            "an untouched row keeps its stamp"
+        );
     }
 
     #[test]

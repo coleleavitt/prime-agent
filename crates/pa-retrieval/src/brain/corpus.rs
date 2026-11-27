@@ -223,7 +223,7 @@ impl Corpus {
         match db.records() {
             Ok(records) => {
                 self.loaded = Some(generation);
-                self.replace(records.into_iter().map(BrainDoc::from).collect())
+                self.replace(docs_of(records))
             }
             Err(error) => {
                 tracing::debug!(
@@ -244,6 +244,30 @@ impl Corpus {
         self.generation += 1;
         true
     }
+}
+
+/// The documents of `records`, without the index rows: a project's or
+/// personal tree's `MEMORY` index is what the prompt lists, never a memory
+/// search should return.
+fn docs_of(records: Vec<MemoryRecord>) -> Vec<BrainDoc> {
+    records
+        .into_iter()
+        .filter(|record| !is_index(record))
+        .map(BrainDoc::from)
+        .collect()
+}
+
+/// Whether `record` is a memory index: the `MEMORY` row of the file, personal,
+/// Claude Code or agent source (`file:<slug>/MEMORY`, `personal:MEMORY`,
+/// `cc:<slug>/MEMORY`, `agent:<agent>/MEMORY`).
+fn is_index(record: &MemoryRecord) -> bool {
+    matches!(
+        record.source,
+        pa_memory::Source::ProjectFile
+            | pa_memory::Source::Personal
+            | pa_memory::Source::ClaudeCode
+            | pa_memory::Source::Agent
+    ) && record.key.rsplit(['/', ':']).next() == Some("MEMORY")
 }
 
 #[cfg(test)]
@@ -296,7 +320,10 @@ pub(crate) mod tests {
         assert_eq!(docs[0].key, "global:g1");
         assert_eq!(docs[0].source, Source::Global);
         let generation = corpus.generation();
-        assert!(!corpus.refresh(&paths), "an unchanged database reloads nothing");
+        assert!(
+            !corpus.refresh(&paths),
+            "an unchanged database reloads nothing"
+        );
         assert_eq!(corpus.generation(), generation);
     }
 
@@ -317,10 +344,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn index_rows_are_not_documents() {
+        let record = |key: &str, source: pa_memory::Source| MemoryRecord {
+            key: key.to_string(),
+            source,
+            owner: pa_memory::Owner::Mirror,
+            origin: String::new(),
+            memory_id: None,
+            session_id: None,
+            project: None,
+            slug: None,
+            title: "t".to_string(),
+            content: "c".to_string(),
+            path: "p".to_string(),
+            category: None,
+            updated_at: "u".to_string(),
+            declared_superseded_by: None,
+        };
+        let docs = docs_of(vec![
+            record("file:s/MEMORY", pa_memory::Source::ProjectFile),
+            record("file:s/notes", pa_memory::Source::ProjectFile),
+            record("personal:MEMORY", pa_memory::Source::Personal),
+            record("cc:s/MEMORY", pa_memory::Source::ClaudeCode),
+            record("agent:a/MEMORY", pa_memory::Source::Agent),
+            record("global:MEMORY", pa_memory::Source::Global),
+        ]);
+        let keys: Vec<&str> = docs.iter().map(|doc| doc.key.as_str()).collect();
+        assert_eq!(keys, ["file:s/notes", "global:MEMORY"]);
+    }
+
+    #[test]
     fn source_names_and_boosts_cover_every_store_source() {
-        assert_eq!(Source::from(pa_memory::Source::ClaudeCode).as_str(), "claude-code");
+        assert_eq!(
+            Source::from(pa_memory::Source::ClaudeCode).as_str(),
+            "claude-code"
+        );
         assert_eq!(Source::from(pa_memory::Source::Agent).as_str(), "agent");
-        assert_eq!(Source::from(pa_memory::Source::ProjectFile).as_str(), "file");
+        assert_eq!(
+            Source::from(pa_memory::Source::ProjectFile).as_str(),
+            "file"
+        );
         assert_eq!(Source::ClaudeCode.boost(), 1.25);
         assert_eq!(Source::Agent.boost(), 1.2);
         assert_eq!(
