@@ -18,7 +18,7 @@ use crate::refinement::ranking::{
     format_harness_state_for_prompt,
     harness_query_terms,
 };
-use crate::refinement::{HarnessScope, load_harness_state, merge_harness_states};
+use crate::refinement::{HarnessScope, HarnessState, load_harness_state, merge_harness_states};
 
 #[cfg(test)]
 mod direction;
