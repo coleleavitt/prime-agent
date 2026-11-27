@@ -7,6 +7,46 @@ use super::*;
 use crate::session::manager::SessionManager;
 
 #[test]
+fn prompt_hook_extensions_union_the_global_and_local_states() {
+    let mut global = crate::refinement::empty_harness_state();
+    global.extensions.insert(
+        "trustWindows".to_string(),
+        serde_json::json!({"g1": {"touched": ["global:a"]}, "shared": {"from": "global"}}),
+    );
+    global.extensions.insert(
+        "failures".to_string(),
+        serde_json::json!({"failures": {"fp-global": {}}}),
+    );
+    let mut local = crate::refinement::empty_harness_state();
+    local.extensions.insert(
+        "trustWindows".to_string(),
+        serde_json::json!({"l1": {"touched": ["local:b"]}, "shared": {"from": "local"}}),
+    );
+    local
+        .extensions
+        .insert("ravo".to_string(), serde_json::json!({"not": "carried"}));
+    let mut merged = merge_harness_states(&global, Some(&local));
+    assert!(
+        merged.extensions.is_empty(),
+        "the merge itself carries no extensions"
+    );
+    carry_prompt_hook_extensions(&mut merged, &global, Some(&local));
+    assert_eq!(
+        merged.extensions["trustWindows"],
+        serde_json::json!({
+            "g1": {"touched": ["global:a"]},
+            "l1": {"touched": ["local:b"]},
+            "shared": {"from": "local"},
+        })
+    );
+    assert_eq!(
+        merged.extensions["failures"],
+        serde_json::json!({"failures": {"fp-global": {}}})
+    );
+    assert!(!merged.extensions.contains_key("ravo"));
+}
+
+#[test]
 fn empty_state_digest_renders_placeholder() {
     let tmp = tempfile::tempdir().unwrap();
     let context = HarnessDigestContext {
