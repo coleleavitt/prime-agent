@@ -2953,6 +2953,7 @@ dependencies = [
  "pa-learning",
  "pa-ledger",
  "pa-lsp",
+ "pa-memory",
  "pa-observer",
  "pa-os-sandbox",
  "pa-permissions",
@@ -3214,6 +3215,22 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "pa-memory"
+version = "0.10.3"
+dependencies = [
+ "anyhow",
+ "pa-core",
+ "pa-ledger",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

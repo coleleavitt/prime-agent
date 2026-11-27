@@ -81,6 +81,7 @@ const FEATURE_CRATES: &[&str] = &[
     "pa-ravo",
     "pa-learning",
     "pa-retrieval",
+    "pa-memory",
     "pa-context",
     "pa-refusal",
     "pa-anthropic-auth",

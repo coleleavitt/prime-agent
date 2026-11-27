@@ -19,6 +19,7 @@ members = [
     "crates/pa-trace",
     "crates/pa-workflow",
     "crates/pa-ledger",
+    "crates/pa-memory",
     "crates/pa-ravo",
     "crates/pa-learning",
     "crates/pa-session-index",
