@@ -1,8 +1,11 @@
 """Active memory: a file tree the model reads and writes through
 ``rlm.memory.*``. Modelled on Claude Code 2.1.318's ``memory_*`` tool
-family. Entries live under ``<agent dir>/memory/personal/``, a single
-tree per user shared across projects and sessions (separate from the
-per-project ``MEMORY.md`` index the prompt ships).
+family. Entries live in ``<agent dir>/memory/memory.db`` when the memory feature
+(``pa-memory``) is built in, a single tree per user shared across projects
+and sessions (separate from the per-project ``MEMORY.md`` index the prompt
+ships). Without that feature they are the files under
+``<agent dir>/memory/personal/``, which the feature imports once and leaves
+in place.
 
 Paths are relative POSIX strings, NFC-normalized, at most 20 segments
 and 1024 bytes, no ``.`` / ``..`` / control characters. File contents
