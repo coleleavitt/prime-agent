@@ -22,7 +22,11 @@ use crate::handle::RerankerHandle;
 pub(crate) fn seed_reranker_from_harness_state(agent_dir: &Path, handle: &RerankerHandle) {
     let harness_dir = agent_dir.join("harness");
     let state_path = harness_dir.join(HARNESS_STATE_FILE_NAME);
-    let Ok(bytes) = std::fs::read(&state_path) else {
+    let Some(bytes) = pa_core::refinement::read_harness_document_text(&state_path)
+        .ok()
+        .flatten()
+        .map(String::into_bytes)
+    else {
         return;
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {

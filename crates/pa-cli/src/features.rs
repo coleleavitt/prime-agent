@@ -193,6 +193,7 @@ pub fn install_enabled_features() -> InstalledFeatures {
         install_refusal_hooks(&settings);
     }
     install_session_sources();
+    install_harness_documents();
     #[cfg(feature = "session-index")]
     let session_index = {
         let index = pa_session_index::SessionIndex::new();
@@ -310,6 +311,17 @@ pub fn install_refusal_hooks(settings: &pa_core::settings::SettingsManager) {
 pub fn install_session_sources() {
     #[cfg(feature = "cc-import")]
     pa_cc_import::install();
+}
+
+/// Install the harness state documents' backend (feature `memory`): the
+/// process's harness state is kept in the memory database of its agent dir,
+/// and a file is imported on its first read. Without an agent dir nothing is
+/// installed. No I/O: the database opens on the first harness access.
+pub fn install_harness_documents() {
+    #[cfg(feature = "memory")]
+    if crate::config::require_agent_dir().is_ok() {
+        pa_memory::install_harness_documents(&crate::config::get_agent_dir());
+    }
 }
 
 /// The shared structured log (`<agentDir>/logs/agent.jsonl`).

@@ -20,7 +20,11 @@ use pa_core::settings::claude_code::ClaudePaths;
 use rusqlite::{Connection, params};
 
 use crate::db::MemoryDb;
+use crate::harness_doc::{CONTEXT_DOCUMENT_PREFIX, HARNESS_DOCUMENT_PREFIX, document_name};
 use crate::record::{self, MemoryRecord, Owner, Source};
+
+/// The harness state file's name.
+const HARNESS_STATE_FILE: &str = "harness_state.json";
 
 /// The locations one sync reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,24 +124,116 @@ fn stamp_of(path: &Path, kind: &Kind) -> Option<Stamp> {
     }
 }
 
-/// Every origin that exists now, keyed by its origin string.
-fn enumerate(sources: &SourcePaths) -> BTreeMap<String, (PathBuf, Kind)> {
+/// One origin this sync reads: the path it names (a file, or the path a
+/// document stands for), what it is, its stamp when the database holds the
+/// document (the file's stamp otherwise), and whether its text is a document.
+struct Wanted {
+    path: PathBuf,
+    kind: Kind,
+    stamp: Option<Stamp>,
+    document: bool,
+}
+
+/// The session id of the session harness state at `path`
+/// (`<agent dir>/session-artifacts/<id>/harness/harness_state.json`).
+fn session_harness_of(agent_dir: &Path, path: &Path) -> Option<String> {
+    let rest = path
+        .strip_prefix(agent_dir.join("session-artifacts"))
+        .ok()?;
+    let parts: Vec<&str> = rest
+        .iter()
+        .map(|part| part.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    match parts.as_slice() {
+        [id, harness, file] if *harness == "harness" && *file == HARNESS_STATE_FILE => {
+            Some((*id).to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Every origin that exists now, keyed by its origin string. Harness state
+/// and context state come from the documents the database holds (named
+/// `harness:<path>` and `context:<session id>`); a file is an origin only
+/// while the document it stands for does not exist yet.
+fn enumerate(db: &MemoryDb, sources: &SourcePaths) -> anyhow::Result<BTreeMap<String, Wanted>> {
     let agent_dir = &sources.agent_dir;
+    let global = agent_dir.join("harness").join(HARNESS_STATE_FILE);
     let mut out = BTreeMap::new();
+    let mut held: HashSet<String> = HashSet::new();
+    for doc in db.doc_names(HARNESS_DOCUMENT_PREFIX)? {
+        let Some(path_text) = doc.name.strip_prefix(HARNESS_DOCUMENT_PREFIX) else {
+            continue;
+        };
+        let path = PathBuf::from(path_text);
+        let kind = if path == global {
+            Kind::GlobalHarness
+        } else if let Some(session) = session_harness_of(agent_dir, &path) {
+            Kind::SessionHarness(session)
+        } else {
+            continue;
+        };
+        let stamp = Some(Stamp {
+            modified_ms: doc.updated_ms,
+            len: doc.len,
+        });
+        held.insert(doc.name.clone());
+        out.insert(
+            doc.name,
+            Wanted {
+                path,
+                kind,
+                stamp,
+                document: true,
+            },
+        );
+    }
+    for doc in db.doc_names(CONTEXT_DOCUMENT_PREFIX)? {
+        let Some(session) = doc.name.strip_prefix(CONTEXT_DOCUMENT_PREFIX) else {
+            continue;
+        };
+        let path = agent_dir
+            .join("session-artifacts")
+            .join(session)
+            .join("context")
+            .join("state.json");
+        let kind = Kind::Compartments(session.to_string());
+        let stamp = Some(Stamp {
+            modified_ms: doc.updated_ms,
+            len: doc.len,
+        });
+        held.insert(doc.name.clone());
+        out.insert(
+            doc.name,
+            Wanted {
+                path,
+                kind,
+                stamp,
+                document: true,
+            },
+        );
+    }
     let mut add = |path: PathBuf, kind: Kind| {
-        out.insert(path.display().to_string(), (path, kind));
+        out.insert(
+            path.display().to_string(),
+            Wanted {
+                path,
+                kind,
+                stamp: None,
+                document: false,
+            },
+        );
     };
-    let global = agent_dir.join("harness").join("harness_state.json");
-    if global.is_file() {
+    if global.is_file() && !held.contains(&document_name(&global)) {
         add(global, Kind::GlobalHarness);
     }
     for (session_id, dir) in files::subdirs(&agent_dir.join("session-artifacts")) {
-        let file = dir.join("harness").join("harness_state.json");
-        if file.is_file() {
+        let file = dir.join("harness").join(HARNESS_STATE_FILE);
+        if file.is_file() && !held.contains(&document_name(&file)) {
             add(file, Kind::SessionHarness(session_id.clone()));
         }
         let context = dir.join("context").join("state.json");
-        if context.is_file() {
+        if context.is_file() && !held.contains(&format!("{CONTEXT_DOCUMENT_PREFIX}{session_id}")) {
             add(context, Kind::Compartments(session_id));
         }
     }
@@ -161,18 +257,39 @@ fn enumerate(sources: &SourcePaths) -> BTreeMap<String, (PathBuf, Kind)> {
     if let Some(db) = sources.magic_context_db.as_ref().filter(|db| db.is_file()) {
         add(db.clone(), Kind::MagicContext);
     }
-    out
+    Ok(out)
+}
+
+/// The text of a harness or context origin: its document's, or its file's.
+/// `None` when the document is gone or the file cannot be read.
+fn origin_text(db: &MemoryDb, wanted: &Wanted, origin: &str) -> anyhow::Result<Option<String>> {
+    if wanted.document {
+        db.doc_get(origin)
+    } else {
+        Ok(std::fs::read_to_string(&wanted.path).ok())
+    }
 }
 
 /// The records of one origin, as the database will store them.
-fn load(sources: &SourcePaths, path: &Path, kind: &Kind, origin: &str) -> Vec<MemoryRecord> {
-    match kind {
-        Kind::GlobalHarness => harness::global_records(path, origin),
+fn load(
+    db: &MemoryDb,
+    sources: &SourcePaths,
+    wanted: &Wanted,
+    origin: &str,
+) -> anyhow::Result<Vec<MemoryRecord>> {
+    let path = wanted.path.as_path();
+    let records = match &wanted.kind {
+        Kind::GlobalHarness => {
+            let text = origin_text(db, wanted, origin)?.unwrap_or_default();
+            harness::global_records(&text, origin)
+        }
         Kind::SessionHarness(session_id) => {
-            harness::session_records(&sources.agent_dir, path, session_id, origin)
+            let text = origin_text(db, wanted, origin)?.unwrap_or_default();
+            harness::session_records(&sources.agent_dir, &text, session_id, origin)
         }
         Kind::Compartments(session_id) => {
-            compartments::records(&sources.agent_dir, path, session_id, origin)
+            let text = origin_text(db, wanted, origin)?.unwrap_or_default();
+            compartments::records(&sources.agent_dir, path, session_id, origin, &text)
         }
         Kind::ProjectFile(slug) => files::file_record(
             path,
@@ -209,7 +326,8 @@ fn load(sources: &SourcePaths, path: &Path, kind: &Kind, origin: &str) -> Vec<Me
             );
             Vec::new()
         }),
-    }
+    };
+    Ok(records)
 }
 
 impl MemoryDb {
@@ -218,7 +336,7 @@ impl MemoryDb {
     /// one transaction. Returns whether any row changed; the generation moves
     /// only then.
     pub fn sync(&self, sources: &SourcePaths) -> anyhow::Result<bool> {
-        let wanted = enumerate(sources);
+        let wanted = enumerate(self, sources)?;
         let known = self.with_conn(|conn| origins(conn))?;
         let mut changed = false;
         let vanished: Vec<String> = known
@@ -229,16 +347,16 @@ impl MemoryDb {
         for origin in vanished {
             changed |= self.with_conn(|conn| remove_origin(conn, &origin))?;
         }
-        for (origin, (path, kind)) in &wanted {
-            let Some(current) = stamp_of(path, kind) else {
+        for (origin, entry) in &wanted {
+            let Some(current) = entry.stamp.or_else(|| stamp_of(&entry.path, &entry.kind)) else {
                 continue;
             };
             if known.get(origin) == Some(&current) {
                 continue;
             }
-            let records = load(sources, path, kind, origin);
+            let records = load(self, sources, entry, origin)?;
             changed |=
-                self.with_conn(|conn| replace_origin(conn, origin, kind, current, records))?;
+                self.with_conn(|conn| replace_origin(conn, origin, &entry.kind, current, records))?;
         }
         if changed {
             self.bump();
@@ -488,6 +606,63 @@ mod tests {
         assert!(db.generation() > generation);
         assert!(db.record("file:-work-repo/tooling").unwrap().is_none());
         assert!(db.record("fold:s1:3-30").unwrap().is_some());
+    }
+
+    /// A harness or context document is the source; its file is only a
+    /// fallback for a path with no document, so the file here is ignored.
+    #[test]
+    fn a_document_is_the_source_and_its_file_only_a_fallback() {
+        let agent = tempfile::tempdir().unwrap();
+        let a = agent.path();
+        write_harness(
+            &a.join("harness"),
+            &[("g1", "From file", "file body", serde_json::json!({}))],
+        );
+        let global = a.join("harness").join("harness_state.json");
+        let db = open(a);
+        let body = serde_json::json!({
+            "schema": 1,
+            "entries": {"memory": {"g2": {
+                "id": "g2", "kind": "memory", "title": "From document", "content": "doc body",
+                "path": "memories/g2.md", "reference": {}, "arguments": {}, "metadata": {},
+                "source": "test", "created_at": "", "updated_at": "", "version": 1
+            }}},
+            "refinements": []
+        })
+        .to_string();
+        db.doc_put(&format!("harness:{}", global.display()), &body)
+            .unwrap();
+        db.doc_put(
+            "context:s1",
+            &serde_json::json!({"schema": 1, "compartments": [{
+                "startTag": 3, "endTag": 30, "title": "From document", "tiers": ["folded in the document"]
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(a.join("session-artifacts/s1/context")).unwrap();
+        std::fs::write(
+            a.join("session-artifacts/s1/context/state.json"),
+            "{\"compartments\": []}",
+        )
+        .unwrap();
+
+        assert!(db.sync(&sources(a, None)).unwrap());
+        let keys: Vec<String> = db
+            .records()
+            .unwrap()
+            .into_iter()
+            .map(|record| record.key)
+            .collect();
+        assert_eq!(keys, ["fold:s1:3-30", "global:g2"]);
+        let memory = db.record("global:g2").unwrap().unwrap();
+        assert_eq!(memory.origin, format!("harness:{}", global.display()));
+        assert_eq!(memory.content, "doc body");
+        assert!(db.record("global:g1").unwrap().is_none());
+        assert_eq!(
+            db.record("fold:s1:3-30").unwrap().unwrap().content,
+            "folded in the document"
+        );
     }
 
     #[test]

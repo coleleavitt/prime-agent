@@ -14,6 +14,7 @@
 mod db;
 mod docs;
 mod feature;
+mod harness_doc;
 mod host;
 mod record;
 mod schema;
@@ -26,6 +27,7 @@ pub mod project;
 pub use db::{MEMORY_DB_ENV, MemoryDb, db_path};
 pub use docs::DocStamp;
 pub use feature::MemoryFeature;
+pub use harness_doc::install_harness_documents;
 pub use ingest::SourcePaths;
 pub use record::{MemoryRecord, Owner, Source};
 pub use state::{ControlRow, Controls};

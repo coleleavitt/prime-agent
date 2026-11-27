@@ -4,28 +4,34 @@
 
 use std::path::Path;
 
-use pa_core::refinement::{HarnessScope, HarnessState, RefinementKind, load_harness_state};
+use pa_core::refinement::{HarnessScope, HarnessState, RefinementKind, parse_harness_document};
 
 use crate::project::{project_of, session_cwd};
 use crate::record::{MemoryRecord, Owner, Source};
 
-/// The records of a global harness state file at `path`.
-pub(crate) fn global_records(path: &Path, origin: &str) -> Vec<MemoryRecord> {
-    let dir = path.parent().unwrap_or(path);
-    let state = load_harness_state(dir, HarnessScope::Global);
+/// The state a harness document's text holds, read leniently as the store
+/// reads it (text that is not a JSON object reads as empty).
+fn state_of(body: &str, scope: HarnessScope) -> HarnessState {
+    let value = serde_json::from_str::<serde_json::Value>(body).unwrap_or(serde_json::Value::Null);
+    parse_harness_document(&value, scope)
+}
+
+/// The records of a global harness state document (`body` is its text).
+pub(crate) fn global_records(body: &str, origin: &str) -> Vec<MemoryRecord> {
+    let state = state_of(body, HarnessScope::Global);
     harness_records(&state, origin, None, (None, None))
 }
 
-/// The records of a session's harness state file at `path`; the session's
-/// project is resolved from its transcript header under `agent_dir`.
+/// The records of a session's harness state document (`body` is its text);
+/// the session's project is resolved from its transcript header under
+/// `agent_dir`.
 pub(crate) fn session_records(
     agent_dir: &Path,
-    path: &Path,
+    body: &str,
     session_id: &str,
     origin: &str,
 ) -> Vec<MemoryRecord> {
-    let dir = path.parent().unwrap_or(path);
-    let state = load_harness_state(dir, HarnessScope::Local);
+    let state = state_of(body, HarnessScope::Local);
     if state.entries[&RefinementKind::Memory].is_empty() {
         return Vec::new();
     }

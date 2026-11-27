@@ -8,14 +8,16 @@ use std::path::Path;
 use super::harness::session_project;
 use crate::record::{MemoryRecord, Owner, Source};
 
-/// The records of a session's compartment state file at `path`.
+/// The records of a session's compartment state (`body` is its document's
+/// text; `path` is the context state file the document stands for).
 pub(crate) fn records(
     agent_dir: &Path,
     path: &Path,
     session_id: &str,
     origin: &str,
+    body: &str,
 ) -> Vec<MemoryRecord> {
-    let Some(compartments) = compartments_of(path) else {
+    let Some(compartments) = compartments_of(body) else {
         return Vec::new();
     };
     let (project, slug) = session_project(agent_dir, session_id);
@@ -29,9 +31,9 @@ pub(crate) fn records(
     )
 }
 
-/// The `compartments` array of a state file; `None` when it has none.
-fn compartments_of(path: &Path) -> Option<Vec<serde_json::Value>> {
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+/// The `compartments` array of a state document; `None` when it has none.
+fn compartments_of(body: &str) -> Option<Vec<serde_json::Value>> {
+    let state: serde_json::Value = serde_json::from_str(body).ok()?;
     let compartments = state.get("compartments")?.as_array()?.clone();
     (!compartments.is_empty()).then_some(compartments)
 }
