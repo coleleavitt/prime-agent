@@ -5,8 +5,13 @@
 //! The directory is `<agent dir>/projects/<sanitized project root>/memory/`;
 //! the project root is the main checkout of the working directory's git
 //! repository (every worktree of a repository shares one memory), else the
-//! working directory. The model writes memory files with the tools it
-//! already has (Python file writes, `edit`); there is no memory API.
+//! working directory. The model writes these files with its file tools
+//! (Python file writes, `edit`), the same way it edits any project file.
+//! This is not the `rlm.memory` store: that is a separate tree of personal
+//! notes under `<agent dir>/memory/personal/`, shared across projects. With
+//! the `memory` feature, every file here is mirrored into
+//! `<agent dir>/memory/memory.db` so search reads one database; the files
+//! stay the origin (see `docs/memory-db-design.md`).
 //!
 //! On by default; `autoMemoryEnabled: false` in settings or
 //! `PRIME_AGENT_DISABLE_AUTO_MEMORY=1` turns it off, and so does
