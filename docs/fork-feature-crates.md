@@ -163,5 +163,6 @@ plus the windows-gnu clippy lane, `cargo deny` for any new dependency, and the c
 | 6 | Claude Code's flag-gated features: `pa-observer` (observer agents), `pa-advisor` (`advisor.ask`); both inert unless the `experimental` settings turn them on | `pa-core` (`session_engine::side_model`) |
 | 7 | `pa-cc-import` (Claude Code transcripts listed beside the saved sessions, imported into a new session file on open) | `pa-core` (`session::external_sessions`), `pa-daemon` (`external_sessions` capability) |
 | 8 | `pa-ship` (Claude Code 2.1.330's `/ship` and `/steward`: put up, review, watch a pull request behind a fence over unattended turns) | `pa-core` (`features::session_turn_origin`), `pa-bash` (`forge`) |
+| 9 | `pa-context` (magic-context's context features; its per-session state is a `pa-memory` document, `docs/memory-db-design.md`) | `pa-core` (`SessionFeature::request_context_hook`), `pa-memory` (documents) |
 
 The inventory behind this table (sizes, TS paths, key commits) is kept with the porting work.
