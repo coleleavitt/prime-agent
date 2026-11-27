@@ -721,6 +721,9 @@ pub fn run_harness_request() -> i32 {
             return 2;
         }
     };
+    // This one-shot never runs `install_enabled_features`: a plain Python
+    // process's harness state must come from the same store as the worker's.
+    features::install_harness_documents();
     let reply = match hostless_reply(&request) {
         Ok(reply) => reply,
         Err(error) => {
