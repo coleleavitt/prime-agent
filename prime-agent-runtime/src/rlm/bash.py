@@ -1902,7 +1902,14 @@ def bash(
     only for a server or long job that must outlive a restart, never for
     ordinary commands, and recover the handles in a later session with
     `from rlm import persistent_shells; persistent_shells()`. `timeout` does
-    not apply to a persistent shell.
+    not apply to a persistent shell. When the shell exits the session gets the
+    same `[bash-done pid:N exit:C]` notice as a background handle (it joins a
+    running turn at its next boundary or wakes an idle session) with the
+    command and the last 40 lines of its output; a shell killed without a
+    recorded exit code reports `exit:-1`. After a daemon or worker restart the
+    watch re-arms for shells still running; one that ended while nothing
+    watched it sends no notice (`persistent_shells()` lists it as finished).
+    A deleted or closed session gets none.
 
     Destructive git discard commands (`git checkout -- .`, `git restore .`,
     `git reset --hard`, `git clean` that is not a dry run) are refused while

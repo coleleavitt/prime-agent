@@ -653,6 +653,7 @@ mod tests {
             restores_namespace: false,
             buffers: Mutex::new(ExecBuffers::default()),
             result_tx: Mutex::new(None),
+            settled_notify: Arc::new(tokio::sync::Notify::new()),
         });
         lock(&manager.inner.guarded).active_execution = Some(Arc::clone(&execution));
         let run = |command: &str| {
@@ -681,6 +682,7 @@ mod tests {
 
         // The cell settled: a later reap's diff is dropped, not attached.
         lock(&execution.buffers).settled = true;
+        execution.settled_notify.notify_waiters();
         manager
             .inner
             .host_request_future(&run("echo c > a.txt"))

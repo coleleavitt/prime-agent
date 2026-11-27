@@ -488,30 +488,26 @@ pub type HostHandlerFn = Arc<dyn Fn(HostRequestPayload) -> HostHandlerFuture + S
 /// both futures ready when it has nothing to do, so a request's synchronous
 /// prefix still runs in line (see `kernel::manager::host_requests`).
 pub trait HostRequestPolicy: Send + Sync {
-    /// Review a request: `Some(reason)` refuses it (the kernel raises with
-    /// the reason), `None` lets it run.
-    fn review(
-        &self,
-        request_type: &str,
-        data: &Value,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send>>;
-
-    /// [`Self::review`], optionally rewriting the request: `Err(reason)`
-    /// refuses it, `Ok(Some(data))` dispatches `data` instead (its `type`
-    /// is kept), `Ok(None)` dispatches it as sent. The default rewrites
-    /// nothing.
+    /// Review a request, optionally rewriting it: `Err(reason)` refuses it
+    /// (the kernel raises with the reason), `Ok(Some(data))` dispatches
+    /// `data` instead (its `type` is kept), `Ok(None)` dispatches it as
+    /// sent. A policy in front of another forwards this call, so the inner
+    /// policy's rewrite reaches the handler.
     fn review_updating(
         &self,
         request_type: &str,
         data: &Value,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send>> {
-        let review = self.review(request_type, data);
-        Box::pin(async move {
-            match review.await {
-                Some(reason) => Err(reason),
-                None => Ok(None),
-            }
-        })
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send>>;
+
+    /// [`Self::review_updating`]'s verdict alone: `Some(reason)` refuses the
+    /// request, `None` lets it run.
+    fn review(
+        &self,
+        request_type: &str,
+        data: &Value,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> {
+        let review = self.review_updating(request_type, data);
+        Box::pin(async move { review.await.err() })
     }
 
     /// Observe a dispatched request's outcome: its handler's answer, or the

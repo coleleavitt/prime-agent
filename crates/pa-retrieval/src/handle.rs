@@ -64,7 +64,14 @@ impl RerankerHandle {
     pub fn load_or_new(path: PathBuf, seed: u64) -> Result<Self, RetrievalError> {
         let rerank = match FlyRagReranker::load_from_file(&path) {
             Ok(Some(r)) => r,
-            Ok(None) | Err(_) => FlyRagReranker::new(seed)?,
+            Ok(None) => FlyRagReranker::new(seed)?,
+            Err(err) => {
+                // A corrupt or unreadable state file restarts the learned
+                // priors; say so instead of resetting them silently.
+                tracing::warn!(target: "pa_core::retrieval", path = %path.display(), %err,
+                    "retrieval state unreadable; starting from an empty reranker");
+                FlyRagReranker::new(seed)?
+            }
         };
         Ok(Self {
             inner: Arc::new(Mutex::new(rerank)),

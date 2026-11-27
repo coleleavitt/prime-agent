@@ -105,6 +105,7 @@ impl AgentTool for ToolDefinitionBridge {
                     on_update(AgentToolResult {
                         content: convert_content_blocks(update.content),
                         details: update.details.unwrap_or(serde_json::Value::Null),
+                        is_error: false,
                         terminate: None,
                         host_facts: serde_json::Value::Null,
                     });
@@ -116,10 +117,10 @@ impl AgentTool for ToolDefinitionBridge {
             let host_facts = std::mem::take(&mut result.host_facts);
             let is_error = result.is_error;
             let terminate = result.terminate;
-            let _ = is_error;
             Ok(AgentToolResult {
                 content: convert_content(result),
                 details,
+                is_error,
                 terminate,
                 host_facts,
             })

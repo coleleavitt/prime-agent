@@ -361,7 +361,7 @@ Open:
 - There is one installed binary: `~/.cargo/bin/prime-agent` (release, ~515 MB). `~/.local/bin/prime-agent`
   is a **symbolic link** to it; both paths reach the same build. Claims that the two live on different
   branches (which this file's memory notes used to carry) were an inode-check artifact, not real state.
-- Reinstall from this checkout: `cargo install --path crates/pa-cli --locked --force`. It writes the
+- Reinstall from this checkout: `cargo install --path . --locked --force` (the root `prime-agent` package; `--path crates/pa-cli` is the same build). It writes the
   release profile straight to `~/.cargo/bin/prime-agent`. Do not hand-install the debug binary
   (~1.2 GB); do not fall back to `install-rust.sh` unless you want the R2 release-channel payload
   (not this checkout). The atomic-rename recipe (`install -m 0755 SRC …new && mv -f`) is only needed

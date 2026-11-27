@@ -1132,11 +1132,23 @@ impl ControllerHooks for RunHooks {
     }
 
     fn on_checkpoint(&self, checkpoint: &ControllerCheckpoint) {
-        let text = format!(
-            "{}\n",
-            serde_json::to_string_pretty(checkpoint).unwrap_or_default()
-        );
-        if let Err(error) = std::fs::write(&self.checkpoint_path, text) {
+        // A checkpoint that will not serialize must not replace the last good
+        // one with an empty file, and a crash mid-write must not leave half
+        // of one: write beside it and rename.
+        let text = match serde_json::to_string_pretty(checkpoint) {
+            Ok(text) => format!("{text}\n"),
+            Err(error) => {
+                tracing::warn!(%error, "RAVO checkpoint not serialized; keeping the previous one");
+                return;
+            }
+        };
+        let mut temp = self.checkpoint_path.as_os_str().to_os_string();
+        temp.push(".tmp");
+        let temp = std::path::PathBuf::from(temp);
+        let written = std::fs::write(&temp, text)
+            .and_then(|()| std::fs::rename(&temp, &self.checkpoint_path));
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temp);
             tracing::debug!(%error, "RAVO checkpoint not written");
         }
         let _ = (&self.request, &self.cancel);

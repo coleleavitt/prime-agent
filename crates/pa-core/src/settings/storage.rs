@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use anyhow::{Result, anyhow, bail};
@@ -358,7 +359,15 @@ pub fn atomic_write(path: &Path, content: &str) -> Result<()> {
 /// [`atomic_write`] with explicit [`AtomicWriteOptions`]: the TS
 /// `writeFileAtomicSync(path, data, options)` shape.
 pub fn atomic_write_with(path: &Path, content: &str, options: AtomicWriteOptions) -> Result<()> {
-    let temp = PathBuf::from(format!("{}.tmp{}", path.display(), std::process::id()));
+    // Every call gets its own temp file: threads of one process writing the
+    // same path must not share (and rename away) one temp name.
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = PathBuf::from(format!(
+        "{}.tmp{}-{seq}",
+        path.display(),
+        std::process::id()
+    ));
     let written = (|| -> Result<()> {
         let mut open = fs::OpenOptions::new();
         open.create(true).write(true).truncate(true);
@@ -551,6 +560,39 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["state.json".to_string()]);
+    }
+
+    #[test]
+    fn concurrent_atomic_writes_to_one_path_do_not_share_a_temp_file() {
+        // Before per-call temp names, racing threads renamed each other's
+        // temp file away (ENOENT) or left a stray one behind.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let path = path.clone();
+                scope.spawn(move || {
+                    for round in 0..50 {
+                        atomic_write(&path, &format!("{thread}-{round}\n"))
+                            .expect("a racing atomic write must not fail");
+                    }
+                });
+            }
+        });
+        let final_text = fs::read_to_string(&path).unwrap();
+        assert!(
+            final_text.ends_with('\n') && final_text.len() <= 16,
+            "{final_text:?}"
+        );
+        let names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["state.json".to_string()],
+            "no temp file left behind"
+        );
     }
 
     #[test]

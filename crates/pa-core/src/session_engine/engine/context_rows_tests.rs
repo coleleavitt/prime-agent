@@ -46,6 +46,27 @@ fn touch_tool(path: std::path::PathBuf) -> ToolDefinition {
     }
 }
 
+/// A tool whose result ends the turn, like the `rlm.end_turn()` cell.
+fn end_turn_tool() -> ToolDefinition {
+    ToolDefinition {
+        name: "end_turn".to_string(),
+        label: "End turn".to_string(),
+        description: "Ends the turn".to_string(),
+        prompt_snippet: String::new(),
+        parameters: serde_json::json!({ "type": "object", "properties": {} }),
+        execution_mode: Some(ExecutionMode::Sequential),
+        prepare_arguments: None,
+        execute: Arc::new(move |_id, _params, _signal, _on_update| {
+            Box::pin(async move {
+                Ok(ToolExecutionResult {
+                    terminate: Some(true),
+                    ..ToolExecutionResult::text("turn ended")
+                })
+            })
+        }),
+    }
+}
+
 struct Fixture {
     _tmp: tempfile::TempDir,
     cwd: std::path::PathBuf,
@@ -268,4 +289,40 @@ async fn reminders_switched_off_add_nothing() {
         calls[1].messages.last(),
         Some(pa_agent::types::Message::ToolResult(_))
     ));
+}
+
+/// A terminating batch ends the run although a reminder row is due: the
+/// token countdown queued at that boundary used to start another model call,
+/// so `rlm.end_turn()` never ended the turn.
+#[tokio::test]
+async fn a_terminating_tool_batch_ends_the_run_despite_a_due_reminder() {
+    let fixture = fixture(None, vec![end_turn_tool()]).await;
+    // The tool turn reports its usage, so the token countdown is due.
+    let mut steps = pa_agent::scripted::tool_call_turn_steps(
+        &model(),
+        None,
+        vec![("call-1", "end_turn", serde_json::json!({}))],
+    );
+    for step in &mut steps {
+        if let pa_agent::scripted::ScriptStep::Event(event) = step
+            && let pa_agent::stream::AssistantMessageEvent::Done { message, .. } = event.as_mut()
+        {
+            message.usage.input = 4_000;
+        }
+    }
+    fixture
+        .provider
+        .push_turn(pa_agent::scripted::ScriptedTurn::Events(steps));
+    // A second model call would take this turn: it must stay unused.
+    fixture.provider.push_text_turn("must not be requested");
+    fixture
+        .engine
+        .prompt("go", PromptOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.provider.calls().len(),
+        1,
+        "the end-turn batch must not be followed by another model call"
+    );
 }

@@ -253,7 +253,23 @@ struct ProvisionerState {
     /// The unexpected exit of a kernel this provisioner replaced, not yet
     /// surfaced to the model (TS `takeUnreportedExit`).
     unreported_exit: Option<crate::kernel::shared::KernelUnexpectedExit>,
+    /// The tool killed the kernel to restart it: the boot's restore outcome is
+    /// reported in a tool result (see `take_restart_restore`), not parked as a
+    /// next-turn row.
+    report_restore_inline: bool,
+    /// The latest restore outcome of such a boot, until a tool result takes it.
+    inline_restore: Option<RestoreResult>,
+    /// A boot's restore outcome handed to `on_restore` (parked as a next-turn
+    /// row) that no consumer has claimed yet. A tool result that finds it
+    /// withdraws the parked row and reports the outcome itself, so the notice
+    /// lands in the turn whose cell booted the kernel and never on a later,
+    /// unrelated turn.
+    unclaimed_restore: Option<RestoreResult>,
 }
+
+/// Withdraws a parked restore notice; true when it was still parked (nobody
+/// admitted it with a turn yet).
+pub type RestoreWithdraw = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Owns one kernel for one session: starts it, memoizes the startup so concurrent callers join the
 /// same boot.
@@ -272,6 +288,8 @@ struct ProvisionerInner {
     dispose_signal: AbortSignal,
     /// Told about the files each finished cell opened.
     file_access_sink: std::sync::OnceLock<crate::kernel::shared::FileAccessSink>,
+    /// Withdraws the parked next-turn restore notice (first install wins).
+    restore_withdraw: std::sync::OnceLock<RestoreWithdraw>,
 }
 
 impl IpythonKernelProvisioner {
@@ -298,10 +316,14 @@ impl IpythonKernelProvisioner {
                     pending_stop: None,
                     pending_stop_for_startup: None,
                     unreported_exit: None,
+                    report_restore_inline: false,
+                    inline_restore: None,
+                    unclaimed_restore: None,
                     doomed_startups: Vec::new(),
                 }),
                 dispose_signal: AbortSignal::new(),
                 file_access_sink: std::sync::OnceLock::new(),
+                restore_withdraw: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -336,6 +358,79 @@ impl IpythonKernelProvisioner {
     #[must_use]
     pub fn take_unreported_exit(&self) -> Option<crate::kernel::shared::KernelUnexpectedExit> {
         self.lock_state().unreported_exit.take()
+    }
+
+    /// Kill the kernel for a restart the calling tool result reports: the revive
+    /// that follows is handed to that result (`take_restart_restore`) instead of
+    /// being parked as a next-turn notice that would contradict it.
+    pub fn kill_for_restart(&self) {
+        self.lock_state().report_restore_inline = true;
+        tracing::info!(
+            session_id = self.session_id_for_log(),
+            "kernel.restore_notice.kill_for_restart"
+        );
+        self.kill();
+    }
+
+    /// Install the callback that withdraws the parked restore notice (first
+    /// install wins).
+    pub fn set_restore_withdraw(&self, withdraw: RestoreWithdraw) {
+        let _ = self.inner.restore_withdraw.set(withdraw);
+    }
+
+    /// The owning session's id for log lines (empty when unset).
+    #[must_use]
+    pub fn session_id_for_log(&self) -> &str {
+        self.inner.options.session_id.as_deref().unwrap_or_default()
+    }
+
+    /// The restore outcome a tool result should report, handed out once: the
+    /// boot that followed `kill_for_restart`, else a parked notice no turn has
+    /// admitted yet (the boot finished after the turn's admission, e.g. a resume
+    /// prewarm racing the first prompt). Claiming that one withdraws the parked
+    /// row, so whichever consumer comes first wins and the other sees nothing.
+    #[must_use]
+    pub fn take_restart_restore(&self) -> Option<RestoreResult> {
+        let session_id = self.session_id_for_log();
+        let unclaimed = {
+            let mut state = self.lock_state();
+            if let Some(inline) = state.inline_restore.take() {
+                state.unclaimed_restore = None;
+                tracing::info!(session_id, "kernel.restore_notice.stash_taken");
+                return Some(inline);
+            }
+            state.unclaimed_restore.take()
+        };
+        let Some(unclaimed) = unclaimed else {
+            tracing::debug!(session_id, "kernel.restore_notice.stash_taken_none");
+            return None;
+        };
+        let withdrawn = self
+            .inner
+            .restore_withdraw
+            .get()
+            .is_some_and(|withdraw| withdraw());
+        tracing::info!(
+            session_id,
+            withdrawn,
+            "kernel.restore_notice.stash_taken_parked"
+        );
+        withdrawn.then_some(unclaimed)
+    }
+
+    /// No tool result will report an unclaimed restart restore: park it as the
+    /// usual next-turn notice.
+    pub fn release_restart_restore(&self) {
+        let restore = self.lock_state().inline_restore.take();
+        tracing::info!(
+            session_id = self.session_id_for_log(),
+            had_stash = restore.is_some(),
+            "kernel.restore_notice.stash_released"
+        );
+        if let (Some(restore), Some(on_restore)) = (restore, &self.inner.options.on_restore) {
+            self.lock_state().unclaimed_restore = Some(restore.clone());
+            on_restore(&restore);
+        }
     }
 
     /// The default time limit the kernel executor arms for user cells
@@ -1422,9 +1517,11 @@ async fn start_kernel_impl(
     // bootstrap then overwrites live handles (rlm, skills) on top of anything restored.
     let mut pending_restore: Option<RestoreResult> = None;
     let mut snapshot_existed = false;
+    let mut restore_started: Option<std::time::Instant> = None;
     if let Some(dir) = &snapshot_dir {
         snapshot_existed = snapshot_path_in(dir).exists();
         emit_startup_progress(inner, on_progress, memo, "Restoring Python state...");
+        restore_started = Some(std::time::Instant::now());
         let restore = manager.restore_state().await;
         if snapshot_existed {
             pending_restore = Some(restore.unwrap_or_default());
@@ -1557,17 +1654,65 @@ async fn start_kernel_impl(
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.disposed
-            && state
-                .startup
-                .as_ref()
-                .is_some_and(|armed| armed.same_channel(memo))
-        {
+        let session_id = inner.options.session_id.as_deref().unwrap_or_default();
+        let disposed = state.disposed;
+        let generation_live = state
+            .startup
+            .as_ref()
+            .is_some_and(|armed| armed.same_channel(memo));
+        let boot_reason = if state.report_restore_inline {
+            "tool_restart"
+        } else if state.last_restore.is_some() {
+            "reboot"
+        } else {
+            "first_boot"
+        };
+        let outcome = if disposed {
+            "suppressed_disposed"
+        } else if !generation_live {
+            "suppressed_stale_generation"
+        } else if state.report_restore_inline {
+            "inline_stash"
+        } else if inner.options.on_restore.is_some() {
+            "parked_next_turn_row"
+        } else {
+            "no_callback"
+        };
+        tracing::info!(
+            session_id,
+            snapshot_existed,
+            restored = restore.restored.len(),
+            failed = restore.failed.len(),
+            stale = restore.stale.len(),
+            capture_incomplete = restore.capture_incomplete,
+            duration_ms = restore_started.map_or(0, |started| {
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+            }),
+            generation_live,
+            boot_reason,
+            outcome,
+            "kernel.restore_notice.boot_restore"
+        );
+        if !disposed && generation_live {
             state.last_restore = Some(restore.clone());
-            if let Some(on_restore) = &inner.options.on_restore {
+            if state.report_restore_inline {
+                // A tool restarted the kernel: its result carries this outcome.
+                state.report_restore_inline = false;
+                if state.inline_restore.replace(restore.clone()).is_some() {
+                    tracing::info!(session_id, "kernel.restore_notice.stash_replaced");
+                }
+                tracing::info!(session_id, "kernel.restore_notice.stash_set");
+            } else if let Some(on_restore) = &inner.options.on_restore {
+                state.unclaimed_restore = Some(restore.clone());
                 on_restore(&restore);
             }
         }
+    } else {
+        tracing::debug!(
+            session_id = inner.options.session_id.as_deref().unwrap_or_default(),
+            snapshot_existed,
+            "kernel.restore_notice.boot_restore_none"
+        );
     }
     Ok(manager)
 }

@@ -85,8 +85,8 @@ fn scripted_model() -> pa_agent::types::Model {
     .expect("faux loop model")
 }
 
-/// The `(details.status, text)` of the tool result for `call_id` in the session rows.
-fn tool_result(entries: &Value, call_id: &str) -> (String, String) {
+/// The saved status, error flag, timeout limit, and text for `call_id`.
+fn tool_result<'a>(entries: &'a Value, call_id: &str) -> (&'a str, bool, Option<u64>, String) {
     let message = entries
         .as_array()
         .expect("entries array")
@@ -103,9 +103,10 @@ fn tool_result(entries: &Value, call_id: &str) -> (String, String) {
         .join("\n");
     let status = message["details"]["status"]
         .as_str()
-        .unwrap_or_else(|| panic!("no details.status for {call_id}: {message}"))
-        .to_string();
-    (status, text)
+        .unwrap_or_else(|| panic!("no details.status for {call_id}: {message}"));
+    let is_error = message["isError"].as_bool().expect("isError boolean");
+    let timeout_ms = message["details"]["timedOutAfterMs"].as_u64();
+    (status, is_error, timeout_ms, text)
 }
 
 #[tokio::test]
@@ -209,20 +210,32 @@ async fn a_cell_past_its_timeout_is_interrupted_and_the_turn_continues() {
     let entries = serde_json::to_value(engine.session.entries().await).expect("entries json");
 
     // The over-limit cell is an error naming the limit; its output so far survives.
-    let (status, text) = tool_result(&entries, "call-2");
-    assert_eq!(status, "error", "{text}");
+    let (status, is_error, timeout_ms, text) = tool_result(&entries, "call-2");
+    assert_eq!(
+        (status, is_error, timeout_ms),
+        ("error", true, Some(2000)),
+        "{text}"
+    );
     assert!(text.contains("before"), "{text}");
     assert!(text.contains("interrupted after 2s"), "{text}");
     assert!(!text.contains("<ipython_kernel_reset>"), "{text}");
 
     // The turn continued and the namespace is intact.
-    let (status, text) = tool_result(&entries, "call-3");
-    assert_eq!(status, "ok", "{text}");
+    let (status, is_error, timeout_ms, text) = tool_result(&entries, "call-3");
+    assert_eq!(
+        (status, is_error, timeout_ms),
+        ("ok", false, None),
+        "{text}"
+    );
     assert!(text.contains("42"), "{text}");
 
     // A cell that swallows the interrupt gets the kernel restarted.
-    let (status, text) = tool_result(&entries, "call-4");
-    assert_eq!(status, "error", "{text}");
+    let (status, is_error, timeout_ms, text) = tool_result(&entries, "call-4");
+    assert_eq!(
+        (status, is_error, timeout_ms),
+        ("error", true, Some(2000)),
+        "{text}"
+    );
     assert!(text.starts_with("<ipython_kernel_reset>"), "{text}");
     assert!(text.contains("interrupted after 2s"), "{text}");
 }

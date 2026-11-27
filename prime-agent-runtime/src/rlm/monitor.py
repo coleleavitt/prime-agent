@@ -309,7 +309,13 @@ async def monitor(
         label = description or source
         if not handle._activity_id:
             raise RuntimeError("the command did not start")
-        _read_since(handle, 0)  # the host can follow lines: refuse now, not in the background
+        try:
+            _read_since(handle, 0)  # the host can follow lines: refuse now, not in the background
+        except BaseException:
+            # Nothing owns the command yet: kill it rather than leave it running unnoticed.
+            if handle.running:
+                handle.kill()
+            raise
         stream = _CommandSource(handle, owned=True, cursor=0)
     elif isinstance(source, BashHandle):
         label = description or source.command

@@ -415,18 +415,17 @@ impl Reminders {
     pub fn row(&self, messages: &[AgentMessage], point: ReminderPoint) -> Option<ReminderRow> {
         let mut parts: Vec<String> = Vec::new();
         let mut kinds = Vec::new();
-        let notes = if self.toggles.changed_files || self.toggles.read_dedup {
+        let mut notes = if self.toggles.changed_files || self.toggles.read_dedup {
             self.files.boundary()
         } else {
             FileNotes::default()
         };
+        // What does not fit this row goes back to the tracker for the next one.
+        let mut deferred = FileNotes::default();
         if self.toggles.changed_files && !notes.changed.is_empty() {
-            for (index, changed) in notes
-                .changed
-                .iter()
-                .take(MAX_CHANGED_FILES_PER_ROW)
-                .enumerate()
-            {
+            let cap = notes.changed.len().min(MAX_CHANGED_FILES_PER_ROW);
+            deferred.changed = notes.changed.split_off(cap);
+            for (index, changed) in notes.changed.iter().enumerate() {
                 let snippet = (index < MAX_SNIPPETS_PER_ROW)
                     .then_some(changed.snippet.as_deref())
                     .flatten();
@@ -435,15 +434,12 @@ impl Reminders {
             kinds.push(ReminderKind::ChangedFiles);
         }
         if self.toggles.read_dedup && !notes.rereads.is_empty() {
-            let shown: Vec<PathBuf> = notes
-                .rereads
-                .iter()
-                .take(MAX_REREADS_PER_ROW)
-                .cloned()
-                .collect();
-            parts.push(reread_text(&shown));
+            let cap = notes.rereads.len().min(MAX_REREADS_PER_ROW);
+            deferred.rereads = notes.rereads.split_off(cap);
+            parts.push(reread_text(&notes.rereads));
             kinds.push(ReminderKind::Reread);
         }
+        self.files.defer(deferred);
         if self.toggles.task_list && self.has_tasks {
             let (since_write, since_reminder) = task_list_turns(messages);
             if since_write >= TODO_TURNS_SINCE_WRITE

@@ -199,6 +199,25 @@ fn a_restore_refuses_a_path_that_became_a_symlink() {
 }
 
 #[test]
+fn a_restore_skips_a_path_that_was_a_symlink_when_recorded() {
+    let f = fixture();
+    let target = f.root.join("target.txt");
+    let link = f.root.join("link.txt");
+    std::fs::write(&target, "orig\n").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    // The write goes through the link, as an editor's would.
+    agent_write(&f.history, &link, "new\n", 10);
+    let report = f.history.restore(0, true, 20).unwrap();
+    assert_eq!(report.skipped.len(), 1, "{report:?}");
+    assert_eq!(
+        report.skipped[0].reason,
+        "the path is a symlink; a restore does not write through links"
+    );
+    assert!(report.restored.is_empty(), "{report:?}");
+    assert_eq!(read(&target), "new\n", "the link target is untouched");
+}
+
+#[test]
 fn oversized_files_are_recorded_but_not_restorable() {
     let f = fixture();
     let path = f.root.join("big.bin");

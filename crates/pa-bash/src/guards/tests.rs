@@ -802,6 +802,19 @@ fn long_leading_sleeps_are_refused() {
 }
 
 #[test]
+fn huge_literal_ranges_do_not_overflow_the_loop_budget() {
+    let fixture = Fixture::new();
+    refused(
+        &fixture,
+        GuardKind::Sleep,
+        &[
+            "for i in {0..18446744073709551615}; do sleep 1; done",
+            "for i in $(seq 0 18446744073709551615); do sleep 1; done",
+        ],
+    );
+}
+
+#[test]
 fn polling_loops_with_sleep_are_refused() {
     let fixture = Fixture::new();
     refused(

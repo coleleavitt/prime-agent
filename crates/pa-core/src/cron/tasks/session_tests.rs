@@ -245,3 +245,105 @@ fn the_chain_observer_hears_interrupts_that_cancel_and_loops_that_take_over() {
         ]
     );
 }
+
+/// Concurrent durable mutations leave the newest book on disk.
+#[test]
+fn concurrent_mutations_leave_the_newest_book_on_disk() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (tasks, _) = tasks(TaskFlags::default());
+    assert!(tasks.bind("s-1", Ok(dir.path().to_path_buf())).is_none());
+    let threads: Vec<_> = (0..8)
+        .map(|n| {
+            let tasks = Arc::clone(&tasks);
+            std::thread::spawn(move || {
+                // 48 tasks: under the book's 50-job cap.
+                for i in 0..6 {
+                    host::cron_create(
+                        &tasks,
+                        &json!({
+                            "cron": "0 9 * * 1-5",
+                            "prompt": format!("task {n}-{i}"),
+                            "durable": true,
+                        }),
+                    )
+                    .unwrap();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let mut live: Vec<String> = host::cron_list(&tasks).unwrap()["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["prompt"].as_str().unwrap().to_string())
+        .collect();
+    live.sort();
+    assert_eq!(live.len(), 48);
+
+    let (reloaded, _) = tasks_fresh();
+    assert!(reloaded.bind("s-1", Ok(dir.path().to_path_buf())).is_none());
+    let mut disk: Vec<String> = host::cron_list(&reloaded).unwrap()["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["prompt"].as_str().unwrap().to_string())
+        .collect();
+    disk.sort();
+    assert_eq!(disk, live);
+}
+
+fn tasks_fresh() -> (Arc<SessionTasks>, Arc<AtomicI64>) {
+    tasks(TaskFlags::default())
+}
+
+/// Binding a new session never writes the old session's snapshot to the
+/// new session's file, even with mutations racing the bind.
+#[test]
+fn binding_a_new_session_never_receives_the_old_snapshot() {
+    let old_dir = tempfile::TempDir::new().unwrap();
+    let new_dir = tempfile::TempDir::new().unwrap();
+    let (tasks, _) = tasks(TaskFlags::default());
+    assert!(
+        tasks
+            .bind("s-1", Ok(old_dir.path().to_path_buf()))
+            .is_none()
+    );
+    let writer = {
+        let tasks = Arc::clone(&tasks);
+        std::thread::spawn(move || {
+            for i in 0..40 {
+                host::cron_create(
+                    &tasks,
+                    &json!({ "cron": "0 9 * * 1-5", "prompt": format!("old {i}"), "durable": true }),
+                )
+                .ok();
+            }
+        })
+    };
+    tasks.bind("s-2", Ok(new_dir.path().to_path_buf()));
+    writer.join().unwrap();
+    // Whatever the new file holds was written after the bind, from the new
+    // session's book: every task in it is one the live book holds.
+    let live: Vec<String> = host::cron_list(&tasks).unwrap()["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["prompt"].as_str().unwrap().to_string())
+        .collect();
+    let (reloaded, _) = tasks_fresh();
+    reloaded.bind("s-2", Ok(new_dir.path().to_path_buf()));
+    let disk: Vec<String> = host::cron_list(&reloaded).unwrap()["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["prompt"].as_str().unwrap().to_string())
+        .collect();
+    let mut live_sorted = live;
+    live_sorted.sort();
+    let mut disk_sorted = disk;
+    disk_sorted.sort();
+    assert_eq!(disk_sorted, live_sorted);
+}

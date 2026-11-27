@@ -117,7 +117,7 @@ fn session_with(runner: Arc<dyn ReplayRunner>) -> Session {
                 .push((name.to_string(), properties));
         })),
         rlm_depth: 0,
-        session_artifact_dir: Some(manager.get_session_dir().to_path_buf()),
+        session_artifact_dir: manager.get_session_artifact_dir(),
         daemonless: false,
     });
     let ravo = RavoFeature::new(RavoOptions {

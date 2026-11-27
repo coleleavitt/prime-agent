@@ -174,6 +174,11 @@ impl GuardsFeature {
             output: &output,
             writes: &writes,
             project: &context.cwd,
+            grep_guard_off: pa_bash::is_truthy_env_value(
+                std::env::var(pa_bash::GuardKind::Grep.bypass_env())
+                    .ok()
+                    .as_deref(),
+            ),
         });
         let mut counts = self
             .steer_counts

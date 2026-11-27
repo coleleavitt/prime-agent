@@ -96,7 +96,7 @@ fn session(global_ledger: bool) -> Session {
         model: serde_json::from_value(serde_json::to_value(model()).unwrap()).unwrap(),
         telemetry: None,
         rlm_depth: 0,
-        session_artifact_dir: Some(manager.get_session_dir().to_path_buf()),
+        session_artifact_dir: manager.get_session_artifact_dir(),
         daemonless: false,
     });
     let runner = Arc::new(Probe::default());

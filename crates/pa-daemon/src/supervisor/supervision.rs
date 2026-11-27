@@ -155,6 +155,23 @@ impl Drop for PreAuthPumps {
 /// cannot register (no pidfd, descriptor exhaustion, Windows).
 const ADOPTED_EXIT_FALLBACK_POLL: Duration = Duration::from_secs(30);
 
+/// Parks until `pid` is confirmed gone, probing every `interval`. A probe
+/// that errors says nothing about the process, so it counts as still alive:
+/// the caller relaunches only after a confirmed exit, never beside a live
+/// worker. The probe is retried for as long as it keeps failing.
+async fn poll_until_confirmed_exit(
+    pid: u32,
+    interval: Duration,
+    mut probe: impl FnMut(u32) -> anyhow::Result<bool>,
+) {
+    loop {
+        if let Ok(false) = probe(pid) {
+            return;
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
 impl Supervisor {
     /// The crash path's failure-count update: a stable-lifetime child was healthy, so its
     /// death starts a fresh count; a spawn-dies-fast child (or an adopted pid) accumulates.
@@ -242,13 +259,13 @@ impl Supervisor {
                             "session worker {}: kernel exit watch unavailable ({error}); polling liveness every {}s",
                             resident.worker_id, ADOPTED_EXIT_FALLBACK_POLL.as_secs()
                         ));
-                        loop {
-                            match is_process_alive(adopted_pid as u32) {
-                                Ok(false) => break true,
-                                Ok(true) => tokio::time::sleep(ADOPTED_EXIT_FALLBACK_POLL).await,
-                                Err(_) => break false,
-                            }
-                        }
+                        poll_until_confirmed_exit(
+                            adopted_pid as u32,
+                            ADOPTED_EXIT_FALLBACK_POLL,
+                            is_process_alive,
+                        )
+                        .await;
+                        true
                     }
                 };
                 if let Some(generation) = orphan_generation.take().filter(|_| exited) {
@@ -1259,5 +1276,31 @@ mod tests {
             Some(&Some(std::ffi::OsStr::new("1"))),
             "the internal identity still rides"
         );
+    }
+}
+
+#[cfg(test)]
+mod adopted_exit_poll_tests {
+    use super::*;
+
+    /// A probe that errors is not an exit: the relaunch must wait for a
+    /// confirmed `Ok(false)`, so the watch keeps polling through errors.
+    #[tokio::test]
+    async fn an_erroring_probe_keeps_the_watch_open_until_a_confirmed_exit() {
+        let mut answers: std::collections::VecDeque<anyhow::Result<bool>> = [
+            Err(anyhow::anyhow!("EPERM")),
+            Ok(true),
+            Err(anyhow::anyhow!("probe failed")),
+            Ok(false),
+        ]
+        .into();
+        let mut calls = 0;
+        poll_until_confirmed_exit(4242, Duration::ZERO, |pid| {
+            assert_eq!(pid, 4242);
+            calls += 1;
+            answers.pop_front().expect("polled past the confirmed exit")
+        })
+        .await;
+        assert_eq!(calls, 4, "the watch stops at the first Ok(false)");
     }
 }

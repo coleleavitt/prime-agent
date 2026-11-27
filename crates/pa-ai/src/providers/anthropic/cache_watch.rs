@@ -303,17 +303,17 @@ fn diagnose(
         found.first_changed_message = Some(index);
         found.causes.push("messages_rewritten");
     }
-    if found.causes.is_empty() {
-        found
-            .causes
-            .push(if found.gap_ms >= lifetime_ms(previous.retention) {
-                match previous.retention {
-                    CacheRetention::Long => "ttl_expired_1h",
-                    CacheRetention::Short | CacheRetention::None => "ttl_expired_5m",
-                }
-            } else {
-                "likely_server_side"
-            });
+    // A gap past the cache lifetime expires the whole prefix whatever else
+    // changed, so it is named even beside a content cause: a one-message
+    // helper conversation always differs at message 0, and the expiry is
+    // what actually cost the read.
+    if found.gap_ms >= lifetime_ms(previous.retention) {
+        found.causes.push(match previous.retention {
+            CacheRetention::Long => "ttl_expired_1h",
+            CacheRetention::Short | CacheRetention::None => "ttl_expired_5m",
+        });
+    } else if found.causes.is_empty() {
+        found.causes.push("likely_server_side");
     }
     Some(found)
 }
@@ -462,6 +462,16 @@ mod tests {
         let found = diagnose(&prior(before, 50_000), &after, usage(0), 1).expect("a break");
         assert_eq!(found.causes, ["messages_rewritten"]);
         assert_eq!(found.first_changed_message, Some(2));
+    }
+
+    /// A gap past the lifetime names the expiry even beside a rewrite: a
+    /// one-message helper conversation differs at message 0 on every call.
+    #[test]
+    fn an_expired_gap_is_named_beside_a_rewrite() {
+        let before = fingerprint(&body("s", &[], &["title one"]), &[], CacheRetention::Short);
+        let after = fingerprint(&body("s", &[], &["title two"]), &[], CacheRetention::Short);
+        let found = diagnose(&prior(before, 3_735), &after, usage(0), 6 * 60_000).expect("a break");
+        assert_eq!(found.causes, ["messages_rewritten", "ttl_expired_5m"]);
     }
 
     /// With nothing changed, the gap names the expired lifetime, and a gap

@@ -55,7 +55,7 @@ impl AgentSession {
         // order the daemon worker's durable file holds them
         // (`context_rows::JOURNALED_TURN_ROW_TYPES`).
         let mut prompt_messages = vec![custom_row];
-        prompt_messages.extend(self.take_next_turn_rows().await);
+        prompt_messages.extend(self.take_next_turn_rows("injected_prompt").await);
         prompt_messages.extend(self.context_turn_rows().await);
         if let Some(digest_row) = self.pending_digest_prompt_row().await? {
             prompt_messages.push(digest_row);
@@ -293,7 +293,7 @@ impl AgentSession {
                 };
                 prompt_messages.push(user_prompt_message(&row_text, &row.images));
             }
-            prompt_messages.extend(self.take_next_turn_rows().await);
+            prompt_messages.extend(self.take_next_turn_rows("prompt_with_images").await);
             prompt_messages.extend(self.context_turn_rows().await);
             if let Some(digest_row) = self.pending_digest_prompt_row().await? {
                 prompt_messages.push(digest_row);
@@ -477,10 +477,27 @@ impl AgentSession {
     /// Drop queued rows of one custom type (a re-enabled plan mode
     /// withdraws its pending "plan mode off" notice).
     pub fn withdraw_next_turn_rows(&self, custom_type: &str) {
-        self.pending_next_turn_rows
+        let mut rows = self
+            .pending_next_turn_rows
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|row| row.custom_type != custom_type);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = rows.len();
+        rows.retain(|row| row.custom_type != custom_type);
+        let removed = before - rows.len();
+        drop(rows);
+        if removed > 0 {
+            let session_id = self
+                .session
+                .try_lock()
+                .map(|session| session.get_session_id().to_string())
+                .unwrap_or_default();
+            tracing::info!(
+                session_id,
+                custom_type,
+                removed,
+                "kernel.restore_notice.withdrawn"
+            );
+        }
     }
 
     /// Queue one custom row for the next admitted turn: the row rides the
@@ -522,16 +539,38 @@ impl AgentSession {
 
     /// Drain the queued next-turn rows: the admitting turn owns them; an
     /// empty take leaves nothing for later turns.
-    pub fn take_next_turn_rows(
+    ///
+    /// `caller` names the admission path for the `kernel.restore_notice.drained`
+    /// log line (`prompt`, `prompt_with_images`, `injected_prompt`).
+    pub async fn take_next_turn_rows(
         &self,
-    ) -> impl std::future::Future<Output = Vec<pa_agent::types::AgentMessage>> {
-        std::future::ready(
-            self.pending_next_turn_rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .drain(..)
-                .filter_map(|row| session_message_to_loop(&SessionAgentMessage::Custom(row)))
-                .collect(),
-        )
+        caller: &'static str,
+    ) -> Vec<pa_agent::types::AgentMessage> {
+        let rows: Vec<pa_types::session::CustomMessage> = self
+            .pending_next_turn_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .collect();
+        if !rows.is_empty() {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_millis() as u64);
+            // Neither caller holds the session lock here.
+            let session_id = self.session_id().await;
+            for row in &rows {
+                tracing::info!(
+                    session_id,
+                    caller,
+                    custom_type = %row.custom_type,
+                    age_ms = now_ms.saturating_sub(row.timestamp),
+                    rows = rows.len(),
+                    "kernel.restore_notice.drained"
+                );
+            }
+        }
+        rows.into_iter()
+            .filter_map(|row| session_message_to_loop(&SessionAgentMessage::Custom(row)))
+            .collect()
     }
 }

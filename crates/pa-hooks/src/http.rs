@@ -137,10 +137,30 @@ fn is_private(address: IpAddr) -> bool {
                 || (a == 100 && (64..128).contains(&b))
         }
         IpAddr::V6(v6) => {
+            let segments = v6.segments();
+            // IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::/96) and 6to4
+            // (2002::/16) addresses reach the IPv4 address they embed.
+            let ipv4_compatible = segments[..6].iter().all(|s| *s == 0) && segments[6..] != [0, 1];
+            let nat64 = segments[0] == 0x64
+                && segments[1] == 0xff9b
+                && segments[2..6].iter().all(|s| *s == 0);
+            let embedded = if ipv4_compatible || nat64 {
+                Some((segments[6], segments[7]))
+            } else if segments[0] == 0x2002 {
+                Some((segments[1], segments[2]))
+            } else {
+                None
+            };
+            if let Some((high, low)) = embedded.filter(|_| v6.to_ipv4_mapped().is_none()) {
+                let [a, b] = high.to_be_bytes();
+                let [c, d] = low.to_be_bytes();
+                let v4 = std::net::Ipv4Addr::new(a, b, c, d);
+                return !v4.is_loopback() && is_private(IpAddr::V4(v4));
+            }
             if let Some(v4) = v6.to_ipv4_mapped() {
                 !v4.is_loopback() && is_private(IpAddr::V4(v4))
             } else {
-                let first = v6.segments()[0];
+                let first = segments[0];
                 v6.is_unspecified()
                     // Unique local (fc00::/7) and link-local (fe80::/10).
                     || (first & 0xfe00) == 0xfc00
@@ -206,7 +226,14 @@ pub async fn post(hook: &HookCommand, input: &Value) -> Outcome {
                 .is_ok_and(|ip| ip.is_loopback())
     });
     if loopback || !proxy_configured() {
-        let host = parsed.host_str().unwrap_or_default().to_string();
+        // `host_str` keeps an IPv6 literal's brackets, which neither the
+        // resolver nor `resolve_to_addrs` understand.
+        let host = parsed
+            .host_str()
+            .unwrap_or_default()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
         let port = parsed.port_or_known_default().unwrap_or(80);
         let addresses: Vec<SocketAddr> = match tokio::net::lookup_host((host.as_str(), port)).await
         {
@@ -334,6 +361,9 @@ mod tests {
             "172.16.0.1",
             "169.254.169.254",
             "100.64.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:a9fe:a9fe::1",
+            "::10.0.0.1",
             "fd00::1",
             "fe80::1",
             "::ffff:10.0.0.1",

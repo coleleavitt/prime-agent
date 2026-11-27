@@ -289,6 +289,7 @@ impl TermDict {
 
     /// Load a `TermDict` from a `config.jsonc` file.
     /// Returns the legacy default if the file is missing or malformed.
+    #[must_use]
     pub fn from_jsonc(path: &Path) -> Self {
         let content = fs::read_to_string(path).unwrap_or_else(|e| {
             debug!(

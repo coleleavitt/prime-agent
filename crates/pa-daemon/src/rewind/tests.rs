@@ -152,3 +152,201 @@ fn a_restore_report_lists_what_happened_to_each_file() {
         })
     );
 }
+
+#[test]
+fn a_failed_conversation_move_after_a_code_restore_says_the_code_is_back() {
+    let after_code = conversation_failure_message("no such entry", true);
+    assert!(after_code.contains("no such entry"));
+    assert!(after_code.contains("the code was already restored"));
+    assert_eq!(
+        conversation_failure_message("no such entry", false),
+        "Failed to restore the conversation: no such entry"
+    );
+}
+
+/// 2026-01-01T00:00:00.000Z, the seeded first prompt's entry time.
+const FIRST_PROMPT_MS: u64 = 1_767_225_600_000;
+
+/// A saved session (first prompt `m1`, a reply `a1`, a second prompt `m2`
+/// as the leaf) behind a created worker, plus a file the agent edited after
+/// the first prompt (its checkpoint recorded when `with_history`).
+#[cfg(unix)]
+async fn rewind_worker(
+    dir: &std::path::Path,
+    script: Value,
+    with_history: bool,
+) -> (std::sync::Arc<Worker>, std::path::PathBuf) {
+    let session_path = dir.join("sessions").join("rewind.jsonl");
+    std::fs::create_dir_all(session_path.parent().unwrap()).unwrap();
+    let row = |id: &str, parent: Value, message: Value| {
+        json!({
+            "type": "message",
+            "id": id,
+            "parentId": parent,
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": message,
+        })
+        .to_string()
+    };
+    let lines = [
+        json!({
+            "type": "session",
+            "version": 3,
+            "id": "rewind-session",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": "/tmp",
+        })
+        .to_string(),
+        row(
+            "m1",
+            Value::Null,
+            json!({ "role": "user", "content": "first prompt", "timestamp": 10u64 }),
+        ),
+        row(
+            "a1",
+            json!("m1"),
+            json!({ "role": "assistant", "content": [{ "type": "text", "text": "reply" }], "timestamp": 11u64 }),
+        ),
+        row(
+            "m2",
+            json!("a1"),
+            json!({ "role": "user", "content": "second prompt", "timestamp": 12u64 }),
+        ),
+    ];
+    std::fs::write(&session_path, lines.join("\n") + "\n").unwrap();
+
+    let edited = dir.join("edited.txt");
+    std::fs::write(&edited, "before\n").unwrap();
+    if with_history {
+        let history = FileHistory::for_artifact_dir(&dir.join("session-artifacts").join("rewind"));
+        let at = FIRST_PROMPT_MS + 500;
+        history.before_write(&edited, at).unwrap();
+        std::fs::write(&edited, "after\n").unwrap();
+        history.after_write(&edited, at).unwrap();
+    }
+
+    let config = crate::worker::WorkerConfig {
+        socket_path: dir.join("worker.sock"),
+        supervisor_socket_path: std::path::PathBuf::new(),
+        token: "token".to_string(),
+        worker_instance_id: String::new(),
+        active_session_id: "rewind-session".to_string(),
+        agent_dir: dir.join("agent"),
+        recovery_journal_path: dir.join("recovery.jsonl"),
+        telemetry_disabled: None,
+        script: Some(script),
+    };
+    let worker = std::sync::Arc::new(Worker::new(config, None));
+    let created = worker
+        .dispatch(
+            "create",
+            &json!({
+                "cwd": dir.to_string_lossy(),
+                "sessionDir": dir.join("sessions").to_string_lossy(),
+                "sessionPath": session_path.to_string_lossy(),
+                "name": "rewind",
+            }),
+        )
+        .await;
+    assert!(created.success, "create failed: {created:?}");
+    (worker, edited)
+}
+
+fn leaf_of(worker: &Worker) -> Option<String> {
+    let core = worker.core.lock_or_recover();
+    core.store
+        .as_ref()
+        .and_then(|store| store.leaf_id().map(str::to_string))
+}
+
+/// The code is back but the conversation move fails: the error (a failed
+/// response carries no data) must say the files were restored.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_conversation_move_after_the_code_restore_reports_the_restored_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({
+        "responses": ["ack"],
+        "branchSummary": { "responses": [{ "error": "summary model unavailable" }] },
+    });
+    let (worker, edited) = rewind_worker(dir.path(), script, true).await;
+    let leaf_before = leaf_of(&worker);
+    assert!(leaf_before.is_some());
+
+    let response = worker
+        .handle_rewind(&json!({
+            "entryId": "m1",
+            "restoreCode": true,
+            "restoreConversation": true,
+            "summarize": true,
+        }))
+        .await;
+
+    assert!(!response.success, "{response:?}");
+    assert_eq!(response.data, None);
+    assert_eq!(
+        response.error.as_deref(),
+        Some(
+            "Failed to restore the conversation: summary model unavailable; the code was already restored, the conversation was not moved"
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&edited).unwrap(), "before\n");
+    assert_eq!(leaf_of(&worker), leaf_before);
+}
+
+/// A code restore that cannot run (no checkpoints) does not stop the
+/// conversation move the client also asked for; the response carries both.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_code_restore_still_moves_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (worker, edited) = rewind_worker(dir.path(), json!({ "responses": ["ack"] }), false).await;
+
+    let response = worker
+        .handle_rewind(&json!({
+            "entryId": "m1",
+            "restoreCode": true,
+            "restoreConversation": true,
+        }))
+        .await;
+
+    assert!(response.success, "{response:?}");
+    assert_eq!(
+        response.data,
+        Some(json!({
+            "codeError": "No file checkpoints for this session",
+            "conversation": { "cancelled": false, "editorText": "first prompt" },
+        }))
+    );
+    assert_eq!(leaf_of(&worker), None);
+    assert_eq!(std::fs::read_to_string(&edited).unwrap(), "before\n");
+}
+
+/// A code-only rewind restores the files and leaves the conversation alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_code_only_rewind_restores_files_and_leaves_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (worker, edited) = rewind_worker(dir.path(), json!({ "responses": ["ack"] }), true).await;
+
+    let leaf_before = leaf_of(&worker);
+    assert_ne!(leaf_before.as_deref(), Some("m1"));
+
+    let response = worker
+        .handle_rewind(&json!({ "entryId": "m1", "restoreCode": true }))
+        .await;
+
+    assert!(response.success, "{response:?}");
+    assert_eq!(
+        response.data,
+        Some(json!({
+            "code": {
+                "restored": [edited.to_string_lossy()],
+                "deleted": [],
+                "skipped": [],
+            },
+        }))
+    );
+    assert_eq!(std::fs::read_to_string(&edited).unwrap(), "before\n");
+    assert_eq!(leaf_of(&worker), leaf_before);
+}

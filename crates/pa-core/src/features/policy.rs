@@ -305,11 +305,6 @@ fn bash_run_command(request_type: &str, data: &Value) -> Option<String> {
 type PolicyFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 impl HostRequestPolicy for FeaturePolicy {
-    fn review(&self, request_type: &str, data: &Value) -> PolicyFuture<Option<String>> {
-        let review = self.review_updating(request_type, data);
-        Box::pin(async move { review.await.err() })
-    }
-
     fn review_updating(
         &self,
         request_type: &str,

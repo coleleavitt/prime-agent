@@ -93,6 +93,16 @@ where
     }
 }
 
+/// A `kill` carrying the `rlmCloseReason` marker is a worker closing its RLM
+/// children while its own routed shutdown runs (`ChildCloseReason::Shutdown`
+/// or `Replaced`); the shutdown gate lets it through.
+fn is_child_close_cascade(command: &DaemonCommand) -> bool {
+    matches!(
+        command,
+        DaemonCommand::Kill { rest, .. } if rest.contains_key("rlmCloseReason")
+    )
+}
+
 pub(crate) fn client_command_payload(
     command: &DaemonCommand,
     client_id: &str,
@@ -855,7 +865,10 @@ impl Supervisor {
         let type_name = command_type_name(&envelope.command).to_string();
         // Terminal shutdown admission gate: once `shutting_down` has flipped, no later
         // client command may reach a worker (the stop pass may already be retiring it).
-        if self.shutting_down.load(Ordering::SeqCst) {
+        // A worker closing its RLM children as part of its own routed shutdown is
+        // the stop pass in motion, not a new client command: refusing it would
+        // leave the children running after their parent exits.
+        if self.shutting_down.load(Ordering::SeqCst) && !is_child_close_cascade(&envelope.command) {
             return (
                 vec![Outbound::Line(response_line(&response_failure(
                     Some(&command_id),

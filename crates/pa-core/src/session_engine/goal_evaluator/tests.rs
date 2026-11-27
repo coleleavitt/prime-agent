@@ -61,6 +61,7 @@ fn stop_turn(text: &str) -> ShouldStopAfterTurnContext {
             tools: Vec::new(),
         },
         new_messages: Vec::new(),
+        terminated: false,
     }
 }
 

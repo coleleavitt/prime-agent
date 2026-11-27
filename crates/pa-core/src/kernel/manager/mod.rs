@@ -169,6 +169,9 @@ pub(crate) struct ActiveExecution {
     restores_namespace: bool,
     buffers: Mutex<ExecBuffers>,
     result_tx: Mutex<Option<oneshot::Sender<anyhow::Result<InternalExecuteResult>>>>,
+    /// Notified when the cell settles (its buffers flip `settled`); the abort watcher waits on it
+    /// without holding a strong handle to the execution.
+    settled_notify: Arc<Notify>,
 }
 
 /// `ExecuteResult` plus the raw fields of the request's `done` event (state ops).

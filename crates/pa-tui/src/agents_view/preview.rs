@@ -54,15 +54,24 @@ pub(super) fn load_preview_items(path: &Path) -> std::io::Result<(Vec<PreviewIte
     let mut file = std::fs::File::open(path)?;
     let length = file.metadata()?.len();
     let start = length.saturating_sub(PREVIEW_TAIL_BYTES);
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::with_capacity(usize::try_from(length - start).unwrap_or(0));
+    // The byte before the window is read too: it says whether the window begins a line.
+    let read_from = start.saturating_sub(1);
+    file.seek(SeekFrom::Start(read_from))?;
+    let mut bytes = Vec::with_capacity(usize::try_from(length - read_from).unwrap_or(0));
     file.read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
-    // A read from mid-file starts inside a line: that partial line is dropped.
-    let body = if start > 0 {
-        text.split_once('\n').map_or("", |(_, rest)| rest)
+    let window = if start > 0 {
+        bytes.get(1..).unwrap_or_default()
     } else {
+        &bytes[..]
+    };
+    let text = String::from_utf8_lossy(window);
+    // A read from mid-file starts inside a line unless the byte before it ends one: only then is
+    // that partial line dropped.
+    let starts_line = start == 0 || bytes.first() == Some(&b'\n');
+    let body: &str = if starts_line {
         &text
+    } else {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
     };
     let mut items: Vec<PreviewItem> = body.lines().flat_map(entry_items).collect();
     let truncated = start > 0 || items.len() > PREVIEW_MAX_ITEMS;
@@ -363,6 +372,33 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_window_that_begins_a_line_keeps_its_first_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = r#"{"type":"message","id":"1","message":{"role":"user","content":"hello"}}"#;
+        let tail_len = usize::try_from(PREVIEW_TAIL_BYTES).unwrap();
+        // The window's first line is the whole message, padded (JSON allows trailing spaces) to
+        // exactly the tail length, so the window starts right after the newline before it.
+        let tail = format!("{line}{}\n", " ".repeat(tail_len - line.len() - 1));
+        let after_newline = dir.path().join("after-newline.jsonl");
+        std::fs::write(&after_newline, format!("A\n{tail}")).unwrap();
+        let (items, truncated) = load_preview_items(&after_newline).unwrap();
+        assert!(truncated);
+        assert_eq!(
+            items,
+            vec![PreviewItem {
+                role: PreviewRole::User,
+                text: "hello".to_string()
+            }]
+        );
+        // Without a newline before the window, its first line is partial and is dropped.
+        let mid_line = dir.path().join("mid-line.jsonl");
+        std::fs::write(&mid_line, format!("AB{tail}")).unwrap();
+        let (items, truncated) = load_preview_items(&mid_line).unwrap();
+        assert!(truncated);
+        assert!(items.is_empty());
     }
 
     #[test]

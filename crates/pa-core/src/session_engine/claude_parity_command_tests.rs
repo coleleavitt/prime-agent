@@ -103,7 +103,7 @@ fn result_text(execution: &SessionCommandExecution) -> String {
 async fn next_turn_texts(engine: &SessionEngine) -> Vec<String> {
     engine
         .session
-        .take_next_turn_rows()
+        .take_next_turn_rows("test")
         .await
         .iter()
         .map(|message| format!("{message:?}"))

@@ -19,6 +19,17 @@ use serde_json::{Value, json};
 use super::AgentSessionEngine;
 
 impl AgentSessionEngine {
+    /// Re-arm the completion watches of the shells `session_id` left running
+    /// (a restarted worker or daemon lost the previous watches).
+    pub(crate) fn rearm_persistent_shell_watches(&self, session_id: &str) {
+        if self.config.supervisor_link.is_none() {
+            return;
+        }
+        if let Some(sink) = self.kernel_notice_sink.lock_or_recover().clone() {
+            crate::persistent_shells::rearm_session(&self.config.agent_dir, session_id, &sink);
+        }
+    }
+
     /// Register `persistent_shells.{spawn,list,tail,kill}`. A None supervisor
     /// link (print/RPC/no-daemon) or an unregistered engine arc leaves them
     /// unregistered, so persistent shells are offered only where their records
@@ -84,7 +95,9 @@ impl AgentSessionEngine {
                             anyhow::bail!("the session's kernel is not active");
                         };
                         let session_id = core.session.session_id().await;
-                        tokio::task::spawn_blocking(move || {
+                        let notice_sink = engine.kernel_notice_sink.lock_or_recover().clone();
+                        let watch_dir = agent_dir.clone();
+                        let spawned = tokio::task::spawn_blocking(move || {
                             crate::persistent_shells::spawn(
                                 &agent_dir,
                                 &session_id,
@@ -99,7 +112,15 @@ impl AgentSessionEngine {
                         .map_err(|error| {
                             anyhow::anyhow!("persistent shell spawn did not finish: {error}")
                         })?
-                        .map_err(anyhow::Error::msg)
+                        .map_err(anyhow::Error::msg)?;
+                        // The completion notice: the same `[bash-done]` row, lane and
+                        // wake as a kernel bash handle's.
+                        if let (Some(sink), Some(id)) =
+                            (notice_sink, spawned.get("id").and_then(Value::as_str))
+                        {
+                            crate::persistent_shells::watch(watch_dir, id.to_string(), sink);
+                        }
+                        Ok(spawned)
                     })
                 }),
             );

@@ -299,6 +299,17 @@ impl FlyRagReranker {
         // Nothing to do here.
         Ok(dropped)
     }
+
+    /// Bound offer memory: 10× flyrag's own offer window (its default is
+    /// `10_000`) is plenty.
+    fn prune_offers(&mut self) {
+        while self.offers.len() > 10 * self.rag.params().max_offers {
+            let Some(oldest) = self.offers.keys().min().copied() else {
+                break;
+            };
+            self.offers.remove(&oldest);
+        }
+    }
 }
 
 impl Reranker for FlyRagReranker {
@@ -318,6 +329,9 @@ impl Reranker for FlyRagReranker {
                     memory_ids: Vec::new(),
                 },
             );
+            // The empty path records an offer too: without the bound a
+            // caller that keeps asking for nothing grew the table forever.
+            self.prune_offers();
             return Ok(RerankResult {
                 offer,
                 ranked: Vec::new(),
@@ -360,15 +374,7 @@ impl Reranker for FlyRagReranker {
                 memory_ids: ranked.iter().map(|r| r.id.clone()).collect(),
             },
         );
-        // Bound offer memory: 10× flyrag's own offer window (its default
-        // is 10_000) is plenty.
-        while self.offers.len() > 10 * self.rag.params().max_offers {
-            if let Some((&oldest, _)) = self.offers.iter().min_by_key(|(k, _)| **k) {
-                self.offers.remove(&oldest);
-            } else {
-                break;
-            }
-        }
+        self.prune_offers();
 
         Ok(RerankResult { offer, ranked })
     }

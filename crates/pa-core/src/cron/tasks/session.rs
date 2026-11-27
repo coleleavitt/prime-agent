@@ -107,6 +107,9 @@ pub const DISABLED_MESSAGE: &str =
 
 pub struct SessionTasks {
     book: std::sync::Mutex<TaskBook>,
+    /// Serializes the durable writes; taken under `book` so writes land in
+    /// snapshot order (see [`Self::mutate`]).
+    write_order: std::sync::Mutex<()>,
     zone: Arc<dyn CronZone>,
     clock: TaskClock,
     flags: TaskFlags,
@@ -135,6 +138,7 @@ impl SessionTasks {
     ) -> Arc<Self> {
         Arc::new(Self {
             book: std::sync::Mutex::new(book),
+            write_order: std::sync::Mutex::new(()),
             zone,
             clock,
             flags,
@@ -210,19 +214,26 @@ impl SessionTasks {
         mutate: impl FnOnce(&mut TaskBook, i64, &dyn CronZone) -> R,
     ) -> R {
         let now = self.now();
-        let (result, durable) = {
-            let mut book = self.book.lock_or_recover();
-            let result = mutate(&mut book, now, self.zone.as_ref());
-            (result, book.take_durable_changes())
-        };
-        if let Some(tasks) = durable {
-            let path = self.durable_path.lock_or_recover().clone();
-            if let Some(path) = path
-                && let Err(error) = write_durable_tasks(&path, &tasks)
-            {
-                tracing::warn!(%error, path = %path.display(), "scheduled tasks not saved");
-            }
+        let mut book = self.book.lock_or_recover();
+        let result = mutate(&mut book, now, self.zone.as_ref());
+        let durable = book.take_durable_changes();
+        // Taken before the book lock is released, so the durable snapshots
+        // reach the file in the order they were taken: an older snapshot
+        // must never be written after a newer one.
+        let write_order = durable.as_ref().map(|_| self.write_order.lock_or_recover());
+        // Read under the book lock too: `bind` swaps the path under that
+        // lock, so a snapshot is written to the path bound when it was taken.
+        let path = durable
+            .as_ref()
+            .and_then(|_| self.durable_path.lock_or_recover().clone());
+        drop(book);
+        if let Some(tasks) = durable
+            && let Some(path) = path
+            && let Err(error) = write_durable_tasks(&path, &tasks)
+        {
+            tracing::warn!(%error, path = %path.display(), "scheduled tasks not saved");
         }
+        drop(write_order);
         if wake {
             self.changed.notify_one();
         }
@@ -250,9 +261,10 @@ impl SessionTasks {
             ),
             Err(reason) => (None, Durability::Unavailable(reason)),
         };
-        self.durable_path.lock_or_recover().clone_from(&path);
         let records = path.as_deref().map(read_durable_tasks).unwrap_or_default();
         self.with_book(move |book, now, zone| {
+            // Swapped under the book lock (see `mutate`).
+            *self.durable_path.lock_or_recover() = path;
             book.clear();
             book.set_durability(durability);
             book.load_durable(records, now, zone)

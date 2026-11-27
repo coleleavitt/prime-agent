@@ -65,6 +65,10 @@ const NATIVE_CRATES: &[(&str, &[&str])] = &[
         ],
     ),
     ("pa-perf", &["pa-types", "pa-core", "pa-daemon"]),
+    (
+        "prime-agent",
+        &["pa-cli", "pa-daemon", "pa-os-sandbox", "pa-types"],
+    ),
 ];
 
 /// `docs/fork-feature-crates.md` -> rule 1 (plus the fork's other removable
@@ -95,6 +99,7 @@ const FEATURE_CRATES: &[&str] = &[
     "pa-guards",
     "pa-session-index",
     "pa-rules",
+    "pa-ship",
 ];
 
 /// `docs/fork-feature-crates.md` -> rule 2: the native crates a feature crate
@@ -129,6 +134,11 @@ const DOCUMENTED_EXCEPTIONS: &[(&str, &str, &str)] = &[
         "pa-rules",
         "pa-bash",
         "pa-rules' built-in rules run pa-bash's guards unchanged (`pa_bash::check_guard`, docs/rules-design.md)",
+    ),
+    (
+        "pa-ship",
+        "pa-bash",
+        "pa-ship's fence classifies unattended gh/git commands with pa-bash's `forge` (docs/fork-feature-crates.md)",
     ),
 ];
 
@@ -402,7 +412,10 @@ fn native_crates_never_reach_a_feature_crate() {
     };
     let mut violations = Vec::new();
     for (crate_name, _) in NATIVE_CRATES {
-        if *crate_name == "pa-cli" || !graph.member_ids.contains_key(*crate_name) {
+        // pa-cli composes the feature crates; the root `prime-agent` package
+        // builds pa-cli's binary.
+        let composes = matches!(*crate_name, "pa-cli" | "prime-agent");
+        if composes || !graph.member_ids.contains_key(*crate_name) {
             continue;
         }
         for (reached, path) in graph.normal_closure(crate_name) {

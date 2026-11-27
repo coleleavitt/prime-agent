@@ -265,6 +265,21 @@ pub trait IpythonKernelProvisioner: Send + Sync {
     fn take_unreported_exit(&self) -> Option<crate::kernel::shared::KernelUnexpectedExit> {
         None
     }
+
+    /// The restore outcome of the boot that followed this tool's kill, handed out
+    /// once so the tool result can say which names came back.
+    fn take_restart_restore(&self) -> Option<crate::kernel::state_snapshot::RestoreResult> {
+        None
+    }
+
+    /// No result will report an unclaimed restart restore: fall back to the
+    /// next-turn notice.
+    fn release_restart_restore(&self) {}
+
+    /// The owning session's id, for log lines only.
+    fn log_session_id(&self) -> String {
+        String::new()
+    }
 }
 
 /// The one-time notice on the first cell after the kernel died on its own
@@ -343,7 +358,33 @@ pub fn unresponsive_kernel_killed_notice() -> &'static str {
 }
 
 pub fn kernel_restart_notice() -> &'static str {
-    "<ipython_kernel_reset>\nThe Python kernel was restarted after a previous interrupted cell kept running. Variables, imports, async tasks, and open resources from before the restart are no longer available; recreate them before using them.\n</ipython_kernel_reset>"
+    "<ipython_kernel_reset>\nThe Python kernel was restarted after a previous interrupted cell kept running. Imports, live handles, async tasks, and open resources from before the restart are gone; recreate them before using them.\n</ipython_kernel_reset>"
+}
+
+/// The restart notice plus what the restart did to the variables. `restore` is the
+/// revive that followed the kill (names that came back, those that did not);
+/// without one, `boot_deferred` says the fresh kernel has not started yet (its
+/// revive is reported by the next result) and otherwise no snapshot was revived.
+#[must_use]
+pub fn kernel_restart_report(
+    restore: Option<&crate::kernel::state_snapshot::RestoreResult>,
+    boot_deferred: bool,
+) -> String {
+    let state = match restore {
+        Some(restore) => restart_restore_report(restore),
+        None if boot_deferred => "<ipython_state_restored>\nVariables come back from the last state snapshot when one exists; the next result names them.\n</ipython_state_restored>".to_string(),
+        None => "<ipython_state_restored>\nNo state snapshot was revived; recreate the variables you need.\n</ipython_state_restored>".to_string(),
+    };
+    format!("{}\n{state}", kernel_restart_notice())
+}
+
+/// What a revive after a restart brought back, in the model's own result.
+#[must_use]
+pub fn restart_restore_report(restore: &crate::kernel::state_snapshot::RestoreResult) -> String {
+    format!(
+        "<ipython_state_restored>\n{}\n</ipython_state_restored>",
+        crate::session_engine::state_restore_notice::notice_content(restore)
+    )
 }
 
 // Tool definition
@@ -579,6 +620,14 @@ pub async fn execute_ipython(
     )
     .await;
 
+    // The revive that followed a restart this call (or an earlier one) caused:
+    // a result that cannot say what happened hands it back as a parked notice.
+    let restart_restore = if result.is_ok() {
+        options.provisioner.take_restart_restore()
+    } else {
+        options.provisioner.release_restart_restore();
+        None
+    };
     let r = match result {
         Ok(r) => r,
         // The interpreter died running this cell. Never re-run the cell (a
@@ -615,11 +664,30 @@ pub async fn execute_ipython(
             format!("{text}\n\n{notice}")
         };
     }
-    if kernel_restarted {
+    let boot_deferred = r.timed_out_after_ms.is_some() && r.status == ExecuteStatus::Aborted;
+    let restart_report = if kernel_restarted {
+        Some(kernel_restart_report(
+            restart_restore.as_ref(),
+            boot_deferred,
+        ))
+    } else {
+        restart_restore.as_ref().map(restart_restore_report)
+    };
+    if restart_report.is_some() {
+        tracing::info!(
+            session_id = %options.provisioner.log_session_id(),
+            kernel_restarted,
+            restored = restart_restore.as_ref().map_or(0, |restore| restore.restored.len()),
+            failed = restart_restore.as_ref().map_or(0, |restore| restore.failed.len()),
+            boot_deferred,
+            "kernel.restore_notice.tool_report"
+        );
+    }
+    if let Some(report) = restart_report {
         text = if text.is_empty() {
-            kernel_restart_notice().to_string()
+            report
         } else {
-            format!("{}\n\n{}", kernel_restart_notice(), text)
+            format!("{report}\n\n{text}")
         };
     }
     if let Some(exit) = options.provisioner.take_unreported_exit() {
@@ -652,8 +720,11 @@ pub async fn execute_ipython(
         "status": status,
         "kernelRestarted": kernel_restarted,
     });
-    if r.timed_out {
+    if r.timed_out || r.timed_out_after_ms.is_some() {
         details["timedOut"] = json!(true);
+    }
+    if let Some(limit_ms) = r.timed_out_after_ms {
+        details["timedOutAfterMs"] = json!(limit_ms);
     }
     if kill_unresponsive {
         details["kernelKilled"] = json!(true);
@@ -1210,5 +1281,150 @@ mod tests {
             again.content,
             vec![ToolContentBlock::text("again\n".to_string())]
         );
+    }
+
+    /// First cell reports the kernel busy; the replacement kernel runs it. A kill
+    /// stashes the revive outcome the way the real provisioner does.
+    struct RestartingProvisioner {
+        busy_first: std::sync::atomic::AtomicBool,
+        stash: std::sync::Mutex<Option<crate::kernel::state_snapshot::RestoreResult>>,
+        revive: Option<crate::kernel::state_snapshot::RestoreResult>,
+        released: std::sync::atomic::AtomicBool,
+    }
+
+    struct BusyThenOk(bool);
+
+    impl KernelExecutor for BusyThenOk {
+        fn execute(&self, _code: &str, _options: KernelExecuteOptions<'_>) -> ExecuteCellFuture {
+            let busy = self.0;
+            Box::pin(std::future::ready(if busy {
+                Err(KernelExecError::BusyAfterInterrupt(
+                    KernelBusyAfterInterruptError::default(),
+                ))
+            } else {
+                Ok(printed("ran\n"))
+            }))
+        }
+    }
+
+    impl IpythonKernelProvisioner for RestartingProvisioner {
+        fn ensure(
+            &self,
+            _on_progress: Option<BootstrapProgressHandler>,
+            _signal: Option<AbortSignal>,
+        ) -> EnsureFuture {
+            let busy = self
+                .busy_first
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(
+                Box::new(BusyThenOk(busy)) as Box<dyn KernelExecutor>
+            )))
+        }
+
+        fn kill(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            *self.stash.lock().unwrap() = self.revive.clone();
+            Box::pin(std::future::ready(()))
+        }
+
+        fn take_restart_restore(&self) -> Option<crate::kernel::state_snapshot::RestoreResult> {
+            self.stash.lock().unwrap().take()
+        }
+
+        fn release_restart_restore(&self) {
+            self.released
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn restarting(
+        revive: Option<crate::kernel::state_snapshot::RestoreResult>,
+    ) -> Arc<RestartingProvisioner> {
+        Arc::new(RestartingProvisioner {
+            busy_first: true.into(),
+            stash: std::sync::Mutex::new(None),
+            revive,
+            released: false.into(),
+        })
+    }
+
+    fn text_of(result: &ToolExecutionResult) -> String {
+        match &result.content[0] {
+            ToolContentBlock::Text { text, .. } => text.clone(),
+            other @ ToolContentBlock::Image { .. } => panic!("text block, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_restart_names_the_variables_the_revive_brought_back() {
+        let provisioner = restarting(Some(crate::kernel::state_snapshot::RestoreResult {
+            restored: vec!["data".to_string(), "helper".to_string()],
+            ..Default::default()
+        }));
+        let options = IpythonToolOptions {
+            provisioner: provisioner.clone(),
+            on_late_sent_agent_message: None,
+            cell_timeout_ms: None,
+            auto_background_ms: None,
+        };
+        let result = execute_ipython(&options, "print(1)", None, None, None, None)
+            .await
+            .unwrap();
+        let text = text_of(&result);
+        assert!(text.contains("kept running"), "{text}");
+        assert!(
+            text.contains("These names are available again: data, helper."),
+            "{text}"
+        );
+        assert!(!text.contains("no longer available"), "{text}");
+        assert!(text.ends_with("ran\n"), "{text}");
+        // Claimed by the result: nothing is left to park for a later turn.
+        assert!(provisioner.stash.lock().unwrap().is_none());
+        assert!(
+            !provisioner
+                .released
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_busy_restart_without_a_snapshot_says_nothing_came_back() {
+        let options = IpythonToolOptions {
+            provisioner: restarting(None),
+            on_late_sent_agent_message: None,
+            cell_timeout_ms: None,
+            auto_background_ms: None,
+        };
+        let result = execute_ipython(&options, "print(1)", None, None, None, None)
+            .await
+            .unwrap();
+        let text = text_of(&result);
+        assert!(text.contains("No state snapshot was revived"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_later_result_reports_a_revive_whose_boot_it_ran() {
+        let provisioner = restarting(None);
+        *provisioner.stash.lock().unwrap() = Some(crate::kernel::state_snapshot::RestoreResult {
+            restored: vec!["x".to_string()],
+            ..Default::default()
+        });
+        provisioner
+            .busy_first
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let options = IpythonToolOptions {
+            provisioner,
+            on_late_sent_agent_message: None,
+            cell_timeout_ms: None,
+            auto_background_ms: None,
+        };
+        let result = execute_ipython(&options, "print(1)", None, None, None, None)
+            .await
+            .unwrap();
+        let text = text_of(&result);
+        assert!(
+            text.contains("These names are available again: x."),
+            "{text}"
+        );
+        assert!(!text.contains("<ipython_kernel_reset>"), "{text}");
     }
 }

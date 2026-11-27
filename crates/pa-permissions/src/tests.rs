@@ -923,6 +923,27 @@ fn an_edit_through_a_symlink_is_judged_where_it_lands() {
     assert_eq!(kind(&state.decide(&edit(real))), "ask");
 }
 
+/// A bash command's written file is judged where it lands as well: a deny
+/// rule on the real path holds through a link, and in `acceptEdits` a `..`
+/// after a link is judged where the OS resolves it, not where it is normalized.
+#[cfg(unix)]
+#[test]
+fn bash_writes_through_a_symlink_are_judged_where_they_land() {
+    let tree = Tree::new();
+    let home = tree.paths.home.clone().unwrap();
+    let outside = home.join("dotfiles");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, tree.cwd().join("linked")).unwrap();
+    tree.user(&json!({ "deny": ["Edit(~/dotfiles/secret)"], "fallback": "ask" }));
+    let mut state = tree.state(true);
+    assert_eq!(kind(&bash(&mut state, "echo x > linked/secret")), "deny");
+
+    state.set_mode(PermissionMode::AcceptEdits).unwrap();
+    // `linked/..` is the home directory, outside the working directory.
+    assert_eq!(kind(&bash(&mut state, "touch linked/../keep.txt")), "ask");
+    assert_eq!(bash(&mut state, "touch src/keep.txt"), Decision::Allow);
+}
+
 /// An agent definition's `permissionMode` narrows the session's mode and
 /// never widens it.
 #[test]

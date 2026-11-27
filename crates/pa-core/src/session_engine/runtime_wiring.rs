@@ -546,8 +546,20 @@ impl IpythonKernelProvisioner for KernelProvisioner {
     fn kill(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let this = self.clone();
         Box::pin(async move {
-            this.kill();
+            this.kill_for_restart();
         })
+    }
+
+    fn take_restart_restore(&self) -> Option<crate::kernel::state_snapshot::RestoreResult> {
+        KernelProvisioner::take_restart_restore(self)
+    }
+
+    fn log_session_id(&self) -> String {
+        self.session_id_for_log().to_string()
+    }
+
+    fn release_restart_restore(&self) {
+        KernelProvisioner::release_restart_restore(self);
     }
 
     fn take_unreported_exit(&self) -> Option<crate::kernel::shared::KernelUnexpectedExit> {

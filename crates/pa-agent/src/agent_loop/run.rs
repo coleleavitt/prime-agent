@@ -118,6 +118,7 @@ pub(crate) async fn run_loop(
                 tool_results: tool_results.clone(),
                 context: clone_context(current_context),
                 new_messages: new_messages.clone(),
+                terminated: !more_tool_calls && !tool_results.is_empty(),
             });
 
             let should_stop_result = settle_post_turn(

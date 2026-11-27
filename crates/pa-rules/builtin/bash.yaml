@@ -24,6 +24,15 @@ description: pa-bash destructive_chmod guard. Bypass with bash(cmd, allow_destru
 bad: ['chmod -R 777 /']
 good: ['chmod +x build.sh']
 ---
+id: pa-bash-root-delete
+scope: bash
+match: {builtin: bash.root_delete}
+action: refuse
+message: an rm of the root, a system folder, /home, /root or the home folder itself, or of many entries directly inside one
+description: pa-bash root_delete guard (`rm -rf /`, `~/*`, `"$EMPTY/"`). Bypass with bash(cmd, allow_root_delete=True).
+bad: ['rm -rf /']
+good: ['rm -rf target/debug']
+---
 id: pa-bash-force-push
 scope: bash
 match: {builtin: bash.force_push}

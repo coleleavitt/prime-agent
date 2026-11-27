@@ -180,6 +180,14 @@ impl SocketLease {
                     *held = metadata_identity(&metadata);
                     task_dir = dir;
                 }
+                // Still missing after the retake failed (the runtime directory itself is
+                // gone and cannot be recreated yet, e.g. a logout wiped /run/user/UID):
+                // nobody can own the lock while no directory exists, so this is no
+                // compromise. Keep trying every tick; a successor taking the path first
+                // shows as a different directory and ends the lease below.
+                if lock_state(&task_path, &held) == LockState::Missing {
+                    continue;
+                }
                 if lock_state(&task_path, &held) != LockState::Held
                     || task_dir.set_modified(std::time::SystemTime::now()).is_err()
                     || lock_state(&task_path, &held) != LockState::Held
@@ -710,6 +718,45 @@ mod tests {
             !lock_path.exists(),
             "the retaken lock is released with the lease"
         );
+    }
+
+    /// The runtime directory vanishes and cannot be recreated for a while (a logout wipes
+    /// /run/user/UID): the lease stays held and takes its directory once creation works.
+    #[tokio::test]
+    async fn a_lock_dir_that_cannot_be_retaken_yet_is_not_a_compromise() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let outer = dir.path().join("outer");
+        let run = outer.join("run");
+        let socket = run.join("daemon.sock");
+        let lease = SocketLease::acquire(&socket).await.unwrap();
+        let lock_path = pa_core::platform::LockDir::path_for(&socket);
+        std::fs::remove_dir_all(&run).unwrap();
+        std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::create_dir(&run).is_ok() {
+            // Running as root: the directory cannot be made unwritable here.
+            std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+
+        // Two refresh ticks pass with the retake failing.
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        assert!(!lease.compromised());
+        tokio::time::timeout(Duration::from_secs(1), lease.wait_compromised())
+            .await
+            .expect_err("a missing lock directory never reports a compromise");
+
+        std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o700)).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !lock_path.is_dir() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the lease retakes its directory once the parent can be made");
+        assert!(!lease.compromised());
+        lease.assert_held().unwrap();
     }
 
     #[tokio::test]

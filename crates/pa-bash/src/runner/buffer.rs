@@ -99,6 +99,33 @@ impl OutputBuffer {
     /// still has (counted in `skipped`). The end is cut back to a complete
     /// UTF-8 character, so the next read resumes on the rest of it.
     pub(crate) fn since(&self, offset: u64, max: usize) -> OutputSince {
+        let (mut bytes, mut from, skipped, mut cursor) = self.gather(offset, max);
+        let mut complete = complete_len(&bytes);
+        if complete == 0 && !bytes.is_empty() {
+            // The next character is wider than `max` allows: take its whole
+            // encoding (at most 4 bytes) so the cursor moves past it.
+            (bytes, from, _, cursor) = self.gather(offset, max.max(4));
+            let width = bytes.first().map_or(0, |lead| match lead.leading_ones() {
+                2 => 2,
+                3 => 3,
+                4 => 4,
+                _ => 1,
+            });
+            complete = complete_len(&bytes[..width.min(bytes.len())]);
+        }
+        bytes.truncate(complete);
+        let from = from.unwrap_or(cursor.min(self.total()));
+        OutputSince {
+            to: from + bytes.len() as u64,
+            bytes,
+            from,
+            skipped,
+        }
+    }
+
+    /// The bytes from `offset` up to `max`, as `(bytes, first byte read, bytes
+    /// skipped, cursor)`.
+    fn gather(&self, offset: u64, max: usize) -> (Vec<u8>, Option<u64>, u64, u64) {
         let head_end = self.head.len() as u64;
         let tail_start = head_end + self.dropped;
         let (front, back) = self.tail.as_slices();
@@ -129,20 +156,17 @@ impl OutputBuffer {
             bytes.extend_from_slice(&segment[at..at + take]);
             cursor += take as u64;
         }
-        let complete = match std::str::from_utf8(&bytes) {
-            // An incomplete character at the end waits for its rest; an
-            // invalid byte inside stays (the reader replaces it).
-            Err(error) if error.error_len().is_none() => error.valid_up_to(),
-            Ok(_) | Err(_) => bytes.len(),
-        };
-        bytes.truncate(complete);
-        let from = from.unwrap_or(cursor.min(self.total()));
-        OutputSince {
-            to: from + bytes.len() as u64,
-            bytes,
-            from,
-            skipped,
-        }
+        (bytes, from, skipped, cursor)
+    }
+}
+
+/// The length of the longest prefix of `bytes` that is complete UTF-8: an
+/// incomplete character at the end waits for its rest; an invalid byte inside
+/// stays (the reader replaces it).
+fn complete_len(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        Ok(_) | Err(_) => bytes.len(),
     }
 }
 
@@ -217,6 +241,15 @@ mod tests {
         assert_eq!(read.skipped, read.from - behind);
         let last = big.since(big.total() - 4, 1024);
         assert_eq!(last.bytes, b"end\n");
+    }
+
+    #[test]
+    fn since_advances_past_a_character_wider_than_the_cap() {
+        let mut buffer = OutputBuffer::default();
+        buffer.write("\u{e9}!".as_bytes());
+        // A cap of one byte cuts `é` in half; the read takes the whole character.
+        let read = buffer.since(0, 1);
+        assert_eq!((read.bytes.as_slice(), read.to), ("\u{e9}".as_bytes(), 2));
     }
 
     #[test]

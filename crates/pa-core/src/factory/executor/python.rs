@@ -418,6 +418,16 @@ impl Inner {
             // see it.
             process.stop().await;
             cell.with(|run| {
+                if run.state == RunState::Paused {
+                    // A pause (not a stop) interrupted the start: the call
+                    // never ran, so the instance goes back to the queue with
+                    // its attempt unspent. Cancelling it would strand its
+                    // entry as running after the resume.
+                    let instance = run.slot_instance(slot);
+                    instance.attempt = instance.attempt.saturating_sub(1);
+                    instance.status = Status::Pending;
+                    return;
+                }
                 run.slot_instance(slot).status = Status::Cancelled;
                 run.record_at(kind::CANCELLED, slot, None, Vec::new());
             });
@@ -474,6 +484,14 @@ impl Inner {
         }
         let exit = process.finish().await;
         let failure = cell.with(|run| {
+            if matches!(run.state, RunState::Stopping | RunState::Stopped) {
+                // stop() ran while this call was being reaped: its pass could
+                // not see the claimed call, so the exit must not settle the
+                // entry stop already cancelled.
+                run.slot_instance(slot).status = Status::Cancelled;
+                run.record_at(kind::CANCELLED, slot, None, Vec::new());
+                return None;
+            }
             run.settle_count += 1;
             if exit.code != 0 {
                 let detail = if exit.stderr.is_empty() {

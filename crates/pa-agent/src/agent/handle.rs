@@ -580,10 +580,29 @@ impl Agent {
     /// `NothingToContinue`; queued-message errors propagate too.
     pub async fn continue_run(&self) -> anyhow::Result<()> {
         // The user's explicit continue folds parked rows, like a prompt
-        // does (TS `continue()` drains both queues).
-        self.inner
+        // does (TS `continue()` drains both queues). The flag is cleared
+        // only for a continue that is accepted: a refused one (busy,
+        // nothing to continue) puts the parked state back.
+        let parked = self
+            .inner
             .user_rows_parked
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        let result = self.continue_from_context().await;
+        if parked
+            && result
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<AgentContinueError>())
+                .is_some()
+        {
+            self.inner
+                .user_rows_parked
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        result
+    }
+
+    async fn continue_from_context(&self) -> anyhow::Result<()> {
         if self
             .inner
             .run
@@ -645,5 +664,37 @@ impl Agent {
 impl Clone for Agent {
     fn clone(&self) -> Self {
         Agent::from_inner(Arc::clone(&self.inner))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_refused_continue_keeps_the_user_rows_parked() {
+        let agent = Agent::new(AgentOptions::default());
+        agent
+            .inner
+            .user_rows_parked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let error = agent
+            .continue_run()
+            .await
+            .expect_err("an empty agent has nothing to continue");
+        assert_eq!(
+            error
+                .downcast_ref::<AgentContinueError>()
+                .map(|error| error.code),
+            Some(AgentContinueErrorCode::NothingToContinue)
+        );
+        assert!(
+            agent
+                .inner
+                .user_rows_parked
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "a refused continue must leave the parked user rows parked"
+        );
     }
 }

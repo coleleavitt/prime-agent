@@ -665,8 +665,8 @@ pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<Int
     let s = std::str::from_utf8(&buffer[2..buffer.len() - 1])
         .map_err(|_| could_not_parse_event_error())?;
     // PRIME AGENT PATCH: xterm modifyOtherKeys (`CSI 27 ; modifiers ; codepoint ~`) is
-    // the CSI-u key `CSI codepoint ; modifiers u`. Upstream has no case for it, and the
-    // parse error drops the whole pending input buffer.
+    // the CSI-u key `CSI codepoint ; modifiers u`. Upstream has no case for it, so the
+    // key is dropped as a parse error.
     if let Some(params) = s.strip_prefix("27;") {
         let mut params = params.split(';');
         let (Some(modifiers), Some(codepoint), None) =
@@ -680,26 +680,6 @@ pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<Int
 
     // This CSI sequence can be a list of semicolon-separated numbers.
     let first = next_parsed::<u8>(&mut split)?;
-
-    // Ghostty emits modifyOtherKeys for modified control keys when Kitty is inactive.
-    if first == 27 {
-        let modifiers = parse_modifiers(next_parsed::<u8>(&mut split)?);
-        let codepoint = next_parsed::<u32>(&mut split)?;
-        if split.next().is_some() {
-            return Err(could_not_parse_event_error());
-        }
-        let keycode = match char::from_u32(codepoint).ok_or_else(could_not_parse_event_error)? {
-            '\r' => KeyCode::Enter,
-            '\x1b' => KeyCode::Esc,
-            '\t' if modifiers.contains(KeyModifiers::SHIFT) => KeyCode::BackTab,
-            '\t' => KeyCode::Tab,
-            '\x7f' => KeyCode::Backspace,
-            c => KeyCode::Char(c),
-        };
-        return Ok(Some(InternalEvent::Event(Event::Key(KeyEvent::new(
-            keycode, modifiers,
-        )))));
-    }
 
     let (modifiers, kind, state) =
         if let Ok((modifier_mask, kind_code)) = modifier_and_kind_parsed(&mut split) {
