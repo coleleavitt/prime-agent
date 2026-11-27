@@ -87,6 +87,12 @@ protocol, daemon wire or system-prompt change.
    reads (`rusqlite 0.41` with `bundled`). The magic-context source is read by `pa-memory`'s ingest, read-only; a
    missing or locked source is skipped.
 
+Phase 2 (`docs/memory-db-design.md` section 6): the brain reads and writes the memory database only. Its pins, excludes
+and supersessions are `controls` rows, changed in one transaction by `MemoryDb::update_controls` (`brain/controls.rs`);
+its summaries and the controls' change time are kv entries. Project auto memory and personal memory are database trees
+by then, so their files are no longer read by the brain. Claude Code's memory, agent memory and magic-context stay
+mirrors, copied in by `pa-memory`'s sync. The corpus skips the `MEMORY` index rows, so an index is never a search hit.
+
 ## Live check (2026-11-15, a copy of the real agent dir, magic-context's real DB read-only)
 
 3,673 memories: 3,040 magic-context, 416 session-local in 120 sessions, 147 global, 69 project files, 1 personal;

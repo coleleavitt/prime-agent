@@ -27,7 +27,7 @@ the memory upserts and removals of new records with their
     memory files (`personal`), Claude Code's memory files (`claude-code`), user-scope agent memory (`agent`),
     CortexKit magic-context's active rows (`magic-context`) and the folded history of each session (`compartment`).
     The brain reads the database only; `pa-memory` syncs the origin files into it. The corpus reloads when the
-    database's generation moves;
+    database's generation moves. The `MEMORY` index rows of the file, personal, Claude Code and agent sources are skipped, so an index is never a search hit;
   - project identity as magic-context's `git:<smallest root commit>`, a session's project from its transcript
     header's `cwd`;
   - search: BM25 over the corpus, source and current-project boosts, flyrag's learned term (read without an offer),
@@ -51,7 +51,7 @@ the memory upserts and removals of new records with their
 - No digest rendering: `pa-core` renders the digest and applies the hooks; without them the digest is native.
 - Daemonless (print-mode) sessions keep the native order, run no tick and no automatic synthesis; they still get
   the brain's requests and digest hook.
-- No memory writes: harness entries keep RAVO as their one writer, files the model, magic-context its own process.
+- No writes to remembered facts: harness entries keep RAVO as their one writer, personal and project memory the model (`rlm.memory`, database rows since phase 2), magic-context its own process. The brain writes only its own state (pins, excludes, supersessions and summaries) to the memory database.
 - No CLI command, slash command, TUI surface, or settings key.
 - No cross-process locking of the reranker's persisted state: two processes on one agent dir each save their own
   (atomic rename, last writer wins). The brain's own writes go through the memory database (its busy timeout; a
