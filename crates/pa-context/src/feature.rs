@@ -165,8 +165,13 @@ mod tests {
         rlm_depth: u32,
         artifacts: Option<std::path::PathBuf>,
     ) -> Arc<SessionFeatureContext> {
+        // The artifacts dir is also the agent dir, so the memory database a
+        // session opens stays inside the tempdir.
+        let agent_dir = artifacts
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("/nonexistent-agent"));
         Arc::new(SessionFeatureContext {
-            agent_dir: std::path::PathBuf::from("/nonexistent-agent"),
+            agent_dir,
             cwd: std::path::PathBuf::from("/nonexistent-cwd"),
             session_id: "s1".to_string(),
             python_skill_import_names: Vec::new(),

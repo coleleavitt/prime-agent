@@ -54,7 +54,7 @@ pub(crate) struct Snapshot {
 /// One session.
 pub(crate) struct ContextSession {
     pub(crate) session_id: String,
-    state_path: Option<PathBuf>,
+    store: Option<state::Store>,
     pub(crate) window: usize,
     /// The session model's `provider/id`, logged beside the window.
     pub(crate) model_id: String,
@@ -86,7 +86,13 @@ impl ContextSession {
     /// The session of `context`, its state loaded from the session
     /// artifacts (in memory only without them).
     pub(crate) fn new(context: &SessionFeatureContext) -> Self {
-        let state_path = context.session_artifact_dir.as_deref().map(state::path);
+        let store = context.session_artifact_dir.as_deref().map(|artifacts| {
+            state::Store::new(
+                state::open_db(&context.agent_dir),
+                &context.session_id,
+                artifacts,
+            )
+        });
         // A subagent has no historian (magic-context's session modes): its
         // tags, drops, emergency drop and nudges are all it gets.
         let model = (context.rlm_depth == 0 && !switched_off(HISTORIAN_ENV) && !context.daemonless)
@@ -109,7 +115,7 @@ impl ContextSession {
             });
         let mut session = Self::with(
             context.session_id.clone(),
-            state_path,
+            store,
             usize::try_from(context.model.context_window).unwrap_or(usize::MAX),
             model,
         );
@@ -128,14 +134,14 @@ impl ContextSession {
     /// A session with everything injected (tests, embedders).
     pub(crate) fn with(
         session_id: String,
-        state_path: Option<PathBuf>,
+        store: Option<state::Store>,
         window: usize,
         model: Option<(SideModel, String)>,
     ) -> Self {
-        let state = state_path.as_deref().map(state::load).unwrap_or_default();
+        let state = store.as_ref().map(state::Store::load).unwrap_or_default();
         Self {
             session_id,
-            state_path,
+            store,
             window,
             model_id: String::new(),
             measured_model: Mutex::new(String::new()),
@@ -155,8 +161,8 @@ impl ContextSession {
     /// Persist `state` (best effort: a failed write keeps the in-memory
     /// state, which the next change retries).
     pub(crate) fn save(&self, state: &ContextState) {
-        if let Some(path) = &self.state_path
-            && let Err(error) = state::save(path, state)
+        if let Some(store) = &self.store
+            && let Err(error) = store.save(state)
         {
             tracing::warn!(target: "pa_context", %error, "context state not saved");
         }

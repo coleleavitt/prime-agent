@@ -99,8 +99,9 @@ refusal = ["dep:pa-refusal"]
 # features): top-level sessions' requests carry stable §N§ tags, the model
 # drops spent outputs with `ctx.reduce`, a background historian folds old
 # history into decaying compartments, `ctx.expand` brings it back.
-# PRIME_AGENT_CONTEXT_MANAGER=0 turns it off.
-context = ["dep:pa-context"]
+# PRIME_AGENT_CONTEXT_MANAGER=0 turns it off. The state is a document of the memory
+# database (`memory`, docs/memory-db-design.md).
+context = ["memory", "dep:pa-context"]
 # The memory database (crates/pa-memory): personal memory, the brain's stores,
 # harness, Claude Code and agent memories read through one SQLite file, and the
 # `memory.*` host requests served from it. `retrieval` reads it.
