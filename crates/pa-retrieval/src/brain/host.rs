@@ -11,7 +11,7 @@ use pa_core::session_engine::side_model::{SideBill, SideModel, SideRequest};
 use serde_json::{Value, json};
 
 use super::controls::{self, ScopeSummary};
-use super::project::{Project, project_of};
+use pa_memory::project::{Project, project_of};
 use super::search::{DEFAULT_LIMIT, Scope, SearchContext, SearchRequest, shared_brain};
 use super::synth::{self, RunLock, SynthScope};
 use crate::handle::{RerankerHandle, shared_handle_for};
@@ -85,7 +85,7 @@ pub(crate) fn search(session: &BrainSession, data: &Value) -> anyhow::Result<Val
     let scope = Scope::parse(scope_text).with_context(|| {
         format!(
             "brain.search scope must be one of all, project, global, session, files, \
-             magic-context, history (got {scope_text:?})"
+             magic-context, history, claude-code, agent (got {scope_text:?})"
         )
     })?;
     let limit = data

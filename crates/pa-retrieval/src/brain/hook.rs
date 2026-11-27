@@ -18,7 +18,7 @@ use pa_core::refinement::prompt_hook::{
 use pa_core::refinement::{HarnessScope, HarnessState, RefinementKind};
 
 use super::controls::{BrainState, CachedState, GLOBAL_SCOPE};
-use super::project::Project;
+use pa_memory::project::Project;
 use super::supersede::{self, Item};
 
 /// The lead sort key of a pinned entry (lower renders first).

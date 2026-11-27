@@ -5,7 +5,7 @@ description: Search every memory the agent has, across all sessions and projects
 
 # Brain
 
-One searchable view over every memory store: this agent dir's global and
+One searchable view over every memory store (one memory database, `pa-memory`): this agent dir's global and
 session-local harness memories (every session's, not only this one's), the
 auto-memory files of every project, personal memory files, CortexKit
 magic-context's memories, and every session's folded history (the
@@ -25,7 +25,8 @@ memory = await brain.get(hits[0]["key"])      # full content
   `project`, `sessionId`, `category`, `updatedAt`, `score`, `pinned`,
   `superseded`). `scope`: `all`, `project` (this repository's sessions, files
   and magic-context rows, plus global memories), `global`, `session` (this
-  session's own), `files`, `magic-context`, `history` (the compartments the
+  session's own), `files`, `magic-context`, `claude-code` (Claude Code's memory files),
+  `agent` (user-scope agent memory), `history` (the compartments the
   context manager's historian folded any session's older history into). At
   most 25 results. Superseded memories are left out unless
   `include_superseded=True`.
