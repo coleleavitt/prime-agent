@@ -96,6 +96,7 @@ const FEATURE_CRATES: &[&str] = &[
     "pa-guards",
     "pa-session-index",
     "pa-rules",
+    "pa-ship",
 ];
 
 /// `docs/fork-feature-crates.md` -> rule 2: the native crates a feature crate
@@ -130,6 +131,11 @@ const DOCUMENTED_EXCEPTIONS: &[(&str, &str, &str)] = &[
         "pa-rules",
         "pa-bash",
         "pa-rules' built-in rules run pa-bash's guards unchanged (`pa_bash::check_guard`, docs/rules-design.md)",
+    ),
+    (
+        "pa-ship",
+        "pa-bash",
+        "pa-ship's fence classifies unattended gh/git commands with pa-bash's `forge` (docs/fork-feature-crates.md)",
     ),
 ];
 
