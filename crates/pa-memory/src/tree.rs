@@ -1,13 +1,17 @@
-//! The personal memory tree (`rlm.memory.*`) as rows of `memories`.
+//! The memory tree (`rlm.memory.*`) as rows of `memories`, one tree per scope.
 //!
-//! Each file of the tree is one row: `source = 'personal'`, `owner = 'db'`,
-//! `origin = 'db'`, `key = personal:<path without a trailing .md>`, `path` the
-//! relative memory path, `title` the file stem and `content` the whole text.
+//! Each file of a scope is one row the database owns (`owner = 'db'`). The
+//! personal tree is `source = 'personal'`, key `personal:<path without a trailing .md>`. A
+//! project's auto memory is `source = 'file'` with `slug` the project's auto-memory slug and
+//! key `file:<slug>/<path without .md>`, the key the project's mirror rows use, so a
+//! mirror row at the same key gives way to the database row. `path` is the relative
+//! memory path and `title` the file stem; `content` is the whole text.
+//!
 //! The behaviour is `pa_core::memory::LocalStore`'s, op for op: the same errors
 //! and codes, the same content cap (also on an append's resulting size), a
 //! `str_replace` that must match exactly once, and the same list and search
 //! order. Two paths whose keys coincide (`a` and `a.md`) are refused rather
-//! than sharing a row.
+//! than sharing a row. List and search read the scope's database rows only.
 
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -16,10 +20,52 @@ use pa_core::memory::{MAX_CONTENT_BYTES, MemoryError, MemoryPath};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::MemoryDb;
+use crate::record::Source;
 
-const SOURCE: &str = "personal";
+/// The kv mark prefix that records the one-time import of a project's files:
+/// `imported.project.<slug>`.
+const PROJECT_IMPORT_MARK: &str = "imported.project.";
 /// The kv mark that records the one-time import of `memory/personal/`.
 const IMPORTED_MARK: &str = "imported.personal";
+/// The index file of every scope.
+const INDEX_FILE: &str = "MEMORY.md";
+
+/// Which tree a `rlm.memory` operation addresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeScope {
+    /// The personal tree, shared across projects and sessions.
+    Personal,
+    /// One project's auto memory, named by its auto-memory slug.
+    Project(String),
+}
+
+impl TreeScope {
+    /// The row source of this scope's files.
+    fn source(&self) -> Source {
+        match self {
+            Self::Personal => Source::Personal,
+            Self::Project(_) => Source::ProjectFile,
+        }
+    }
+
+    /// The project slug this scope's rows carry (none for the personal tree).
+    fn slug(&self) -> Option<&str> {
+        match self {
+            Self::Personal => None,
+            Self::Project(slug) => Some(slug.as_str()),
+        }
+    }
+
+    /// The row key of `path` in this scope.
+    fn key(&self, path: &MemoryPath) -> String {
+        let text = path.as_str();
+        let stem = text.strip_suffix(".md").unwrap_or(text);
+        match self {
+            Self::Personal => format!("personal:{stem}"),
+            Self::Project(slug) => format!("file:{slug}/{stem}"),
+        }
+    }
+}
 
 /// One file of the tree, as `rlm.memory.list` reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +84,7 @@ pub struct TreeHit {
     pub line: String,
 }
 
-/// A file read from `memory/personal/` on disk, waiting for the import.
+/// A file read from a memory directory on disk, waiting for the import.
 struct ImportFile {
     path: MemoryPath,
     content: String,
@@ -46,24 +92,29 @@ struct ImportFile {
 }
 
 impl MemoryDb {
-    /// Read the entry at `path`.
+    /// Read the entry at `path` in `scope`.
     ///
     /// # Errors
     /// [`MemoryError::NotFound`] when no such entry exists.
-    pub fn tree_read(&self, path: &MemoryPath) -> Result<String, MemoryError> {
-        self.tree_op(|conn| Ok(stored_content(conn, path)?.ok_or_else(|| not_found(path))?))
+    pub fn tree_read(&self, scope: &TreeScope, path: &MemoryPath) -> Result<String, MemoryError> {
+        self.tree_op(|conn| Ok(stored_content(conn, scope, path)?.ok_or_else(|| not_found(path))?))
     }
 
-    /// Write `content` to `path`, replacing any existing entry.
+    /// Write `content` to `path` in `scope`, replacing any existing entry.
     ///
     /// # Errors
     /// [`MemoryError::ContentTooLarge`] past the content cap.
-    pub fn tree_write(&self, path: &MemoryPath, content: &str) -> Result<(), MemoryError> {
+    pub fn tree_write(
+        &self,
+        scope: &TreeScope,
+        path: &MemoryPath,
+        content: &str,
+    ) -> Result<(), MemoryError> {
         check_content_size(content)?;
         self.tree_op(|conn| {
             let tx = conn.transaction()?;
-            stored_content(&tx, path)?;
-            upsert(&tx, path, content)?;
+            stored_content(&tx, scope, path)?;
+            upsert(&tx, scope, path, content)?;
             tx.commit()?;
             Ok(())
         })?;
@@ -71,21 +122,26 @@ impl MemoryDb {
         Ok(())
     }
 
-    /// Append `content` to `path`, creating the entry if needed.
+    /// Append `content` to `path` in `scope`, creating the entry if needed.
     ///
     /// # Errors
     /// [`MemoryError::ContentTooLarge`] when the resulting entry would
     /// exceed the content cap.
-    pub fn tree_append(&self, path: &MemoryPath, content: &str) -> Result<(), MemoryError> {
+    pub fn tree_append(
+        &self,
+        scope: &TreeScope,
+        path: &MemoryPath,
+        content: &str,
+    ) -> Result<(), MemoryError> {
         self.tree_op(|conn| {
             let tx = conn.transaction()?;
-            let existing = stored_content(&tx, path)?.unwrap_or_default();
+            let existing = stored_content(&tx, scope, path)?.unwrap_or_default();
             let total = existing.len() + content.len();
             if total > MAX_CONTENT_BYTES {
                 return Err(MemoryError::ContentTooLarge { size: total }.into());
             }
             let joined = existing + content;
-            upsert(&tx, path, &joined)?;
+            upsert(&tx, scope, path, &joined)?;
             tx.commit()?;
             Ok(())
         })?;
@@ -101,13 +157,14 @@ impl MemoryDb {
     /// and [`MemoryError::ContentTooLarge`] when the result is past the cap.
     pub fn tree_str_replace(
         &self,
+        scope: &TreeScope,
         path: &MemoryPath,
         old: &str,
         new: &str,
     ) -> Result<(), MemoryError> {
         self.tree_op(|conn| {
             let tx = conn.transaction()?;
-            let current = stored_content(&tx, path)?.ok_or_else(|| not_found(path))?;
+            let current = stored_content(&tx, scope, path)?.ok_or_else(|| not_found(path))?;
             let occurrences = count_substring(&current, old);
             if occurrences != 1 {
                 return Err(MemoryError::ReplaceNotUnique {
@@ -118,7 +175,7 @@ impl MemoryDb {
             }
             let updated = current.replacen(old, new, 1);
             check_content_size(&updated)?;
-            upsert(&tx, path, &updated)?;
+            upsert(&tx, scope, path, &updated)?;
             tx.commit()?;
             Ok(())
         })?;
@@ -126,17 +183,17 @@ impl MemoryDb {
         Ok(())
     }
 
-    /// Delete the entry at `path`.
+    /// Delete the entry at `path` in `scope`.
     ///
     /// # Errors
     /// [`MemoryError::NotFound`] when no such entry exists.
-    pub fn tree_delete(&self, path: &MemoryPath) -> Result<(), MemoryError> {
+    pub fn tree_delete(&self, scope: &TreeScope, path: &MemoryPath) -> Result<(), MemoryError> {
         self.tree_op(|conn| {
             let tx = conn.transaction()?;
-            stored_content(&tx, path)?.ok_or_else(|| not_found(path))?;
+            stored_content(&tx, scope, path)?.ok_or_else(|| not_found(path))?;
             tx.execute(
-                "DELETE FROM memories WHERE key = ?1",
-                params![personal_key(path)],
+                "DELETE FROM memories WHERE key = ?1 AND owner = 'db'",
+                params![scope.key(path)],
             )?;
             tx.commit()?;
             Ok(())
@@ -145,13 +202,17 @@ impl MemoryDb {
         Ok(())
     }
 
-    /// Every entry at or below `prefix` (the path itself or anything under
-    /// `prefix/`), sorted by path. No prefix lists the whole tree.
+    /// Every entry of `scope` at or below `prefix` (the path itself or
+    /// anything under `prefix/`), sorted by path. No prefix lists the whole tree.
     ///
     /// # Errors
     /// Returns [`MemoryError::Io`] when the database cannot be read.
-    pub fn tree_list(&self, prefix: Option<&MemoryPath>) -> Result<Vec<TreeEntry>, MemoryError> {
-        let rows = self.tree_op(|conn| personal_rows(conn))?;
+    pub fn tree_list(
+        &self,
+        scope: &TreeScope,
+        prefix: Option<&MemoryPath>,
+    ) -> Result<Vec<TreeEntry>, MemoryError> {
+        let rows = self.tree_op(|conn| scope_rows(conn, scope))?;
         let prefix = prefix.map(MemoryPath::as_str);
         Ok(rows
             .into_iter()
@@ -164,16 +225,21 @@ impl MemoryDb {
             .collect())
     }
 
-    /// Lines containing `query` across every entry, sorted by path then line
-    /// number. Case-sensitive, literal, capped at `limit` hits.
+    /// Lines containing `query` across every entry of `scope`, sorted by path then
+    /// line number. Case-sensitive, literal, capped at `limit` hits.
     ///
     /// # Errors
     /// Returns [`MemoryError::Io`] when the database cannot be read.
-    pub fn tree_search(&self, query: &str, limit: usize) -> Result<Vec<TreeHit>, MemoryError> {
+    pub fn tree_search(
+        &self,
+        scope: &TreeScope,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<TreeHit>, MemoryError> {
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = self.tree_op(|conn| personal_rows(conn))?;
+        let rows = self.tree_op(|conn| scope_rows(conn, scope))?;
         let mut hits = Vec::new();
         'files: for (path, content, _) in rows {
             for (index, line) in content.lines().enumerate() {
@@ -192,7 +258,7 @@ impl MemoryDb {
         Ok(hits)
     }
 
-    /// Import every file under `personal_dir` as a row, once per database
+    /// Import every file under `personal_dir` as a personal row, once per database
     /// (the kv mark `imported.personal`). A file whose key already has a row
     /// is skipped; no file is read for writing or deleted.
     ///
@@ -227,8 +293,8 @@ impl MemoryDb {
                      (key, source, owner, origin, title, content, path, updated_at) \
                      VALUES (?1, ?2, 'db', 'db', ?3, ?4, ?5, ?6)",
                     params![
-                        personal_key(&file.path),
-                        SOURCE,
+                        TreeScope::Personal.key(&file.path),
+                        Source::Personal.as_str(),
                         title_of(&file.path),
                         file.content,
                         file.path.as_str(),
@@ -249,8 +315,91 @@ impl MemoryDb {
         Ok(imported)
     }
 
-    /// Run one tree operation on the connection, handing a `MemoryError`
-    /// back as itself and any database failure as an I/O error.
+    /// Import every file under `memory_dir` (recursively, `MEMORY.md` included)
+    /// as a row of the project scope `slug`, once per slug (the kv mark
+    /// `imported.project.<slug>`). A file whose key already has a database row is
+    /// skipped; a mirror row at its key gives way to the file. No file is written or deleted.
+    ///
+    /// # Errors
+    /// Returns an error when the directory cannot be walked or the database
+    /// cannot be written.
+    pub fn import_project_files(&self, slug: &str, memory_dir: &Path) -> anyhow::Result<usize> {
+        let mark = format!("{PROJECT_IMPORT_MARK}{slug}");
+        if self.kv_get(&mark)?.is_some() {
+            return Ok(0);
+        }
+        let mut found = Vec::new();
+        if memory_dir.is_dir() {
+            collect_files(memory_dir, memory_dir, &mut found)?;
+        }
+        let scope = TreeScope::Project(slug.to_string());
+        let imported = self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let marked = tx
+                .query_row(
+                    "SELECT 1 FROM kv WHERE name = ?1",
+                    params![mark],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if marked {
+                return Ok(0);
+            }
+            let mut inserted = 0usize;
+            for file in &found {
+                let key = scope.key(&file.path);
+                let owned = tx
+                    .query_row(
+                        "SELECT 1 FROM memories WHERE key = ?1 AND owner = 'db'",
+                        params![key],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if owned {
+                    continue;
+                }
+                tx.execute(
+                    "DELETE FROM memories WHERE key = ?1 AND owner = 'mirror'",
+                    params![key],
+                )?;
+                upsert_at(&tx, &scope, &file.path, &file.content, &file.updated_at)?;
+                inserted += 1;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO kv (name, value) VALUES (?1, '1')",
+                params![mark],
+            )?;
+            tx.commit()?;
+            Ok(inserted)
+        })?;
+        if imported > 0 {
+            self.bump();
+        }
+        Ok(imported)
+    }
+
+    /// The content of project `slug`'s index (its `MEMORY.md` row), when the
+    /// database holds one.
+    ///
+    /// # Errors
+    /// Returns an error when the database cannot be read.
+    pub fn project_index(&self, slug: &str) -> anyhow::Result<Option<String>> {
+        let key = TreeScope::Project(slug.to_string()).key(&MemoryPath::parse(INDEX_FILE)?);
+        self.with_conn(|conn| {
+            let content = conn
+                .query_row(
+                    "SELECT content FROM memories WHERE key = ?1 AND owner = 'db'",
+                    params![key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            Ok(content)
+        })
+    }
+
+    /// Run one tree operation on the connection, handing a `MemoryError` back as itself and any database failure as an I/O error.
     fn tree_op<R>(
         &self,
         f: impl FnOnce(&mut Connection) -> anyhow::Result<R>,
@@ -261,13 +410,6 @@ impl MemoryDb {
                 Err(other) => MemoryError::Io(std::io::Error::other(format!("{other:#}"))),
             })
     }
-}
-
-/// The row key of a personal entry: `personal:` plus the path without a
-/// trailing `.md`.
-fn personal_key(path: &MemoryPath) -> String {
-    let text = path.as_str();
-    format!("personal:{}", text.strip_suffix(".md").unwrap_or(text))
 }
 
 /// The file stem of the path's last segment.
@@ -296,13 +438,17 @@ fn check_content_size(content: &str) -> Result<(), MemoryError> {
     Ok(())
 }
 
-/// The content stored under `path`'s key. A key held by a different path
-/// (`a` and `a.md` share one) is refused, not shared.
-fn stored_content(conn: &Connection, path: &MemoryPath) -> anyhow::Result<Option<String>> {
+/// The content stored under `path`'s key in `scope`, database rows only. A key
+/// held by a different path (`a` and `a.md` share one) is refused, not shared.
+fn stored_content(
+    conn: &Connection,
+    scope: &TreeScope,
+    path: &MemoryPath,
+) -> anyhow::Result<Option<String>> {
     let row: Option<(String, String)> = conn
         .query_row(
-            "SELECT path, content FROM memories WHERE key = ?1",
-            params![personal_key(path)],
+            "SELECT path, content FROM memories WHERE key = ?1 AND owner = 'db'",
+            params![scope.key(path)],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -316,32 +462,64 @@ fn stored_content(conn: &Connection, path: &MemoryPath) -> anyhow::Result<Option
     }
 }
 
-/// Insert or update the personal row for `path` (owner `db`).
-fn upsert(conn: &Connection, path: &MemoryPath, content: &str) -> anyhow::Result<()> {
+/// Insert or update the database row for `path` in `scope` (owner `db`), stamped now.
+fn upsert(
+    conn: &Connection,
+    scope: &TreeScope,
+    path: &MemoryPath,
+    content: &str,
+) -> anyhow::Result<()> {
+    upsert_at(
+        conn,
+        scope,
+        path,
+        content,
+        &pa_ledger::iso_from_millis(pa_ledger::now_millis()),
+    )
+}
+
+/// Insert or update the database row for `path` in `scope`, stamped `updated_at`.
+/// Takes over a row another owner held at the key: the row becomes the
+/// database's, with its origin and the memory fields a file row carries cleared.
+fn upsert_at(
+    conn: &Connection,
+    scope: &TreeScope,
+    path: &MemoryPath,
+    content: &str,
+    updated_at: &str,
+) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT INTO memories (key, source, owner, origin, title, content, path, updated_at) \
-         VALUES (?1, ?2, 'db', 'db', ?3, ?4, ?5, ?6) \
-         ON CONFLICT(key) DO UPDATE SET title = excluded.title, content = excluded.content, \
-         path = excluded.path, updated_at = excluded.updated_at",
+        "INSERT INTO memories (key, source, owner, origin, slug, title, content, path, updated_at) \
+         VALUES (?1, ?2, 'db', 'db', ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT(key) DO UPDATE SET source = excluded.source, owner = excluded.owner, \
+         origin = excluded.origin, slug = excluded.slug, title = excluded.title, \
+         content = excluded.content, path = excluded.path, updated_at = excluded.updated_at, \
+         memory_id = NULL, session_id = NULL, project = NULL, category = NULL, \
+         declared_superseded_by = NULL",
         params![
-            personal_key(path),
-            SOURCE,
+            scope.key(path),
+            scope.source().as_str(),
+            scope.slug(),
             title_of(path),
             content,
             path.as_str(),
-            pa_ledger::iso_from_millis(pa_ledger::now_millis()),
+            updated_at,
         ],
     )?;
     Ok(())
 }
 
-/// Every personal row as (path, content, updated_at), sorted by path.
-fn personal_rows(conn: &Connection) -> anyhow::Result<Vec<(String, String, String)>> {
+/// Every database row of `scope` as (path, content, updated_at), sorted by path.
+fn scope_rows(
+    conn: &Connection,
+    scope: &TreeScope,
+) -> anyhow::Result<Vec<(String, String, String)>> {
     let mut statement = conn.prepare(
-        "SELECT path, content, updated_at FROM memories WHERE source = ?1 ORDER BY path",
+        "SELECT path, content, updated_at FROM memories \
+         WHERE source = ?1 AND owner = 'db' AND (?2 IS NULL OR slug = ?2) ORDER BY path",
     )?;
     let rows = statement
-        .query_map(params![SOURCE], |row| {
+        .query_map(params![scope.source().as_str(), scope.slug()], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -405,20 +583,20 @@ fn collect_files(dir: &Path, root: &Path, out: &mut Vec<ImportFile>) -> anyhow::
             continue;
         }
         let Some(relative) = relative_posix(root, &file) else {
-            tracing::warn!(target: "pa_memory", file = %file.display(), "personal memory file skipped: not a relative path");
+            tracing::warn!(target: "pa_memory", file = %file.display(), "memory file skipped: not a relative path");
             continue;
         };
         let path = match MemoryPath::parse(&relative) {
             Ok(path) => path,
             Err(error) => {
-                tracing::warn!(target: "pa_memory", %relative, %error, "personal memory file skipped: not a memory path");
+                tracing::warn!(target: "pa_memory", %relative, %error, "memory file skipped: not a memory path");
                 continue;
             }
         };
         let content = match std::fs::read_to_string(&file) {
             Ok(content) => content,
             Err(error) => {
-                tracing::warn!(target: "pa_memory", %relative, %error, "personal memory file skipped: not readable UTF-8");
+                tracing::warn!(target: "pa_memory", %relative, %error, "memory file skipped: not readable UTF-8");
                 continue;
             }
         };
@@ -472,40 +650,69 @@ mod tests {
     #[test]
     fn write_then_read_round_trips() {
         let (_dir, db) = db();
-        db.tree_write(&path("notes/hello.md"), "hi\n").unwrap();
-        assert_eq!(db.tree_read(&path("notes/hello.md")).unwrap(), "hi\n");
+        db.tree_write(&TreeScope::Personal, &path("notes/hello.md"), "hi\n")
+            .unwrap();
+        assert_eq!(
+            db.tree_read(&TreeScope::Personal, &path("notes/hello.md"))
+                .unwrap(),
+            "hi\n"
+        );
     }
 
     #[test]
     fn append_concatenates_and_creates() {
         let (_dir, db) = db();
-        db.tree_append(&path("log.txt"), "one\n").unwrap();
-        db.tree_append(&path("log.txt"), "two\n").unwrap();
-        assert_eq!(db.tree_read(&path("log.txt")).unwrap(), "one\ntwo\n");
+        db.tree_append(&TreeScope::Personal, &path("log.txt"), "one\n")
+            .unwrap();
+        db.tree_append(&TreeScope::Personal, &path("log.txt"), "two\n")
+            .unwrap();
+        assert_eq!(
+            db.tree_read(&TreeScope::Personal, &path("log.txt"))
+                .unwrap(),
+            "one\ntwo\n"
+        );
     }
 
     #[test]
     fn str_replace_requires_unique_match() {
         let (_dir, db) = db();
         let file = path("n.md");
-        db.tree_write(&file, "cat dog cat").unwrap();
+        db.tree_write(&TreeScope::Personal, &file, "cat dog cat")
+            .unwrap();
         assert!(matches!(
-            db.tree_str_replace(&file, "cat", "fox"),
+            db.tree_str_replace(&TreeScope::Personal, &file, "cat", "fox"),
             Err(MemoryError::ReplaceNotUnique { occurrences: 2, .. })
         ));
-        db.tree_write(&file, "cat dog").unwrap();
-        db.tree_str_replace(&file, "cat", "fox").unwrap();
-        assert_eq!(db.tree_read(&file).unwrap(), "fox dog");
+        db.tree_write(&TreeScope::Personal, &file, "cat dog")
+            .unwrap();
+        db.tree_str_replace(&TreeScope::Personal, &file, "cat", "fox")
+            .unwrap();
+        assert_eq!(
+            db.tree_read(&TreeScope::Personal, &file).unwrap(),
+            "fox dog"
+        );
     }
 
     #[test]
     fn read_and_delete_of_missing_entry_are_not_found() {
         let (_dir, db) = db();
         let file = path("absent.md");
-        assert_eq!(db.tree_read(&file).unwrap_err().code(), "not_found");
-        assert_eq!(db.tree_delete(&file).unwrap_err().code(), "not_found");
         assert_eq!(
-            db.tree_str_replace(&file, "a", "b").unwrap_err().code(),
+            db.tree_read(&TreeScope::Personal, &file)
+                .unwrap_err()
+                .code(),
+            "not_found"
+        );
+        assert_eq!(
+            db.tree_delete(&TreeScope::Personal, &file)
+                .unwrap_err()
+                .code(),
+            "not_found"
+        );
+        assert_eq!(
+            db.tree_str_replace(&TreeScope::Personal, &file, "a", "b")
+                .unwrap_err()
+                .code(),
             "not_found"
         );
     }
@@ -514,10 +721,15 @@ mod tests {
     fn delete_removes_the_entry() {
         let (_dir, db) = db();
         let file = path("deep/nested/file.md");
-        db.tree_write(&file, "hi").unwrap();
-        db.tree_delete(&file).unwrap();
-        assert_eq!(db.tree_read(&file).unwrap_err().code(), "not_found");
-        assert!(db.tree_list(None).unwrap().is_empty());
+        db.tree_write(&TreeScope::Personal, &file, "hi").unwrap();
+        db.tree_delete(&TreeScope::Personal, &file).unwrap();
+        assert_eq!(
+            db.tree_read(&TreeScope::Personal, &file)
+                .unwrap_err()
+                .code(),
+            "not_found"
+        );
+        assert!(db.tree_list(&TreeScope::Personal, None).unwrap().is_empty());
     }
 
     #[test]
@@ -526,13 +738,21 @@ mod tests {
         let file = path("big.md");
         let huge = "x".repeat(MAX_CONTENT_BYTES + 1);
         assert_eq!(
-            db.tree_write(&file, &huge).unwrap_err().code(),
+            db.tree_write(&TreeScope::Personal, &file, &huge)
+                .unwrap_err()
+                .code(),
             "content_too_large"
         );
-        db.tree_write(&file, &"x".repeat(MAX_CONTENT_BYTES - 1))
-            .unwrap();
+        db.tree_write(
+            &TreeScope::Personal,
+            &file,
+            &"x".repeat(MAX_CONTENT_BYTES - 1),
+        )
+        .unwrap();
         assert_eq!(
-            db.tree_append(&file, "xx").unwrap_err().code(),
+            db.tree_append(&TreeScope::Personal, &file, "xx")
+                .unwrap_err()
+                .code(),
             "content_too_large"
         );
     }
@@ -540,10 +760,14 @@ mod tests {
     #[test]
     fn list_returns_sorted_entries_under_prefix() {
         let (_dir, db) = db();
-        db.tree_write(&path("a/x.md"), "x").unwrap();
-        db.tree_write(&path("a/y.md"), "y").unwrap();
-        db.tree_write(&path("ab.md"), "ab").unwrap();
-        db.tree_write(&path("b/z.md"), "z").unwrap();
+        db.tree_write(&TreeScope::Personal, &path("a/x.md"), "x")
+            .unwrap();
+        db.tree_write(&TreeScope::Personal, &path("a/y.md"), "y")
+            .unwrap();
+        db.tree_write(&TreeScope::Personal, &path("ab.md"), "ab")
+            .unwrap();
+        db.tree_write(&TreeScope::Personal, &path("b/z.md"), "z")
+            .unwrap();
         let all: Vec<String> = db
             .tree_list(None)
             .unwrap()
@@ -563,8 +787,9 @@ mod tests {
     #[test]
     fn list_reports_size_and_modified_seconds() {
         let (_dir, db) = db();
-        db.tree_write(&path("one.md"), "hello").unwrap();
-        let entries = db.tree_list(None).unwrap();
+        db.tree_write(&TreeScope::Personal, &path("one.md"), "hello")
+            .unwrap();
+        let entries = db.tree_list(&TreeScope::Personal, None).unwrap();
         assert_eq!(entries[0].size, 5);
         let now = i64::try_from(pa_ledger::now_millis() / 1000).unwrap();
         let modified = entries[0].modified_unix.expect("modified");
@@ -574,22 +799,40 @@ mod tests {
     #[test]
     fn search_finds_lines_across_entries() {
         let (_dir, db) = db();
-        db.tree_write(&path("one.md"), "line one\nmatch here\n")
-            .unwrap();
-        db.tree_write(&path("two.md"), "no hit\nalso a match\n")
-            .unwrap();
-        let hits = db.tree_search("match", 10).unwrap();
+        db.tree_write(
+            &TreeScope::Personal,
+            &path("one.md"),
+            "line one\nmatch here\n",
+        )
+        .unwrap();
+        db.tree_write(
+            &TreeScope::Personal,
+            &path("two.md"),
+            "no hit\nalso a match\n",
+        )
+        .unwrap();
+        let hits = db.tree_search(&TreeScope::Personal, "match", 10).unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].path, "one.md");
         assert_eq!(hits[0].line_number, 2);
-        assert_eq!(db.tree_search("match", 1).unwrap().len(), 1);
-        assert!(db.tree_search("", 10).unwrap().is_empty());
+        assert_eq!(
+            db.tree_search(&TreeScope::Personal, "match", 1)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            db.tree_search(&TreeScope::Personal, "", 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn row_key_title_and_owner_follow_the_contract() {
         let (_dir, db) = db();
-        db.tree_write(&path("notes/python/pandas.md"), "x").unwrap();
+        db.tree_write(&TreeScope::Personal, &path("notes/python/pandas.md"), "x")
+            .unwrap();
         let record = db
             .records()
             .unwrap()
@@ -605,12 +848,18 @@ mod tests {
     #[test]
     fn a_path_and_its_md_twin_are_refused_not_shared() {
         let (_dir, db) = db();
-        db.tree_write(&path("a.md"), "first").unwrap();
+        db.tree_write(&TreeScope::Personal, &path("a.md"), "first")
+            .unwrap();
         assert_eq!(
-            db.tree_write(&path("a"), "second").unwrap_err().code(),
+            db.tree_write(&TreeScope::Personal, &path("a"), "second")
+                .unwrap_err()
+                .code(),
             "io_error"
         );
-        assert_eq!(db.tree_read(&path("a.md")).unwrap(), "first");
+        assert_eq!(
+            db.tree_read(&TreeScope::Personal, &path("a.md")).unwrap(),
+            "first"
+        );
     }
 
     #[test]
@@ -621,8 +870,14 @@ mod tests {
         std::fs::write(personal.join("a").join("x.md"), "from file").unwrap();
         std::fs::write(personal.join("y.txt"), "plain").unwrap();
         assert_eq!(db.import_personal_files(&personal).unwrap(), 2);
-        assert_eq!(db.tree_read(&path("a/x.md")).unwrap(), "from file");
-        assert_eq!(db.tree_read(&path("y.txt")).unwrap(), "plain");
+        assert_eq!(
+            db.tree_read(&TreeScope::Personal, &path("a/x.md")).unwrap(),
+            "from file"
+        );
+        assert_eq!(
+            db.tree_read(&TreeScope::Personal, &path("y.txt")).unwrap(),
+            "plain"
+        );
         assert_eq!(
             std::fs::read_to_string(personal.join("a").join("x.md")).unwrap(),
             "from file"
@@ -630,7 +885,9 @@ mod tests {
         std::fs::write(personal.join("late.md"), "late").unwrap();
         assert_eq!(db.import_personal_files(&personal).unwrap(), 0);
         assert_eq!(
-            db.tree_read(&path("late.md")).unwrap_err().code(),
+            db.tree_read(&TreeScope::Personal, &path("late.md"))
+                .unwrap_err()
+                .code(),
             "not_found"
         );
     }
@@ -641,9 +898,13 @@ mod tests {
         let personal = dir.path().join("personal");
         std::fs::create_dir_all(&personal).unwrap();
         std::fs::write(personal.join("x.md"), "from file").unwrap();
-        db.tree_write(&path("x.md"), "from db").unwrap();
+        db.tree_write(&TreeScope::Personal, &path("x.md"), "from db")
+            .unwrap();
         assert_eq!(db.import_personal_files(&personal).unwrap(), 0);
-        assert_eq!(db.tree_read(&path("x.md")).unwrap(), "from db");
+        assert_eq!(
+            db.tree_read(&TreeScope::Personal, &path("x.md")).unwrap(),
+            "from db"
+        );
     }
 
     #[test]
@@ -652,5 +913,144 @@ mod tests {
         assert_eq!(unix_seconds(&stamp), Some(1_700_000_000));
         assert_eq!(unix_seconds(&pa_ledger::iso_from_millis(0)), Some(0));
         assert_eq!(unix_seconds("not a stamp"), None);
+    }
+
+    fn project(slug: &str) -> TreeScope {
+        TreeScope::Project(slug.to_string())
+    }
+
+    #[test]
+    fn project_scope_is_separate_from_personal() {
+        let (_dir, db) = db();
+        db.tree_write(&TreeScope::Personal, &path("shared.md"), "personal")
+            .unwrap();
+        db.tree_write(&project("-work-repo"), &path("shared.md"), "project")
+            .unwrap();
+        assert_eq!(
+            db.tree_read(&TreeScope::Personal, &path("shared.md"))
+                .unwrap(),
+            "personal"
+        );
+        assert_eq!(
+            db.tree_read(&project("-work-repo"), &path("shared.md"))
+                .unwrap(),
+            "project"
+        );
+        assert_eq!(
+            db.tree_read(&project("-other"), &path("shared.md"))
+                .unwrap_err()
+                .code(),
+            "not_found"
+        );
+        let listed: Vec<String> = db
+            .tree_list(&project("-work-repo"), None)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        assert_eq!(listed, vec!["shared.md"]);
+        let record = db.record("file:-work-repo/shared").unwrap().expect("row");
+        assert_eq!(record.source, Source::ProjectFile);
+        assert_eq!(record.owner, crate::record::Owner::Db);
+        assert_eq!(record.slug.as_deref(), Some("-work-repo"));
+    }
+
+    #[test]
+    fn import_project_files_imports_once_and_keeps_db_rows() {
+        let (dir, db) = db();
+        let memory = dir
+            .path()
+            .join("projects")
+            .join("-work-repo")
+            .join("memory");
+        std::fs::create_dir_all(memory.join("sub")).unwrap();
+        std::fs::write(memory.join("MEMORY.md"), "- [A](a.md) - hook\n").unwrap();
+        std::fs::write(memory.join("a.md"), "from file").unwrap();
+        std::fs::write(memory.join("sub").join("b.md"), "nested").unwrap();
+        std::fs::write(memory.join("kept.md"), "file body").unwrap();
+        db.tree_write(&project("-work-repo"), &path("kept.md"), "db body")
+            .unwrap();
+        assert_eq!(db.import_project_files("-work-repo", &memory).unwrap(), 3);
+        assert_eq!(
+            db.tree_read(&project("-work-repo"), &path("a.md")).unwrap(),
+            "from file"
+        );
+        assert_eq!(
+            db.tree_read(&project("-work-repo"), &path("sub/b.md"))
+                .unwrap(),
+            "nested"
+        );
+        assert_eq!(
+            db.tree_read(&project("-work-repo"), &path("kept.md"))
+                .unwrap(),
+            "db body"
+        );
+        assert_eq!(
+            db.project_index("-work-repo").unwrap().as_deref(),
+            Some("- [A](a.md) - hook\n")
+        );
+        assert_eq!(
+            std::fs::read_to_string(memory.join("a.md")).unwrap(),
+            "from file"
+        );
+        std::fs::write(memory.join("late.md"), "late").unwrap();
+        assert_eq!(db.import_project_files("-work-repo", &memory).unwrap(), 0);
+        assert_eq!(
+            db.tree_read(&project("-work-repo"), &path("late.md"))
+                .unwrap_err()
+                .code(),
+            "not_found"
+        );
+        assert_eq!(db.project_index("-other").unwrap(), None);
+    }
+
+    #[test]
+    fn a_mirror_row_gives_way_to_the_imported_file() {
+        let (dir, db) = db();
+        let memory = dir.path().join("memory");
+        std::fs::create_dir_all(&memory).unwrap();
+        std::fs::write(memory.join("x.md"), "imported").unwrap();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO memories (key, source, owner, origin, slug, title, content, path, updated_at) \
+                 VALUES ('file:-p/x', 'file', 'mirror', '/origin/x.md', '-p', 'x', 'mirror body', 'x.md', \
+                 '2020-01-01T00:00:00.000Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db.tree_read(&project("-p"), &path("x.md"))
+                .unwrap_err()
+                .code(),
+            "not_found"
+        );
+        assert_eq!(db.import_project_files("-p", &memory).unwrap(), 1);
+        let record = db.record("file:-p/x").unwrap().expect("row");
+        assert_eq!(record.owner, crate::record::Owner::Db);
+        assert_eq!(record.origin, "db");
+        assert_eq!(record.content, "imported");
+    }
+
+    #[test]
+    fn a_write_takes_over_a_mirror_row_at_its_key() {
+        let (_dir, db) = db();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO memories (key, source, owner, origin, slug, title, content, path, updated_at) \
+                 VALUES ('file:-p/y', 'file', 'mirror', '/origin/y.md', '-p', 'y', 'mirror body', 'y.md', \
+                 '2020-01-01T00:00:00.000Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        db.tree_write(&project("-p"), &path("y.md"), "db body")
+            .unwrap();
+        let record = db.record("file:-p/y").unwrap().expect("row");
+        assert_eq!(record.owner, crate::record::Owner::Db);
+        assert_eq!(record.origin, "db");
+        assert_eq!(record.content, "db body");
     }
 }

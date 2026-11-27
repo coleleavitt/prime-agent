@@ -3,7 +3,9 @@
 //! sends `memory.<op>` and the handler returns the op's payload. A
 //! `MemoryError` comes back as `{"error": <message>, "code": <stable>}`
 //! for the kernel to raise as `ValueError`; an I/O panic stays an
-//! infrastructure error (`RuntimeError`).
+//! infrastructure error (`RuntimeError`). Each request names its tree with
+//! an optional `scope`: `"personal"` (the default) is the personal tree,
+//! `"project"` the session's auto-memory directory when it has one.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,42 +31,100 @@ pub const MEMORY_HOST_REQUESTS: &[&str] = &[
 const DEFAULT_SEARCH_LIMIT: usize = 100;
 const MAX_SEARCH_LIMIT: usize = 500;
 
-/// Register the `memory.*` handlers against `store` (one per session).
-pub fn register_host_handlers(handlers: &mut HostRequestHandlers, root: PathBuf) {
-    let store = Arc::new(LocalStore::new(root));
+/// The stores one session's requests address: the personal tree, and the
+/// project's auto-memory directory when the session has one.
+struct MemoryStores {
+    personal: LocalStore,
+    project: Option<LocalStore>,
+}
+
+impl MemoryStores {
+    fn new(personal_root: PathBuf, project_root: Option<PathBuf>) -> Self {
+        Self {
+            personal: LocalStore::new(personal_root),
+            project: project_root.map(LocalStore::new),
+        }
+    }
+
+    /// The store the request's `scope` names. An absent or null scope is
+    /// `"personal"`; a project request without a project root, and any
+    /// other scope, are refused as `invalid_scope`.
+    fn resolve(&self, data: &Value) -> Result<&LocalStore, MemoryError> {
+        let scope = match data.get("scope") {
+            None | Some(Value::Null) => "personal",
+            Some(Value::String(name)) => name.as_str(),
+            Some(other) => {
+                return Err(MemoryError::InvalidScope {
+                    reason: format!("scope must be a string, got {other}"),
+                });
+            }
+        };
+        match scope {
+            "personal" => Ok(&self.personal),
+            "project" => self
+                .project
+                .as_ref()
+                .ok_or_else(|| MemoryError::InvalidScope {
+                    reason: "this session has no project memory".to_string(),
+                }),
+            other => Err(MemoryError::InvalidScope {
+                reason: format!("`{other}` is not a scope; use \"personal\" or \"project\""),
+            }),
+        }
+    }
+}
+
+/// Register the `memory.*` handlers: the personal tree at `personal_root`,
+/// and the project scope at `project_root` when the session has one.
+pub fn register_host_handlers(
+    handlers: &mut HostRequestHandlers,
+    personal_root: PathBuf,
+    project_root: Option<PathBuf>,
+) {
+    let stores = Arc::new(MemoryStores::new(personal_root, project_root));
     for &name in MEMORY_HOST_REQUESTS {
-        let store = store.clone();
+        let stores = stores.clone();
         handlers.register(
             name,
             host_handler(move |payload| {
-                let store = store.clone();
+                let stores = stores.clone();
                 async move {
-                    tokio::task::spawn_blocking(move || dispatch(name, &store, &payload)).await?
+                    tokio::task::spawn_blocking(move || dispatch(name, &stores, &payload)).await?
                 }
             }),
         );
     }
 }
 
+/// One operation on the store a request's scope names.
+type Operation = fn(&LocalStore, &Value) -> Result<Value, MemoryError>;
+
+fn operation(request: &str) -> Option<Operation> {
+    match request {
+        "memory.read" => Some(read),
+        "memory.write" => Some(write),
+        "memory.append" => Some(append),
+        "memory.str_replace" => Some(str_replace),
+        "memory.delete" => Some(delete),
+        "memory.list" => Some(list),
+        "memory.search" => Some(search),
+        _ => None,
+    }
+}
+
 fn dispatch(
     request: &str,
-    store: &LocalStore,
+    stores: &MemoryStores,
     payload: &HostRequestPayload,
 ) -> anyhow::Result<Value> {
-    let outcome = match request {
-        "memory.read" => read(store, &payload.data),
-        "memory.write" => write(store, &payload.data),
-        "memory.append" => append(store, &payload.data),
-        "memory.str_replace" => str_replace(store, &payload.data),
-        "memory.delete" => delete(store, &payload.data),
-        "memory.list" => list(store, &payload.data),
-        "memory.search" => search(store, &payload.data),
-        other => {
-            return Err(anyhow::anyhow!(
-                "memory host request: unknown operation `{other}`"
-            ));
-        }
+    let Some(operation) = operation(request) else {
+        return Err(anyhow::anyhow!(
+            "memory host request: unknown operation `{request}`"
+        ));
     };
+    let outcome = stores
+        .resolve(&payload.data)
+        .and_then(|store| operation(store, &payload.data));
     match outcome {
         Ok(value) => Ok(value),
         Err(error) => Ok(json!({
@@ -175,6 +235,19 @@ mod tests {
         (dir, store)
     }
 
+    /// Stores over two fresh directories: the personal tree and the project
+    /// scope (`project` is `None` when the session has no project memory).
+    fn stores(project: bool) -> (tempfile::TempDir, MemoryStores) {
+        let dir = tempfile::tempdir().unwrap();
+        let personal = dir.path().join("personal");
+        let project_root = project.then(|| dir.path().join("project"));
+        (dir, MemoryStores::new(personal, project_root))
+    }
+
+    fn payload(data: Value) -> HostRequestPayload {
+        HostRequestPayload { data }
+    }
+
     #[test]
     fn write_then_read_through_the_json_surface() {
         let (_root, store) = env();
@@ -186,13 +259,11 @@ mod tests {
 
     #[test]
     fn invalid_path_surfaces_the_stable_code() {
-        let (_root, store) = env();
+        let (_root, stores) = stores(false);
         let outcome = dispatch(
             "memory.write",
-            &store,
-            &HostRequestPayload {
-                data: json!({"path": "../escape", "content": "x"}),
-            },
+            &stores,
+            &payload(json!({"path": "../escape", "content": "x"})),
         )
         .unwrap();
         assert_eq!(outcome["code"], json!("invalid_path"));
@@ -200,12 +271,8 @@ mod tests {
 
     #[test]
     fn unknown_op_is_an_infra_error() {
-        let (_root, store) = env();
-        let outcome = dispatch(
-            "memory.unknown",
-            &store,
-            &HostRequestPayload { data: json!({}) },
-        );
+        let (_root, stores) = stores(false);
+        let outcome = dispatch("memory.unknown", &stores, &payload(json!({})));
         assert!(outcome.is_err());
     }
 
@@ -234,5 +301,85 @@ mod tests {
         let reply = search(&store, &json!({"query": "line a"})).unwrap();
         let hits = reply["hits"].as_array().unwrap();
         assert_eq!(hits.len(), 2);
+    }
+
+    #[test]
+    fn a_missing_scope_is_the_personal_tree() {
+        let (_root, stores) = stores(true);
+        dispatch(
+            "memory.write",
+            &stores,
+            &payload(json!({"path": "p.md", "content": "personal"})),
+        )
+        .unwrap();
+        assert!(stores.personal.root().join("p.md").is_file());
+        let explicit = dispatch(
+            "memory.read",
+            &stores,
+            &payload(json!({"path": "p.md", "scope": "personal"})),
+        )
+        .unwrap();
+        assert_eq!(explicit["content"], json!("personal"));
+    }
+
+    #[test]
+    fn a_project_scope_writes_the_project_root_only() {
+        let (_root, stores) = stores(true);
+        let reply = dispatch(
+            "memory.write",
+            &stores,
+            &payload(json!({"path": "MEMORY.md", "content": "- index\n", "scope": "project"})),
+        )
+        .unwrap();
+        assert_eq!(reply["bytes"], json!(8));
+        let project = stores.project.as_ref().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(project.root().join("MEMORY.md")).unwrap(),
+            "- index\n"
+        );
+        assert!(!stores.personal.root().join("MEMORY.md").exists());
+    }
+
+    #[test]
+    fn a_project_request_without_a_project_root_is_invalid_scope() {
+        let (_root, stores) = stores(false);
+        let outcome = dispatch(
+            "memory.list",
+            &stores,
+            &payload(json!({"scope": "project"})),
+        )
+        .unwrap();
+        assert_eq!(outcome["code"], json!("invalid_scope"));
+    }
+
+    #[test]
+    fn an_unknown_scope_string_is_invalid_scope() {
+        let (_root, stores) = stores(true);
+        for data in [json!({"scope": "team"}), json!({"scope": 3})] {
+            let outcome = dispatch("memory.read", &stores, &payload(data)).unwrap();
+            assert_eq!(outcome["code"], json!("invalid_scope"));
+        }
+    }
+
+    #[test]
+    fn missing_entry_surfaces_not_found_as_a_reply() {
+        let (_root, stores) = stores(false);
+        let outcome = dispatch(
+            "memory.read",
+            &stores,
+            &payload(json!({"path": "absent.md"})),
+        )
+        .unwrap();
+        assert_eq!(outcome["code"], json!("not_found"));
+    }
+
+    #[test]
+    fn every_request_name_is_registered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut handlers = HostRequestHandlers::new();
+        register_host_handlers(&mut handlers, dir.path().join("personal"), None);
+        for name in MEMORY_HOST_REQUESTS {
+            assert!(handlers.get(name).is_some(), "{name}");
+        }
     }
 }
