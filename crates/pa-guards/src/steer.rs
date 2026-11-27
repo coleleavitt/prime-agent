@@ -88,6 +88,9 @@ pub(crate) struct Cell<'a> {
     pub(crate) writes: &'a [String],
     /// The session's working directory (the project).
     pub(crate) project: &'a Path,
+    /// The user turned the grep guard off (`PI_BASH_ALLOW_GREP`), so a
+    /// structural grep earns no reminder.
+    pub(crate) grep_guard_off: bool,
 }
 
 /// Shell words of `segment`, with single and double quotes and backslash
@@ -408,20 +411,22 @@ pub(crate) fn detect(cell: &Cell<'_>) -> Vec<Reminder> {
     let subprocesses = subprocess_commands(cell.code);
     let ran = bash_commands(cell.commands);
 
-    if let Some(pattern) = first_structural_grep(&subprocesses) {
-        out.push(reminder(
-            Steer::Codeflow,
-            format!(
-                "Reminder: this cell grepped project source for the code structure `{pattern}` through subprocess, which skips the bash() guards. {STRUCTURAL_TOOLS}"
-            ),
-        ));
-    } else if let Some(pattern) = first_structural_grep(&ran) {
-        out.push(reminder(
-            Steer::Codeflow,
-            format!(
-                "Reminder: this cell ran the structural grep `{pattern}` past the grep guard (allow_grep=True is for strings, log text and config keys). {STRUCTURAL_TOOLS}"
-            ),
-        ));
+    if !cell.grep_guard_off {
+        if let Some(pattern) = first_structural_grep(&subprocesses) {
+            out.push(reminder(
+                Steer::Codeflow,
+                format!(
+                    "Reminder: this cell grepped project source for the code structure `{pattern}` through subprocess, which skips the bash() guards. {STRUCTURAL_TOOLS}"
+                ),
+            ));
+        } else if let Some(pattern) = first_structural_grep(&ran) {
+            out.push(reminder(
+                Steer::Codeflow,
+                format!(
+                    "Reminder: this cell ran the structural grep `{pattern}` past the grep guard (allow_grep=True is for strings, log text and config keys). {STRUCTURAL_TOOLS}"
+                ),
+            ));
+        }
     }
 
     let fetched = http_client().is_match(cell.code)
@@ -568,6 +573,7 @@ mod tests {
             output,
             writes,
             project: Path::new("/work/repo"),
+            grep_guard_off: false,
         }
     }
 
@@ -616,6 +622,16 @@ mod tests {
         );
         let plain = strings(&["rg -n 'TODO' crates/"]);
         assert!(detect(&cell("await bash(cmd, allow_grep=True)", &plain, "", &[])).is_empty());
+        let off = Cell {
+            grep_guard_off: true,
+            ..cell(
+                "subprocess.run(['rg', '-n', 'fn send_now', 'crates/'])",
+                &allowed,
+                "",
+                &[],
+            )
+        };
+        assert!(detect(&off).is_empty());
     }
 
     #[test]

@@ -121,8 +121,16 @@ fn extra_tools_let_their_capability_through() {
 async fn the_gate_defers_what_it_allows_to_the_inner_gate() {
     struct RefuseCollect;
     impl HostRequestPolicy for RefuseCollect {
-        fn review(&self, request_type: &str, _data: &Value) -> GateFuture<Option<String>> {
-            let verdict = (request_type == "rlm.collect").then(|| "inner".to_string());
+        fn review_updating(
+            &self,
+            request_type: &str,
+            _data: &Value,
+        ) -> GateFuture<Result<Option<Value>, String>> {
+            let verdict = match request_type {
+                "rlm.collect" => Err("inner".to_string()),
+                "rlm.run" => Ok(Some(json!({ "rewritten": true }))),
+                _ => Ok(None),
+            };
             Box::pin(async move { verdict })
         }
 
@@ -142,6 +150,11 @@ async fn the_gate_defers_what_it_allows_to_the_inner_gate() {
     );
     assert!(gate.review("bash.run", &Value::Null).await.is_some());
     assert_eq!(gate.review("rlm.run", &Value::Null).await, None);
+    // The inner gate's rewrite reaches the handler.
+    assert_eq!(
+        gate.review_updating("rlm.run", &Value::Null).await,
+        Ok(Some(json!({ "rewritten": true })))
+    );
 }
 
 #[test]

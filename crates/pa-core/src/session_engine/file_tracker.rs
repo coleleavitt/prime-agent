@@ -64,6 +64,9 @@ struct TrackerState {
     /// Least recently touched first.
     order: VecDeque<PathBuf>,
     noted_rereads: HashSet<PathBuf>,
+    /// What a boundary found but the caller did not render (the per-row
+    /// caps): reported first at the next boundary, so nothing is lost.
+    carried: FileNotes,
 }
 
 impl TrackerState {
@@ -158,7 +161,7 @@ impl FileReadTracker {
     /// file I/O: run it off the async runtime.
     pub fn boundary(&self) -> FileNotes {
         let pending = std::mem::take(&mut self.lock().pending);
-        let mut notes = FileNotes::default();
+        let mut notes = std::mem::take(&mut self.lock().carried);
         for access in pending {
             self.record_access(&access, &mut notes);
         }
@@ -206,7 +209,20 @@ impl FileReadTracker {
                 *slot = current;
             }
         }
+        notes.changed = dedupe_changed(notes.changed);
         notes
+    }
+
+    /// Hand back what a boundary found but was not rendered (the rest past a
+    /// row's caps). The next boundary reports it first. Its records were
+    /// already refreshed, so a deferred change would otherwise be lost.
+    pub fn defer(&self, rest: FileNotes) {
+        if rest.changed.is_empty() && rest.rereads.is_empty() {
+            return;
+        }
+        let mut state = self.lock();
+        state.carried.changed.extend(rest.changed);
+        state.carried.rereads.extend(rest.rereads);
     }
 
     fn record_access(&self, access: &KernelFileAccess, notes: &mut FileNotes) {
@@ -234,6 +250,18 @@ impl FileReadTracker {
             state.touch(path, record);
         }
     }
+}
+
+/// Keep one entry per path, the last one (the freshest snippet).
+fn dedupe_changed(changed: Vec<ChangedFile>) -> Vec<ChangedFile> {
+    let mut seen = HashSet::new();
+    let mut kept: Vec<ChangedFile> = changed
+        .into_iter()
+        .rev()
+        .filter(|file| seen.insert(file.path.clone()))
+        .collect();
+    kept.reverse();
+    kept
 }
 
 /// The lines of `new` around its change from `old`, numbered like `cat -n`;
@@ -377,6 +405,37 @@ mod tests {
         std::fs::remove_file(&text).unwrap();
         assert_eq!(tracker.boundary(), FileNotes::default());
         assert_eq!(tracker.tracked_count(), 0);
+    }
+
+    #[test]
+    fn a_change_deferred_past_a_row_cap_is_reported_at_the_next_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = (0..3)
+            .map(|index| dir.path().join(format!("f{index}.txt")))
+            .collect();
+        for path in &paths {
+            std::fs::write(path, "old\n").unwrap();
+        }
+        let tracker = FileReadTracker::new();
+        tracker.queue(KernelFileAccess {
+            reads: paths.clone(),
+            writes: Vec::new(),
+        });
+        tracker.boundary();
+        for path in &paths {
+            rewrite(path, "new\n");
+        }
+        let mut notes = tracker.boundary();
+        assert_eq!(notes.changed.len(), 3);
+        // A row renders one file and defers the other two.
+        let rest = notes.changed.split_off(1);
+        tracker.defer(FileNotes {
+            changed: rest.clone(),
+            rereads: Vec::new(),
+        });
+        let next = tracker.boundary();
+        assert_eq!(next.changed, rest, "deferred changes come back, in order");
+        assert_eq!(tracker.boundary(), FileNotes::default(), "reported once");
     }
 
     #[test]

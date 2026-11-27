@@ -952,15 +952,22 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     >::new()));
     let on_restore = {
         let boot_notice_rows = std::sync::Arc::clone(&boot_notice_rows);
+        let log_session_id = session_id.clone();
         Some(std::sync::Arc::new(
             move |result: &crate::kernel::state_snapshot::RestoreResult| {
                 // Only a genuine revive fires the notice (the provisioner
                 // suppresses the callback when no snapshot existed).
-                let row = super::state_restore_notice::notice_message(result);
-                boot_notice_rows
+                let mut rows = boot_notice_rows
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(row);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let replaced = super::state_restore_notice::park_notice(&mut rows, result);
+                tracing::info!(
+                    session_id = %log_session_id,
+                    pending_rows = rows.len(),
+                    replaced_earlier = replaced,
+                    restored = result.restored.len(),
+                    "kernel.restore_notice.parked"
+                );
             },
         ) as crate::kernel::provisioner::RestoreCallback)
     };
@@ -978,6 +985,27 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
             },
         )
             as crate::kernel::provisioner::UnavailableSkillsCallback)
+    };
+    // A tool result that reports the revive itself withdraws the parked row.
+    let withdraw_restore_row = {
+        let boot_notice_rows = std::sync::Arc::clone(&boot_notice_rows);
+        let log_session_id = session_id.clone();
+        std::sync::Arc::new(move || {
+            let mut rows = boot_notice_rows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let before = rows.len();
+            rows.retain(|row| {
+                row.custom_type != super::state_restore_notice::IPYTHON_STATE_RESTORED_CUSTOM_TYPE
+            });
+            let removed = before - rows.len();
+            tracing::info!(
+                session_id = %log_session_id,
+                removed,
+                "kernel.restore_notice.withdrawn"
+            );
+            removed > 0
+        }) as crate::kernel::provisioner::RestoreWithdraw
     };
     // Last, so the gate wraps every registered handler it names.
     super::plan_mode::gate_host_requests(&mut handlers, &plan_mode);
@@ -1046,6 +1074,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         },
     );
     wiring.factory_python.bind(&provisioner);
+    provisioner.set_restore_withdraw(withdraw_restore_row);
     let mut tools = config.tools.clone();
     if !tools.iter().any(|tool| tool.name() == PYTHON_TOOL_NAME) {
         let definition = crate::tools::ipython::create_ipython_tool_definition(
@@ -1533,6 +1562,7 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         feature_context: Arc::clone(&feature_context),
         feature_notes: feature_notes.clone(),
         ultracode: Arc::clone(&ultracode),
+        pending_next_turn_rows: Arc::clone(&boot_notice_rows),
     });
     // TS `_startRlmChildRun`'s spawn anchor: the `rlm.spawn` host handler
     // names the parent's in-flight turn through this weak seam (the

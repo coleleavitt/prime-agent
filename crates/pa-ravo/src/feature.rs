@@ -389,6 +389,19 @@ impl SessionFeature for RavoFeature {
         vec![RAVO_SKILL]
     }
 
+    /// A finished session frees the books only its own turns use: none was
+    /// ever removed, so a long-running daemon kept every session's requester
+    /// and trigger sets for its lifetime. The regressions, agent dir and
+    /// refine count stay: the session's final ledger flush may still read
+    /// them, and they empty as that flush lands.
+    fn on_session_end(&self, context: &Arc<SessionFeatureContext>, _reason: &str) {
+        let session_id = context.session_id.as_str();
+        lock(&self.inner.requesters).remove(session_id);
+        lock(&self.inner.triggered).remove(session_id);
+        lock(&self.inner.parked).remove(session_id);
+        lock(&self.inner.live_triggers).remove(session_id);
+    }
+
     /// The bundled skill only where its `ravo.*` requests register
     /// ([`crate::ravo_run_allowed`]; TS `_modelVisibleSkills`).
     fn session_skill_visible(&self, context: &SessionFeatureContext, skill_name: &str) -> bool {

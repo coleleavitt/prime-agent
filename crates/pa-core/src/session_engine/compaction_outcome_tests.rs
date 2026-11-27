@@ -185,10 +185,11 @@ async fn record_survives_a_failed_disk_write() {
     );
 }
 
-/// The subscriber arm never fails the run for a write error: the session
-/// retains the row and the error only logs.
+/// A message row whose journal write fails stays in the live index but fails
+/// the run: the turn must not carry on over a journal that lost the row (an
+/// assistant toolCall with no toolResult row, observed on ENOSPC).
 #[tokio::test]
-async fn message_end_persist_failure_retains_the_row_and_swallows() {
+async fn message_end_persist_failure_retains_the_row_and_fails_the_run() {
     let tmp = tempfile::tempdir().unwrap();
     let sessions = tmp.path().join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
@@ -207,7 +208,7 @@ async fn message_end_persist_failure_retains_the_row_and_swallows() {
         .len();
     let delivered = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     let pre_synced_replies = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
-    persist_event(
+    let error = persist_event(
         &session.session,
         &delivered,
         &pre_synced_replies,
@@ -217,7 +218,11 @@ async fn message_end_persist_failure_retains_the_row_and_swallows() {
         },
     )
     .await
-    .expect("a failed disk write must not fail the event queue");
+    .expect_err("a failed journal append must fail the run");
+    assert!(
+        error.to_string().contains("session journal append failed"),
+        "the failure names the journal: {error}"
+    );
     let guard = session.session.lock().await;
     let entries = guard.get_all_entries().to_vec();
     drop(guard);

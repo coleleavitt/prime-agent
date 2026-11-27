@@ -252,13 +252,17 @@ struct CoordinatorGate {
 type GateFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 impl HostRequestPolicy for CoordinatorGate {
-    fn review(&self, request_type: &str, data: &Value) -> GateFuture<Option<String>> {
+    fn review_updating(
+        &self,
+        request_type: &str,
+        data: &Value,
+    ) -> GateFuture<Result<Option<Value>, String>> {
         if let Some(reason) = coordinator_refusal(&self.config, request_type, data) {
-            return Box::pin(async move { Some(reason) });
+            return Box::pin(async move { Err(reason) });
         }
         match &self.inner {
-            Some(inner) => inner.review(request_type, data),
-            None => Box::pin(async { None }),
+            Some(inner) => inner.review_updating(request_type, data),
+            None => Box::pin(async { Ok(None) }),
         }
     }
 

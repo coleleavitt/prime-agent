@@ -145,7 +145,7 @@
       "result": {
         "ok": true,
         "isError": false,
-        "outputText": "<ipython_kernel_reset>\nThe Python kernel was restarted after a previous interrupted cell kept running. Variables, imports, async tasks, and open resources from before the restart are no longer available; recreate them before using them.\n</ipython_kernel_reset>\n\nafter restart\n"
+        "outputText": "<ipython_kernel_reset>\nThe Python kernel was restarted after a previous interrupted cell kept running. Imports, live handles, async tasks, and open resources from before the restart are gone; recreate them before using them.\n</ipython_kernel_reset>\n<ipython_state_restored>\nNo state snapshot was revived; recreate the variables you need.\n</ipython_state_restored>\n\nafter restart\n"
       }
     }
   ]

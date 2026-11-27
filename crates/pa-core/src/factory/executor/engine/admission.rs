@@ -442,20 +442,37 @@ impl Inner {
         if stopped {
             // stop() ran while the spawn was in flight: its cancellation
             // pass could not see this child, so retract it here.
-            self.retract_admission(cell, slot).await;
+            self.retract_admission(cell, slot, redrive).await;
             return Admission::Stopped;
         }
         Admission::Admitted
     }
 
     /// Cancel an admission that landed after the run left `running`.
-    async fn retract_admission(&self, cell: &Arc<RunCell>, slot: Slot) {
+    ///
+    /// A run that was paused (not stopped) meanwhile resumes later: the
+    /// retracted instance goes back to the queue with its attempt unspent
+    /// (a re-driven admission never spent one), so the resume admits it
+    /// again instead of leaving its entry running with nothing to run.
+    async fn retract_admission(&self, cell: &Arc<RunCell>, slot: Slot, redrive: bool) {
         let child_id =
             cell.with(|run| run.slot_instance(slot).child_id.clone().unwrap_or_default());
         let deleted = self.children.delete(child_id.clone()).await;
         cell.with(|run| {
             record_cancellation(run, slot, &child_id, deleted.err());
-            run.slot_instance(slot).status = Status::Cancelled;
+            let paused = run.state == RunState::Paused;
+            let instance = run.slot_instance(slot);
+            if paused {
+                if !redrive {
+                    instance.attempt = instance.attempt.saturating_sub(1);
+                }
+                instance.child_id = None;
+                instance.spawned_at = None;
+                instance.status = Status::Pending;
+            } else {
+                instance.status = Status::Cancelled;
+            }
+            run.touch();
         });
     }
 }

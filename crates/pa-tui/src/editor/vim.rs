@@ -10,6 +10,10 @@
 use super::text_utils::decode_printable;
 use super::{Editor, EditorEvent};
 
+/// The largest count a NORMAL-mode prefix or operator multiplier reaches: a count past it cannot
+/// overflow and cannot make a repeat allocate or loop without bound.
+const MAX_VIM_COUNT: usize = 10_000;
+
 /// The vim mode the editor is in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VimMode {
@@ -290,12 +294,19 @@ impl Editor {
         if let Some(digit) = key.to_digit(10)
             && (digit != 0 || vim.count.is_some())
         {
-            vim.count = Some(vim.count.unwrap_or(0) * 10 + digit as usize);
+            vim.count = Some(
+                vim.count
+                    .unwrap_or(0)
+                    .saturating_mul(10)
+                    .saturating_add(digit as usize)
+                    .min(MAX_VIM_COUNT),
+            );
             return;
         }
         let count = vim.count.take().unwrap_or(1);
         if let Some((operator, operator_count)) = vim.operator.take() {
-            self.vim_operator(operator, count * operator_count, key);
+            let total = count.saturating_mul(operator_count).min(MAX_VIM_COUNT);
+            self.vim_operator(operator, total, key);
             return;
         }
         match key {
@@ -580,6 +591,20 @@ mod tests {
             editor.cursor_col,
             editor.vim_mode(),
         )
+    }
+
+    #[test]
+    fn counts_saturate_at_the_cap_instead_of_overflowing() {
+        let mut e = editor("abc");
+        keys(&mut e, "<esc>");
+        keys(&mut e, "99999999999999999999999999");
+        assert_eq!(
+            e.vim.as_ref().and_then(|vim| vim.count),
+            Some(MAX_VIM_COUNT)
+        );
+        keys(&mut e, "d");
+        keys(&mut e, "99999999999999999999d");
+        assert!(e.vim.as_ref().is_some_and(|vim| vim.operator.is_none()));
     }
 
     #[test]

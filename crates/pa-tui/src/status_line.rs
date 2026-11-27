@@ -275,14 +275,22 @@ async fn run_command(command: &str, input: &str, cwd: &std::path::Path) -> Optio
         .kill_on_drop(true)
         .spawn()
         .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A command that never reads stdin closes it early: not an error.
-        let _ = stdin.write_all(input.as_bytes()).await;
-    }
-    let output = tokio::time::timeout(RUN_TIMEOUT, child.wait_with_output())
-        .await
-        .ok()?
-        .ok()?;
+    let stdin = child.stdin.take();
+    // The payload is written under the same timeout as the wait, and stdout is drained while it
+    // is written: a command that never reads a payload past the pipe buffer ends at the timeout.
+    let output = tokio::time::timeout(RUN_TIMEOUT, async {
+        let write = async {
+            if let Some(mut stdin) = stdin {
+                // A command that never reads stdin closes it early: not an error.
+                let _ = stdin.write_all(input.as_bytes()).await;
+            }
+        };
+        let ((), output) = tokio::join!(write, child.wait_with_output());
+        output
+    })
+    .await
+    .ok()?
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -485,6 +493,17 @@ mod tests {
             output_style: "Explanatory".to_string(),
             started,
         }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_never_reads_a_large_payload_ends_at_the_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = "x".repeat(1 << 20);
+        let run = run_command("exec sleep 30", &payload, dir.path());
+        let result = tokio::time::timeout(Duration::from_secs(30), run)
+            .await
+            .expect("the run must end at its own timeout, not hang on stdin");
+        assert_eq!(result, None);
     }
 
     #[tokio::test]

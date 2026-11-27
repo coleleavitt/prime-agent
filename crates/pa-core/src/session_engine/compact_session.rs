@@ -536,7 +536,7 @@ pub(crate) async fn summarize_attempt(
     // history call. A split with no summarizable history stands in "No prior history.".
     // The summary calls run with their own prompt prefix, so on the session model they
     // can never hit the cached prefix — route them to the auxiliary model when its window fits.
-    let (model, api_key, summary_headers) = match options.auxiliary {
+    let (model, api_key, summary_headers, routed_aux) = match options.auxiliary {
         Some(context) => {
             let required = estimate_summary_request_tokens(
                 &attempt.history,
@@ -570,10 +570,69 @@ pub(crate) async fn summarize_attempt(
                     options.api_key.clone(),
                 )
             });
-            (routed.model, routed.api_key, routed.headers)
+            let differs = routed.model.provider != options.model.provider
+                || routed.model.id != options.model.id;
+            (routed.model, routed.api_key, routed.headers, differs)
         }
-        None => (options.model.clone(), options.api_key.clone(), None),
+        None => (options.model.clone(), options.api_key.clone(), None, false),
     };
+    let first = summarize_on_model(attempt, options, bill, &model, api_key, summary_headers).await;
+    // A routed summarizer the provider does not serve (a stale catalog row: 404,
+    // model not found) must not fail the compaction: retry once on the session
+    // model, which the conversation itself runs on.
+    match first {
+        Err(error) if routed_aux && is_model_unavailable(&error) => {
+            tracing::warn!(
+                routed = %format!("{}/{}", model.provider, model.id),
+                session = %format!("{}/{}", options.model.provider, options.model.id),
+                "auxiliary summarizer model unavailable ({error:#}); retrying compaction on the session model"
+            );
+            super::compaction_trace::trace(
+                "compact.summarizer_model_fallback",
+                &serde_json::Value::Null,
+            );
+            let (fallback_key, fallback_headers) = match options.auxiliary {
+                Some(context) => {
+                    let fallback = super::auxiliary_model::session_fallback_with_headers(
+                        context,
+                        &options.model,
+                        options.api_key.clone(),
+                    );
+                    (fallback.api_key, fallback.headers)
+                }
+                None => (options.api_key.clone(), None),
+            };
+            summarize_on_model(
+                attempt,
+                options,
+                bill,
+                &options.model,
+                fallback_key,
+                fallback_headers,
+            )
+            .await
+        }
+        other => other,
+    }
+}
+
+/// Whether a summarizer failure says the model is not served (HTTP 404 or a
+/// "not found" body), as opposed to a transient or content failure.
+pub(crate) fn is_model_unavailable(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}").to_lowercase();
+    text.contains("model_not_found")
+        || (text.contains("model") && (text.contains("404") || text.contains("not found")))
+}
+
+/// The summarizer calls on one resolved model.
+async fn summarize_on_model(
+    attempt: &CompactionAttempt,
+    options: &CompactOptions<'_>,
+    bill: &SummaryBill,
+    model: &pa_types::ai::Model,
+    api_key: Option<String>,
+    summary_headers: Option<std::collections::BTreeMap<String, String>>,
+) -> anyhow::Result<PreparedCompaction> {
     let history_max_tokens = history_summary_completion_budget(options.settings.reserve_tokens);
     let turn_prefix_max_tokens =
         turn_prefix_summary_completion_budget(options.settings.reserve_tokens);
@@ -610,7 +669,7 @@ pub(crate) async fn summarize_attempt(
             attempt,
             options,
             bill,
-            &model,
+            model,
             api_key.clone(),
             summary_headers.clone(),
             history_max_tokens,
@@ -630,7 +689,7 @@ pub(crate) async fn summarize_attempt(
             bill,
             attempt.semantic_compaction.as_ref(),
             summary_headers.clone(),
-            &model,
+            model,
             &attempt.session_id,
             api_key.clone(),
             history_max_tokens,
@@ -655,7 +714,7 @@ pub(crate) async fn summarize_attempt(
             bill,
             attempt.semantic_compaction.as_ref(),
             summary_headers.clone(),
-            &model,
+            model,
             &attempt.session_id,
             api_key.clone(),
             turn_prefix_max_tokens,

@@ -880,3 +880,19 @@ async fn a_closed_client_releases_its_parked_wait_slot() {
     }
     connection.abort();
 }
+
+/// The stop pass flips `shutting_down` before it tells each worker to shut
+/// down; a worker's child-close cascade (`rlmCloseReason`) must still reach
+/// the supervisor, while a plain client kill is refused.
+#[test]
+fn the_shutdown_gate_admits_only_child_close_kills() {
+    let kill = |rest: serde_json::Map<String, Value>| DaemonCommand::Kill {
+        id: None,
+        active_session_id: "child".to_string(),
+        rest,
+    };
+    let mut marked = serde_json::Map::new();
+    marked.insert("rlmCloseReason".to_string(), json!("shutdown"));
+    assert!(is_child_close_cascade(&kill(marked)));
+    assert!(!is_child_close_cascade(&kill(serde_json::Map::new())));
+}

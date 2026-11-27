@@ -56,7 +56,9 @@ fn custom_timestamp(custom: &CustomAgentMessage) -> Option<i64> {
     custom.payload["timestamp"].as_i64()
 }
 
-/// The identity key of every message, in order: a tool result's call id; a
+/// The identity key of every message, in order: a tool result's call id (a
+/// provider that reuses ids, `call_0` every turn, gets the occurrence suffix
+/// too, so two outputs never share a tag or a drop); a
 /// user, assistant or displayed custom message's role and timestamp, with
 /// its occurrence when several share one; `None` for hidden custom rows
 /// (session context, reminders), which are neither keyed nor boundaries.
@@ -67,7 +69,7 @@ pub(crate) fn keys(messages: &[AgentMessage]) -> Vec<Option<String>> {
         .map(|message| {
             let base = match message {
                 AgentMessage::Standard(Message::ToolResult(result)) => {
-                    return Some(format!("t:{}", result.tool_call_id));
+                    format!("t:{}", result.tool_call_id)
                 }
                 AgentMessage::Standard(Message::User(user)) => format!("u:{}", user.timestamp),
                 AgentMessage::Standard(Message::Assistant(assistant)) => {
@@ -337,6 +339,15 @@ pub(crate) mod tests {
                 Some("c:8".to_string()),
                 None,
             ]
+        );
+    }
+
+    #[test]
+    fn a_reused_tool_call_id_gets_its_own_key() {
+        let messages = [tool_result("call_0", "a", 1), tool_result("call_0", "b", 2)];
+        assert_eq!(
+            keys(&messages),
+            [Some("t:call_0".to_string()), Some("t:call_0#2".to_string())]
         );
     }
 

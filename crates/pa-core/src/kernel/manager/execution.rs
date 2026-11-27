@@ -124,6 +124,14 @@ impl Inner {
                     return Err(anyhow!("Kernel has been shut down"));
                 }
             }
+            // A host-internal request (a debounced snapshot) the kernel never
+            // settled is not a cell anyone interrupted: its own bounded window
+            // already sent the interrupt and force-aborted it. Let it go instead
+            // of interrupting again (a late SIGINT lands in the next cell) or
+            // reporting the kernel busy, which makes the tool kill it.
+            if self.abandon_settled_internal_execution() {
+                return Ok(());
+            }
             let elapsed = started.elapsed();
             if elapsed >= Duration::from_millis(KERNEL_BUSY_REUSE_WAIT_MS) {
                 break;
@@ -161,6 +169,38 @@ impl Inner {
         Ok(())
     }
 
+    /// Drop the active execution when it is a host-internal request that already
+    /// settled on the host side (force-aborted by its own time limit) while the
+    /// kernel is still working through it. Its late events carry its own request id
+    /// and match no active execution, so they are ignored (output buffered as
+    /// background output); the next request queues behind it in the kernel's pipe.
+    /// `true` when an execution was dropped.
+    fn abandon_settled_internal_execution(&self) -> bool {
+        // Buffers before `guarded`, the order `resolve_execution` takes them in.
+        let Some(active) = lock(&self.guarded).active_execution.clone() else {
+            return false;
+        };
+        if !active.opts.internal || !lock(&active.buffers).settled {
+            return false;
+        }
+        let dropped = {
+            let mut g = lock(&self.guarded);
+            matches!(g.active_execution.as_ref(), Some(current) if Arc::ptr_eq(current, &active))
+                .then(|| g.active_execution = None)
+                .is_some()
+        };
+        if dropped {
+            tracing::warn!(
+                target: "pa_core::kernel",
+                request_type = active.request_type,
+                request_id = %active.request_id,
+                "abandoned a host-internal request the kernel never settled; the kernel is kept"
+            );
+            self.notify_active_execution_idle();
+        }
+        dropped
+    }
+
     fn notify_active_execution_idle(&self) {
         self.busy_notify.notify_waiters();
     }
@@ -178,6 +218,8 @@ impl Inner {
             if let Some(tx) = lock(&execution.result_tx).take() {
                 let _ = tx.send(Err(error));
             }
+            // A rejected execution never settles: release its watcher too.
+            execution.settled_notify.notify_waiters();
             self.notify_active_execution_idle();
         }
     }
@@ -204,6 +246,7 @@ impl Inner {
         let mut buffers = lock(&execution.buffers);
         if !buffers.settled {
             buffers.settled = true;
+            execution.settled_notify.notify_waiters();
             {
                 let mut g = lock(&self.guarded);
                 g.completed_executions += 1;
@@ -247,9 +290,13 @@ impl Inner {
             }
             // A user abort wins over the limit (plain Ctrl+C: no timeout text, no
             // kill), and a cell that completed ok as its limit fired keeps its ok outcome.
-            let timed_out_after_ms = buffers
-                .timed_out_after_ms
-                .filter(|_| !user_aborted && status != ExecuteStatus::Ok);
+            let timed_out_after_ms = buffers.timed_out_after_ms.filter(|_| {
+                !user_aborted
+                    && settled_by_interrupt(
+                        status,
+                        buffers.error.as_ref().map(|e| e.ename.as_str()),
+                    )
+            });
 
             let mut background_output = std::mem::take(&mut buffers.background_output);
             buffers.background_output_chars = 0;
@@ -350,5 +397,36 @@ impl Inner {
         };
         callback(message);
         true
+    }
+}
+
+/// Whether a settled cell's outcome is the one the cell-timeout watcher caused: a force-abort,
+/// or the `KeyboardInterrupt` the runtime reports for an interrupted cell. A cell that finished
+/// ok, or raised its own exception after the label, keeps its own outcome and error.
+fn settled_by_interrupt(status: ExecuteStatus, ename: Option<&str>) -> bool {
+    match status {
+        ExecuteStatus::Ok => false,
+        ExecuteStatus::Aborted => true,
+        ExecuteStatus::Error => ename == Some("KeyboardInterrupt"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExecuteStatus, settled_by_interrupt};
+
+    #[test]
+    fn the_timeout_label_survives_only_an_interrupt_settle() {
+        assert!(!settled_by_interrupt(ExecuteStatus::Ok, None));
+        assert!(settled_by_interrupt(ExecuteStatus::Aborted, None));
+        assert!(settled_by_interrupt(
+            ExecuteStatus::Error,
+            Some("KeyboardInterrupt")
+        ));
+        assert!(!settled_by_interrupt(
+            ExecuteStatus::Error,
+            Some("ValueError")
+        ));
+        assert!(!settled_by_interrupt(ExecuteStatus::Error, None));
     }
 }

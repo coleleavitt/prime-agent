@@ -7,6 +7,7 @@
 //! and skipped; the tick is best-effort and must never fail a turn.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, io};
 
 use pa_core::refinement::history_log::read_history_tail;
@@ -36,6 +37,9 @@ const NOVELTY_DIARY: &str = "retrieval_novelty.jsonl";
 
 /// Compact tombstone slots once every N memory events synced.
 const COMPACT_EVERY: usize = 128;
+
+/// Memory events synced since the last compaction, across ticks.
+static SYNCED_SINCE_COMPACT: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Serialize)]
 struct NoveltyEntry<'a> {
@@ -248,9 +252,12 @@ fn sync_one_history(
             novelty_entries = novelty_lines.len(),
             "synced memory add/remove events into flyrag"
         );
-        // Periodically compact to reclaim tombstone memory. A `0`
-        // return is a no-op; a non-zero return logs the drop count.
-        if applied.is_multiple_of(COMPACT_EVERY) || applied >= COMPACT_EVERY {
+        // Periodically compact to reclaim tombstone memory. The count runs
+        // across ticks: a tick rarely syncs 128 events at once, so a
+        // per-tick test never fired and tombstones grew without bound.
+        // A `0` return is a no-op; a non-zero return logs the drop count.
+        if SYNCED_SINCE_COMPACT.fetch_add(applied, Ordering::Relaxed) + applied >= COMPACT_EVERY {
+            SYNCED_SINCE_COMPACT.store(0, Ordering::Relaxed);
             handle.compact();
         }
     }

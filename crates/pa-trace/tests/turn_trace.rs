@@ -47,6 +47,11 @@ for line in sys.stdin:
     if req.get("type") == "shutdown":
         break
     rid = req.get("id")
+    if req.get("type") == "detach" or req.get("code") == "timeout":
+        continue
+    if req.get("type") == "interrupt":
+        print(json.dumps({"event": "done", "id": rid, "status": "error"}), flush=True)
+        continue
     parts = (req.get("traceparent") or "").split("-")
     if len(parts) == 4:
         span = {"event": "trace", "id": rid, "msg": "span_end", "name": "kernel.cell",
@@ -173,6 +178,16 @@ fn record_a_turn(log_path: &Path, work_dir: &Path) -> RecorderHandle {
             agent.set_model(model()).await;
             agent.prompt("run it").await.expect("prompt");
             agent.wait_for_idle().await;
+            kernel
+                .execute(
+                    "timeout",
+                    ExecuteOptions {
+                        cell_timeout_ms: Some(50),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("settled timeout");
             let _ = tokio::time::timeout(
                 Duration::from_secs(10),
                 kernel.shutdown(KernelShutdownOptions::default()),
@@ -215,6 +230,26 @@ fn a_turn_with_a_kernel_cell_reconstructs_as_one_trace_tree() {
     let _handle = record_a_turn(&log_path, dir.path());
 
     let entries = entries(&log_path);
+    let timeout = entries
+        .iter()
+        .find(|entry| {
+            entry["msg"] == "span_end"
+                && entry["name"] == "kernel.execute"
+                && entry["attrs"]["kernel.status"] == "error"
+        })
+        .expect("timed-out kernel execution");
+    assert_eq!(
+        (
+            timeout["status"].as_str(),
+            timeout["error"].as_str(),
+            timeout["attrs"]["kernel.timeout_ms"].as_u64(),
+        ),
+        (
+            Some("error"),
+            Some("TimeoutError: cell execution timed out"),
+            Some(50)
+        ),
+    );
     let turns: Vec<&serde_json::Map<String, Value>> = entries
         .iter()
         .filter(|entry| entry["msg"] == "span_end" && entry["name"] == "agent.turn")

@@ -140,7 +140,9 @@ pub fn superseded_predecessors(title: &str, content: &str) -> Vec<String> {
 fn scan_supersedes(text: &str, out: &mut Vec<String>) {
     // Case-insensitive sub-string scan. Avoids a `regex` dep: the pattern
     // is small enough.
-    let lower = text.to_lowercase();
+    // ASCII-only lowering keeps byte offsets identical to `text`; full Unicode
+    // lowering changes lengths (`İ`) and made the `text[start..]` slice panic.
+    let lower = text.to_ascii_lowercase();
     let mut cursor = 0;
     while let Some(off) = lower[cursor..].find("supersedes ") {
         let start = cursor + off + "supersedes ".len();
@@ -259,6 +261,14 @@ pub struct AppliedEditView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supersede_scan_survives_text_whose_lowercase_changes_length() {
+        // `İ` lowercases to three bytes (two before): offsets from the
+        // lowered text must not be applied to the original.
+        let found = superseded_predecessors("", "İİİ supersedes memory_foo now");
+        assert_eq!(found, vec!["memory_foo".to_string()]);
+    }
 
     #[test]
     fn failure_prefixes_strip() {

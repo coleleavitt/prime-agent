@@ -67,6 +67,9 @@ pub(super) struct FoldAdmission {
     /// The session's ultracode state: a folded steer with the keyword
     /// carries its reminder row.
     pub(super) ultracode: Arc<super::ultracode::UltracodeState>,
+    /// The session's parked next-turn rows, only counted for the
+    /// `kernel.restore_notice.wake` log line (a fold never drains them).
+    pub(super) pending_next_turn_rows: Arc<std::sync::Mutex<Vec<pa_types::session::CustomMessage>>>,
 }
 
 /// The admission slot the boundary hook reads (set after the agent is
@@ -190,6 +193,20 @@ pub(super) async fn fold_queued_steers(fold: &dyn SteeringFold, slot: &FoldAdmis
                 // A host row (a notice, an agent message) keeps driving the
                 // session if the run is aborted before it is read; a user's
                 // steer parks with the user's rows.
+                let parked_left = admission
+                    .pending_next_turn_rows
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .len();
+                if parked_left > 0 {
+                    tracing::info!(
+                        session_id = %admission.session_id,
+                        path = "steering_fold",
+                        host_notice = steer.custom.is_some(),
+                        parked_rows_left = parked_left,
+                        "kernel.restore_notice.wake"
+                    );
+                }
                 if steer.custom.is_some() {
                     agent.steer_host(batch);
                 } else {

@@ -79,8 +79,8 @@ impl ProviderRequestHooks for RefusalHooks {
 /// changed nothing on the wire: the content filter was a no-op for every
 /// store-served request, while the cache watch fingerprinted the filtered
 /// `payload` the server never saw. So a set body is what gets filtered, and
-/// a rewrite of it is serialized back into it (serde_json's compact form,
-/// key order kept: the escapes are `JSON.stringify`'s), with `payload`
+/// a rewrite of it is serialized back into it (the compact form of `serde_json`,
+/// key order kept: the escapes are those of `JSON.stringify`), with `payload`
 /// kept the same request. A body that is not JSON is left as it is.
 fn apply_filter(
     request: &mut OutgoingRequest<'_>,

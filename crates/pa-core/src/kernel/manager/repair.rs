@@ -111,6 +111,20 @@ impl Inner {
         }
 
         let restored = self.perform_restore(true).await;
+        tracing::info!(
+            session_id = self.options.session_id.as_deref().unwrap_or_default(),
+            reason = "protocol_repair",
+            outcome = if restored.is_some() {
+                "restored"
+            } else {
+                "failed_or_none"
+            },
+            restored = restored
+                .as_ref()
+                .map_or(0, |restore| restore.restored.len()),
+            failed = restored.as_ref().map_or(0, |restore| restore.failed.len()),
+            "kernel.restore_notice.repair_restore"
+        );
         if self.start_stale(generation) || !lock(&self.guarded).lifecycle.is_running() {
             self.finish_failed_protocol_repair(&owner, None);
             return;
@@ -251,7 +265,21 @@ impl Inner {
     /// Restore (one-shot, best-effort) then bootstrap the lazily started fresh kernel.
     async fn reprovision_fresh_kernel(self: &Arc<Self>) -> bool {
         if self.options.snapshot.is_some() && lock(&self.guarded).pending_restore {
-            self.perform_restore(true).await; // clears pendingRestore on success
+            let restored = self.perform_restore(true).await; // clears pendingRestore on success
+            tracing::info!(
+                session_id = self.options.session_id.as_deref().unwrap_or_default(),
+                reason = "reprovision_fresh_kernel",
+                outcome = if restored.is_some() {
+                    "restored"
+                } else {
+                    "failed_or_none"
+                },
+                restored = restored
+                    .as_ref()
+                    .map_or(0, |restore| restore.restored.len()),
+                failed = restored.as_ref().map_or(0, |restore| restore.failed.len()),
+                "kernel.restore_notice.repair_restore"
+            );
             // Corrupted during the restore: the spawned repair owns the kernel now.
             if lock(&self.guarded).protocol_repair.is_some()
                 || !lock(&self.guarded).lifecycle.is_running()

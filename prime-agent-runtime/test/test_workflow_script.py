@@ -72,6 +72,32 @@ class WorkflowTestCase(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
 
 
+class JournalTornWriteTests(unittest.TestCase):
+    """A torn write must not cost the next entry or the whole resume."""
+
+    def test_an_entry_after_a_torn_line_starts_its_own_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "journal.jsonl"
+            journal = ws.Journal(path)
+            journal.append({"type": "result", "key": "k1", "value": "one"})
+            with path.open("ab") as handle:  # a crash mid-write: no newline
+                handle.write(b'{"type": "result", "key": "k2", "val')
+            journal.append({"type": "result", "key": "k3", "value": "three"})
+            state = journal.load()
+            self.assertEqual(sorted(state.results), ["k1", "k3"])
+
+    def test_a_torn_multibyte_tail_loads_and_keeps_the_earlier_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "journal.jsonl"
+            journal = ws.Journal(path)
+            journal.append({"type": "result", "key": "k1", "value": "a\u2028b"})
+            with path.open("ab") as handle:  # cut inside a three-byte character
+                handle.write('{"type": "result", "key": "k2", "value": "\u20ac"}'.encode()[:-5] + b"\xe2\x82")
+            state = journal.load()
+            self.assertEqual(state.results["k1"]["value"], "a\u2028b")
+            self.assertNotIn("k2", state.results)
+
+
 class JournalKeyTests(unittest.TestCase):
     def test_keys_match_claude_codes_chained_sha256(self) -> None:
         # Golden values from Claude Code 2.1.296's own Hr/No functions run under node.

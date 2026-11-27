@@ -190,6 +190,7 @@ The table summarizes each crate's current direct workspace dependencies:
 | `pa-tui` | Terminal UI, daemon-wire client | `pa-types` |
 | `pa-cli` | `prime-agent` binary, composition root | `pa-types`, `pa-core`, `pa-ai`, `pa-agent`, `pa-daemon`, `pa-tui`, `pa-telemetry`, `pa-bash` |
 | `pa-perf` | Performance corpora + pty bench harness (dev tooling, never shipped) | `pa-types`, `pa-core`, `pa-daemon` |
+| `prime-agent` | Root package: builds pa-cli's `main.rs` so `cargo install --path .` works; not in `default-members` | `pa-cli`, `pa-daemon`, `pa-os-sandbox`, `pa-types` |
 
 Layering rules:
 

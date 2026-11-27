@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bash::BashPattern;
 use crate::mode::PermissionMode;
-use crate::paths::{PathAnchors, PathPattern, absolute, is_within, resolve_links};
+use crate::paths::{PathAnchors, PathPattern, absolute, is_within, normalize, resolve_links};
 use crate::rule::{BASH_TOOL, RuleBehavior, RuleValue};
 use crate::settings::{Fallback, PermissionSettings, SourceKind, SourcedRule};
 use crate::shell::{self, SimpleCommand, join_raw};
@@ -136,6 +136,24 @@ impl CompiledRule {
 }
 
 /// A `*` wildcard match of `text` against `pattern` (no other syntax).
+/// Where a file named by a command really lands: the OS follows links
+/// before it collapses `..`, so the raw join is resolved, then normalized
+/// (`link/../x` lands in the link's target's parent, not the cwd's).
+fn landing_path(file: &str, anchors: &PathAnchors) -> PathBuf {
+    let raw = match file.strip_prefix("~/") {
+        Some(rest) => anchors
+            .home
+            .as_ref()
+            .map_or_else(|| anchors.cwd.join(file), |home| home.join(rest)),
+        None if file == "~" => anchors
+            .home
+            .clone()
+            .unwrap_or_else(|| anchors.cwd.join(file)),
+        None => anchors.cwd.join(file),
+    };
+    normalize(&resolve_links(&raw))
+}
+
 fn glob_text(pattern: &str, text: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
     if parts.len() == 1 {
@@ -759,11 +777,15 @@ impl Policy {
             }
         }
         for part in parts {
-            let edits = written_files(part).into_iter().map(|file| Action::Edit {
-                path: absolute(&file, anchors),
+            // Judged both where the path is named and where it lands through
+            // a symbolic link, so a rule on the real path holds too.
+            let edits = written_files(part).into_iter().flat_map(|file| {
+                [absolute(&file, anchors), landing_path(&file, anchors)]
+                    .map(|path| Action::Edit { path })
             });
-            let reads = read_files(part).into_iter().map(|file| Action::Read {
-                path: absolute(&file, anchors),
+            let reads = read_files(part).into_iter().flat_map(|file| {
+                [absolute(&file, anchors), landing_path(&file, anchors)]
+                    .map(|path| Action::Read { path })
             });
             for action in edits.chain(reads) {
                 if let Some(rule) = self
@@ -814,9 +836,10 @@ impl Policy {
             && !parts.is_empty()
             && parts.iter().all(|part| {
                 ACCEPT_EDITS_PROGRAMS.contains(&part.program().unwrap_or_default())
-                    && written_files(part)
-                        .iter()
-                        .all(|file| self.in_working_dirs(&absolute(file, &anchors)))
+                    && written_files(part).iter().all(|file| {
+                        self.in_working_dirs(&absolute(file, &anchors))
+                            && self.in_working_dirs(&landing_path(file, &anchors))
+                    })
             })
         {
             return Decision::Allow;

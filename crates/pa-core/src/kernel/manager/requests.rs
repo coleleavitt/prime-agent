@@ -17,6 +17,7 @@ use super::{
     KERNEL_ABORT_GRACE_MS,
     KernelStartOptions,
     Mutex,
+    Notify,
     ReplKernelManager,
     Request,
     anyhow,
@@ -336,6 +337,7 @@ impl ReplKernelManager {
             kernel.request_id = tracing::field::Empty,
             kernel.request_type = request.type_name(),
             kernel.status = tracing::field::Empty,
+            kernel.timeout_ms = tracing::field::Empty,
             error = tracing::field::Empty,
         )
     )]
@@ -351,11 +353,18 @@ impl ReplKernelManager {
         span.record("kernel.request_id", request_id.as_str());
         let settle = |result: anyhow::Result<InternalExecuteResult>| {
             match &result {
-                Ok(settled) => span.record("kernel.status", settled.result.status.as_str()),
-                Err(error) => span
-                    .record("kernel.status", "error")
-                    .record("error", format!("{error:#}")),
-            };
+                Ok(settled) => {
+                    span.record("kernel.status", settled.result.status.as_str());
+                    if let Some(limit_ms) = settled.result.timed_out_after_ms {
+                        span.record("kernel.timeout_ms", limit_ms)
+                            .record("error", "TimeoutError: cell execution timed out");
+                    }
+                }
+                Err(error) => {
+                    span.record("kernel.status", "error")
+                        .record("error", format!("{error:#}"));
+                }
+            }
             result
         };
 
@@ -397,6 +406,7 @@ impl ReplKernelManager {
             restores_namespace,
             buffers: Mutex::new(buffers),
             result_tx: Mutex::new(Some(result_tx)),
+            settled_notify: Arc::new(Notify::new()),
             opts,
         });
         {
@@ -434,6 +444,8 @@ impl ReplKernelManager {
                             None => std::future::pending().await,
                         }
                     } => cell_timeout_ms,
+                    // The cell settled on its own: nothing left to watch. Parks on the notify, not the execution.
+                    () = settled_or_dropped(weak_exec.clone()) => return,
                 };
                 let Some(execution) = weak_exec.upgrade() else {
                     return;
@@ -441,7 +453,7 @@ impl ReplKernelManager {
                 let Some(inner) = inner.upgrade() else {
                     return;
                 };
-                if timed_out_after_ms.is_some() {
+                if let Some(limit_ms) = timed_out_after_ms {
                     // A detach the auto-background timer already sent and the
                     // cell ignored will not land now either.
                     let detach_tried = lock(&execution.buffers).auto_backgrounded;
@@ -454,7 +466,7 @@ impl ReplKernelManager {
                             return;
                         }
                     }
-                    lock(&execution.buffers).timed_out_after_ms = timed_out_after_ms;
+                    label_timed_out(&mut lock(&execution.buffers), limit_ms);
                 }
                 // A blocked request write holds the stdin mutex. Do not let an
                 // interrupt queued behind it postpone the force-abort forever.
@@ -603,6 +615,28 @@ impl ReplKernelManager {
                 },
             },
         })
+    }
+}
+
+/// Resolves once the execution settles or is dropped. Holds no strong handle across the wait, so
+/// a watcher whose signal and limit never fire does not keep the execution alive.
+async fn settled_or_dropped(execution: std::sync::Weak<ActiveExecution>) {
+    let Some(notify) = execution.upgrade().map(|e| Arc::clone(&e.settled_notify)) else {
+        return;
+    };
+    super::wait_for_notify_flag(&notify, || {
+        execution
+            .upgrade()
+            .is_none_or(|e| lock(&e.buffers).settled || lock(&e.result_tx).is_none())
+    })
+    .await;
+}
+
+/// Labels a cell that is still running as having outlived its time limit. A cell that
+/// settled first (its own result, error or abort) keeps that outcome: the limit did not end it.
+fn label_timed_out(buffers: &mut ExecBuffers, limit_ms: u64) {
+    if !buffers.settled {
+        buffers.timed_out_after_ms = Some(limit_ms);
     }
 }
 
@@ -924,5 +958,49 @@ for line in sys.stdin:
             "the tail window must not retain the frame's allocation"
         );
         assert_eq!(buffer.finish(16), oracle(&frame, 16));
+    }
+
+    #[tokio::test]
+    async fn a_settled_execution_releases_its_watcher() {
+        use super::*;
+        let (result_tx, _result_rx) = oneshot::channel();
+        let execution = Arc::new(ActiveExecution {
+            request_id: "cell-1".to_string(),
+            request_type: "execute",
+            started: std::time::Instant::now(),
+            max_chars: 1_000,
+            opts: ExecuteOptions::default(),
+            namespace_code: true,
+            restores_namespace: false,
+            buffers: Mutex::new(ExecBuffers::default()),
+            result_tx: Mutex::new(Some(result_tx)),
+            settled_notify: Arc::new(Notify::new()),
+        });
+        let watcher = tokio::spawn(settled_or_dropped(Arc::downgrade(&execution)));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!watcher.is_finished(), "a running cell keeps its watcher");
+        lock(&execution.buffers).settled = true;
+        execution.settled_notify.notify_waiters();
+        tokio::time::timeout(Duration::from_secs(5), watcher)
+            .await
+            .expect("the watcher must end once the cell settles")
+            .expect("the watcher task must not panic");
+    }
+
+    #[test]
+    fn a_cell_that_settled_first_keeps_its_own_outcome() {
+        use super::*;
+        let mut settled = ExecBuffers {
+            settled: true,
+            ..ExecBuffers::default()
+        };
+        super::label_timed_out(&mut settled, 500);
+        assert_eq!(settled.timed_out_after_ms, None);
+
+        let mut running = ExecBuffers::default();
+        super::label_timed_out(&mut running, 500);
+        assert_eq!(running.timed_out_after_ms, Some(500));
     }
 }

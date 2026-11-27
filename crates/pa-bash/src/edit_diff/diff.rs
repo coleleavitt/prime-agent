@@ -551,10 +551,15 @@ fn fetch_blobs(dir: &PrivateDir, ids: &[&str]) -> Result<BTreeMap<String, Vec<u8
         let header = String::from_utf8_lossy(&rest[..newline]).into_owned();
         rest = &rest[newline + 1..];
         let mut parts = header.split(' ');
-        let (Some(id), Some(_kind), Some(size)) = (parts.next(), parts.next(), parts.next()) else {
+        let (Some(id), Some(kind)) = (parts.next(), parts.next()) else {
             break;
         };
-        let Ok(size) = size.parse::<usize>() else {
+        // A missing (or ambiguous) object has a header only, no size and no
+        // body: skip it and keep reading the later blobs.
+        if matches!(kind, "missing" | "ambiguous") {
+            continue;
+        }
+        let Some(size) = parts.next().and_then(|size| size.parse::<usize>().ok()) else {
             break;
         };
         if rest.len() < size {

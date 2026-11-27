@@ -58,13 +58,13 @@ pub fn notice_content(result: &RestoreResult) -> String {
     }
     if !unsaved.is_empty() {
         lines.push(format!(
-            "These were not saved before the restart and must be recreated if needed: {}.",
+            "These were not saved before this kernel started and must be recreated if needed: {}.",
             unsaved.join(", ")
         ));
     }
     if result.capture_incomplete {
         lines.push(
-            "The last state snapshot before this restart did not finish, so the revived state is older: re-create any variables, imports, or data you changed after it.".to_string(),
+            "The last state snapshot before this kernel started did not finish, so the revived state is older: re-create any variables, imports, or data you changed after it.".to_string(),
         );
     }
     lines.push(
@@ -89,6 +89,18 @@ pub fn notice_message(result: &RestoreResult) -> CustomMessage {
     }
 }
 
+/// Park the notice for `result` in `rows`, replacing an earlier parked one: each restart
+/// replaces the namespace again, so only the latest outcome is still true when the next
+/// turn is admitted.
+/// Returns whether it replaced an earlier parked notice.
+pub fn park_notice(rows: &mut Vec<CustomMessage>, result: &RestoreResult) -> bool {
+    let before = rows.len();
+    rows.retain(|parked| parked.custom_type != IPYTHON_STATE_RESTORED_CUSTOM_TYPE);
+    let replaced = rows.len() != before;
+    rows.push(notice_message(result));
+    replaced
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +119,22 @@ mod tests {
             path: std::path::PathBuf::from("/tmp/art/kernel-state.dill"),
             ..RestoreResult::default()
         }
+    }
+
+    #[test]
+    fn parked_notices_coalesce_to_the_latest_outcome() {
+        let mut rows = vec![CustomMessage {
+            custom_type: "other".to_string(),
+            ..notice_message(&RestoreResult::default())
+        }];
+        park_notice(&mut rows, &restore(vec!["a"], vec![]));
+        park_notice(&mut rows, &restore(vec!["b"], vec![]));
+        let kinds: Vec<_> = rows.iter().map(|row| row.custom_type.as_str()).collect();
+        assert_eq!(kinds, ["other", IPYTHON_STATE_RESTORED_CUSTOM_TYPE]);
+        let pa_types::ai::UserContent::Text(content) = &rows[1].content else {
+            panic!("text content");
+        };
+        assert!(content.contains("available again: b."), "{content}");
     }
 
     #[test]
@@ -169,8 +197,8 @@ mod tests {
             notice_content(&result),
             "[python-state-restored]\n\nYour Python kernel state was revived from your previous session. These names are available again: frame, helper.\n\
              These were restored from an older snapshot and may be missing recent changes: frame.\n\
-             These were not saved before the restart and must be recreated if needed: fresh.\n\
-             The last state snapshot before this restart did not finish, so the revived state is older: re-create any variables, imports, or data you changed after it.\n\
+             These were not saved before this kernel started and must be recreated if needed: fresh.\n\
+             The last state snapshot before this kernel started did not finish, so the revived state is older: re-create any variables, imports, or data you changed after it.\n\
              The working directory and environment variables were reset to the session defaults; re-apply any os.chdir(...) or os.environ[...] changes you still need."
         );
     }

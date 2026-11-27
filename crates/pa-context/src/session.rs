@@ -327,7 +327,13 @@ impl ContextSession {
         target: Option<(&str, &str, usize)>,
     ) -> Vec<AgentMessage> {
         let now = now_ms();
-        let previous = self.last_request_ms.swap(now, Ordering::SeqCst);
+        // Only a request touches the provider's cache: a `ctx.*` recompute must
+        // not make an idle (cold) cache look warm to the request that follows.
+        let previous = if target.is_some() {
+            self.last_request_ms.swap(now, Ordering::SeqCst)
+        } else {
+            self.last_request_ms.load(Ordering::SeqCst)
+        };
         let lifetime =
             pa_ai::conversation_cache::lifetime_ms(&self.session_id).unwrap_or(CACHE_IDLE_MS);
         let cold = previous == 0 || now.saturating_sub(previous) >= lifetime;
@@ -675,6 +681,15 @@ mod tests {
             0,
             "the floor applies once"
         );
+    }
+
+    #[test]
+    fn a_recompute_does_not_make_the_cache_look_warm() {
+        let session = Arc::new(session("test/m", 200_000));
+        session.transform(vec![assistant("hi", None, 1)], None);
+        assert_eq!(session.last_request_ms.load(Ordering::SeqCst), 0);
+        session.transform(vec![assistant("hi", None, 1)], Some(("test", "m", 200_000)));
+        assert_ne!(session.last_request_ms.load(Ordering::SeqCst), 0);
     }
 
     #[test]

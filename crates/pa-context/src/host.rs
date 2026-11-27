@@ -178,6 +178,13 @@ pub(crate) fn expand(session: &ContextSession, data: &Value) -> anyhow::Result<V
         (None, Some(start), Some(end)) if start <= end => (index_of(start)?, index_of(end)?),
         _ => bail!("ctx.expand needs `tag`, or `start` <= `end`"),
     };
+    if start > end {
+        bail!(
+            "ctx.expand: §{}§ comes after §{}§ in this session's history",
+            data["start"],
+            data["end"]
+        );
+    }
     let tags: Vec<Option<u32>> = raw[start..=end]
         .iter()
         .zip(&keys[start..=end])
@@ -187,7 +194,7 @@ pub(crate) fn expand(session: &ContextSession, data: &Value) -> anyhow::Result<V
         })
         .collect();
     let text = transform::transcript(&raw[start..=end], &tags, usize::MAX);
-    let truncated = text.len() > EXPAND_CHARS;
+    let truncated = text.chars().nth(EXPAND_CHARS).is_some();
     let text: String = if truncated {
         let mut cut: String = text.chars().take(EXPAND_CHARS).collect();
         cut.push_str("\n[truncated: expand a narrower range]");

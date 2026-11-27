@@ -634,6 +634,15 @@ async fn persist_event(
             };
             if let Some(error) = write_error {
                 eprintln!("pa-core: message row not persisted: {error}");
+                // The row stays in the live index (the loop owns it), but the
+                // turn must not carry on over a journal that lost it: an
+                // assistant toolCall without its toolResult row (observed on
+                // ENOSPC) would resume as an orphan. A failing listener fails
+                // the run, which surfaces the error to the session.
+                return Err(std::io::Error::new(
+                    error.kind(),
+                    format!("session journal append failed: {error}"),
+                ));
             } else if successful_assistant {
                 let keys: Vec<String> = delivered.lock_or_recover().iter().cloned().collect();
                 if !keys.is_empty() {

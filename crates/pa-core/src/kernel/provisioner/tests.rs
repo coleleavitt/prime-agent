@@ -800,3 +800,50 @@ for line in sys.stdin:
         );
     }
 }
+
+fn parked_restore() -> RestoreResult {
+    RestoreResult {
+        restored: vec!["data".to_string()],
+        ..RestoreResult::default()
+    }
+}
+
+/// A provisioner whose "mailbox" is a flag: `parked` is true while the notice
+/// row would still sit in the next-turn queue.
+fn provisioner_with_parked_restore(
+    parked: &Arc<std::sync::atomic::AtomicBool>,
+) -> IpythonKernelProvisioner {
+    use std::sync::atomic::Ordering;
+    let provisioner =
+        IpythonKernelProvisioner::new("/tmp", IpythonKernelProvisionerOptions::default());
+    let parked = Arc::clone(parked);
+    provisioner.set_restore_withdraw(Arc::new(move || parked.swap(false, Ordering::SeqCst)));
+    provisioner.lock_state().unclaimed_restore = Some(parked_restore());
+    provisioner
+}
+
+#[test]
+fn a_tool_result_claims_a_parked_restore_and_withdraws_the_row() {
+    let parked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let provisioner = provisioner_with_parked_restore(&parked);
+    assert_eq!(provisioner.take_restart_restore(), Some(parked_restore()));
+    assert!(!parked.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(provisioner.take_restart_restore(), None, "claimed once");
+}
+
+#[test]
+fn a_restore_a_turn_already_admitted_is_not_reported_again() {
+    let parked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let provisioner = provisioner_with_parked_restore(&parked);
+    assert_eq!(provisioner.take_restart_restore(), None);
+    assert_eq!(provisioner.take_restart_restore(), None);
+}
+
+#[test]
+fn an_inline_restart_restore_wins_and_leaves_no_parked_duplicate() {
+    let parked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let provisioner = provisioner_with_parked_restore(&parked);
+    provisioner.lock_state().inline_restore = Some(parked_restore());
+    assert_eq!(provisioner.take_restart_restore(), Some(parked_restore()));
+    assert_eq!(provisioner.take_restart_restore(), None);
+}

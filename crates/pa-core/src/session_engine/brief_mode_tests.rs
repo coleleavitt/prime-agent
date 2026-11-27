@@ -47,6 +47,7 @@ fn turn(stop_reason: StopReason, prompt_ms: i64) -> ShouldStopAfterTurnContext {
             tools: Vec::new(),
         },
         new_messages: Vec::new(),
+        terminated: false,
     }
 }
 

@@ -81,15 +81,41 @@ fn process(hook: &HookCommand) -> tokio::process::Command {
     process
 }
 
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>) -> String {
-    let Some(reader) = reader else {
-        return String::new();
+/// How long a hook's pipes are drained after the hook itself exited: a
+/// background process it started may hold them open indefinitely.
+const PIPE_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
+type SharedBytes = std::sync::Mutex<Vec<u8>>;
+
+/// Read `reader` into `sink` up to [`MAX_OUTPUT`] bytes (what was read
+/// stays in `sink` even if this future is dropped early).
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>, sink: &SharedBytes) {
+    let Some(mut reader) = reader else {
+        return;
     };
-    let mut bytes = Vec::new();
-    let _ = reader
-        .take(u64::try_from(MAX_OUTPUT).unwrap_or(u64::MAX))
-        .read_to_end(&mut bytes)
-        .await;
+    let mut chunk = [0_u8; 8192];
+    loop {
+        let Ok(read) = reader.read(&mut chunk).await else {
+            return;
+        };
+        if read == 0 {
+            return;
+        }
+        let mut bytes = sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let room = MAX_OUTPUT.saturating_sub(bytes.len());
+        bytes.extend_from_slice(&chunk[..read.min(room)]);
+        if bytes.len() >= MAX_OUTPUT {
+            return;
+        }
+    }
+}
+
+fn shared_text(sink: &SharedBytes) -> String {
+    let bytes = sink
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -140,20 +166,46 @@ async fn run_command(hook: &HookCommand, cwd: &Path, session_id: &str, input: &V
     let payload = input.to_string();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let run = async move {
-        if let Some(mut stdin) = stdin {
-            // A hook that ignores its input may close stdin first.
-            let _ = stdin.write_all(payload.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        }
-        let (stdout, stderr, status) =
-            tokio::join!(read_capped(stdout), read_capped(stderr), child.wait());
+    let out_bytes = SharedBytes::default();
+    let err_bytes = SharedBytes::default();
+    // Boxed: the two read buffers make this future large, and every hook
+    // caller awaits it.
+    let run = Box::pin(async {
+        // The input is written alongside the reads, so a hook that fills its
+        // stdout before reading its stdin cannot deadlock on a full pipe.
+        let pipes = async {
+            let write = async {
+                if let Some(mut stdin) = stdin {
+                    // A hook that ignores its input may close stdin first.
+                    let _ = stdin.write_all(payload.as_bytes()).await;
+                    let _ = stdin.shutdown().await;
+                }
+            };
+            tokio::join!(
+                write,
+                read_capped(stdout, &out_bytes),
+                read_capped(stderr, &err_bytes)
+            );
+        };
+        tokio::pin!(pipes);
+        let wait = child.wait();
+        tokio::pin!(wait);
+        let status = tokio::select! {
+            () = &mut pipes => wait.await,
+            status = &mut wait => {
+                // The hook exited: a process it left running in the background
+                // may still hold the pipes, so only the output already written
+                // is waited for.
+                let _ = tokio::time::timeout(PIPE_GRACE, &mut pipes).await;
+                status
+            }
+        };
         Outcome {
             code: status.ok().and_then(|status| status.code()),
-            stdout,
-            stderr,
+            stdout: shared_text(&out_bytes),
+            stderr: shared_text(&err_bytes),
         }
-    };
+    });
     match tokio::time::timeout(hook.timeout, run).await {
         Ok(outcome) => outcome,
         // Dropping the future drops the child: `kill_on_drop` ends it.
@@ -566,6 +618,26 @@ mod tests {
     }
 
     /// Claude Code's `env` reaches every hook command.
+    /// A hook that exits while a background process it started still holds
+    /// its pipes answers at once, with its real exit code.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_that_leaves_a_background_process_is_not_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = run(
+            &HookCommand {
+                timeout: Duration::from_secs(3),
+                ..hook("sleep 20 & echo blocked >&2; exit 2")
+            },
+            dir.path(),
+            "s1",
+            &json!({}),
+        )
+        .await;
+        assert_eq!(ran.code, Some(2));
+        assert_eq!(ran.stderr.trim(), "blocked");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_command_runs_with_the_settings_environment() {

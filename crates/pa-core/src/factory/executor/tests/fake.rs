@@ -601,13 +601,33 @@ impl FactoryNotices for FakePorts {
 /// per-case working directory, where tests write the modules they import.
 pub struct LocalPython {
     pub dir: tempfile::TempDir,
+    /// When armed, `command()` signals `entered` and waits for the release
+    /// (the executor's call start is suspended meanwhile).
+    pub hold: Mutex<Option<(Event, Event)>>,
 }
 
 impl FactoryPython for LocalPython {
     fn command(&self) -> PortFuture<Result<std::process::Command, String>> {
         let mut command = std::process::Command::new("python3");
         command.current_dir(self.dir.path());
-        Box::pin(async move { Ok(command) })
+        let hold = self.hold.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some((entered, release)) = hold {
+                entered.set();
+                release.wait().await;
+            }
+            Ok(command)
+        })
+    }
+}
+
+impl LocalPython {
+    /// Suspend the next call start until the returned release event is set;
+    /// the second event is set once the start is suspended.
+    pub fn hold_next_start(&self) -> (Event, Event) {
+        let (entered, release) = (Event::default(), Event::default());
+        *self.hold.lock().unwrap() = Some((entered.clone(), release.clone()));
+        (entered, release)
     }
 }
 
@@ -661,6 +681,7 @@ impl Case {
         let ports = Arc::new(FakePorts(Arc::clone(&host)));
         let python = Arc::new(LocalPython {
             dir: tempfile::TempDir::new().expect("python work dir"),
+            hold: Mutex::new(None),
         });
         let executor = Arc::new(FactoryExecutor::new(FactoryExecutorConfig {
             children: ports.clone(),

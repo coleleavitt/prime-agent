@@ -7,12 +7,16 @@
 //! Nothing in the session lifecycle kills them: a deleted session's shells keep
 //! running as orphans, still assigned to it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use pa_core::platform::process::{Signal, process_group_exists, signal_process_group};
+use pa_core::session_engine::bash_notices::{KernelNotice, KernelNoticeSink};
+use pa_core::session_engine::messages::BashCompletionOutput;
+use pa_types::sync::MutexExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -141,6 +145,93 @@ pub(crate) fn shell_rows(agent_dir: &Path) -> Vec<Value> {
             row
         })
         .collect()
+}
+
+/// The lines of output a completion notice carries.
+const NOTICE_TAIL_LINES: usize = 40;
+/// The exit code a notice reports when the shell left no `.rc` (its group was killed).
+const UNKNOWN_EXIT_CODE: i64 = -1;
+/// How often the fallback poll looks at a shell the exit watch could not register for.
+const WATCH_POLL: Duration = Duration::from_secs(1);
+
+/// The shells with a live watch in this process, so a re-armed session never
+/// notifies one shell twice.
+fn watched() -> &'static Mutex<HashSet<String>> {
+    static WATCHED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    WATCHED.get_or_init(Mutex::default)
+}
+
+/// The `[bash-done]` notice for a shell that ended: its recorded exit code
+/// (`-1` when it left none), the end of its `.out` and the run time.
+fn completion_notice(agent_dir: &Path, shell: &Shell) -> KernelNotice {
+    let exit_code = std::fs::read_to_string(shell_file(agent_dir, &shell.id, "rc"))
+        .ok()
+        .and_then(|rc| rc.trim().parse::<i64>().ok())
+        .unwrap_or(UNKNOWN_EXIT_CODE);
+    let out = shell_file(agent_dir, &shell.id, "out");
+    let bytes = std::fs::metadata(&out).map_or(0, |metadata| metadata.len());
+    let output = read_tail(&out).ok().map(|tail| {
+        let text = String::from_utf8_lossy(&tail);
+        let all: Vec<&str> = text.lines().collect();
+        BashCompletionOutput {
+            tail: all[all.len().saturating_sub(NOTICE_TAIL_LINES)..].join("\n"),
+            bytes,
+            file: Some(out.to_string_lossy().into_owned()),
+        }
+    });
+    let duration_ms = crate::util::iso_to_unix_ms(&shell.started_at)
+        .map(|started| crate::util::now_ms().saturating_sub(started));
+    KernelNotice::bash_completion_with_output(
+        shell.pid,
+        &shell.command,
+        exit_code,
+        output.as_ref(),
+        duration_ms,
+    )
+}
+
+/// Watch one live shell and send `sink` its completion notice when it ends.
+/// The watch parks on the leader's exit notification and falls back to a poll
+/// when none can be registered. A shell that is not running as registered, or
+/// that already has a watch, is left alone. The sink drops the notice when its
+/// session is closed.
+pub(crate) fn watch(agent_dir: PathBuf, shell_id: String, sink: KernelNoticeSink) {
+    let Some(shell) = find_shell(&agent_dir, &shell_id).filter(runs_as_registered) else {
+        return;
+    };
+    if !watched().lock_or_recover().insert(shell_id.clone()) {
+        return;
+    }
+    tokio::spawn(async move {
+        if pa_core::platform::process::wait_for_exit(shell.pid)
+            .await
+            .is_err()
+        {
+            while runs_as_registered(&shell) {
+                tokio::time::sleep(WATCH_POLL).await;
+            }
+        }
+        watched().lock_or_recover().remove(&shell_id);
+        let notice = tokio::task::spawn_blocking(move || completion_notice(&agent_dir, &shell))
+            .await
+            .ok();
+        if let Some(notice) = notice {
+            sink(notice);
+        }
+    });
+}
+
+/// Re-arm the watches of `session_id`'s shells that are still running (after a
+/// daemon or worker restart). Shells that ended while nothing watched them get
+/// no notice: `persistent_shells()` lists them as finished.
+pub(crate) fn rearm_session(agent_dir: &Path, session_id: &str, sink: &KernelNoticeSink) {
+    for shell in registered_shells(agent_dir)
+        .into_iter()
+        .filter(|shell| shell.session_id == session_id)
+        .filter(runs_as_registered)
+    {
+        watch(agent_dir.to_path_buf(), shell.id, sink.clone());
+    }
 }
 
 /// The newest `lines` lines of the shell's output (read from its last
@@ -287,8 +378,9 @@ pub(crate) fn spawn(
 
     // The shell records its own exit code so the group's end survives the
     // worker that spawned it.
+    // An EXIT trap, so a script that calls `exit N` still leaves its code.
     let wrapped = format!(
-        "{script}\n__pa_rc=$?\nprintf '%s' \"$__pa_rc\" > {rc}\nexit \"$__pa_rc\"\n",
+        "__pa_done() {{ printf '%s' \"$1\" > {rc}; }}\ntrap '__pa_done \"$?\"' EXIT\n{script}\n",
         rc = single_quote(&rc_path.to_string_lossy()),
     );
 
@@ -651,6 +743,124 @@ mod tests {
         sleeper.kill().unwrap();
         sleeper.wait().unwrap();
         assert!(tail.is_err(), "{tail:?}");
+    }
+
+    fn recording_sink() -> (KernelNoticeSink, std::sync::Arc<Mutex<Vec<KernelNotice>>>) {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink_seen = std::sync::Arc::clone(&seen);
+        let sink: KernelNoticeSink = std::sync::Arc::new(move |notice| {
+            sink_seen.lock_or_recover().push(notice);
+        });
+        (sink, seen)
+    }
+
+    async fn first_notice(seen: &std::sync::Arc<Mutex<Vec<KernelNotice>>>) -> KernelNotice {
+        for _ in 0..200 {
+            if let Some(notice) = seen.lock_or_recover().first().cloned() {
+                return notice;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no completion notice arrived");
+    }
+
+    fn notice_text(notice: &KernelNotice) -> String {
+        match &notice.row.content {
+            pa_types::ai::UserContent::Text(text) => text.clone(),
+            other @ pa_types::ai::UserContent::Blocks(_) => panic!("unexpected content {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_persistent_shell_that_exits_sends_one_bash_done_notice_with_its_output_tail() {
+        let root = tempfile::tempdir().unwrap();
+        let spawned = spawn(
+            root.path(),
+            "s1",
+            "sh",
+            "echo first; echo last; sleep 0.3; exit 7",
+            "job",
+            root.path(),
+            &[],
+        )
+        .expect("spawn");
+        let id = spawned["id"].as_str().unwrap().to_string();
+        let (sink, seen) = recording_sink();
+
+        watch(root.path().to_path_buf(), id.clone(), sink.clone());
+        // A second arm for the same shell (a rearmed session) adds no second watch.
+        watch(root.path().to_path_buf(), id, sink);
+        let notice = first_notice(&seen).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let text = notice_text(&notice);
+        assert!(text.contains("[bash-done pid:"), "{text}");
+        assert!(text.contains("exit:7]"), "{text}");
+        assert!(text.contains("first") && text.contains("last"), "{text}");
+        assert_eq!(seen.lock_or_recover().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_killed_shell_reports_an_unknown_exit_and_a_dead_shell_gets_no_watch() {
+        let root = tempfile::tempdir().unwrap();
+        let spawned = spawn(
+            root.path(),
+            "s1",
+            "sh",
+            "sleep 60",
+            "sleeper",
+            root.path(),
+            &[],
+        )
+        .expect("spawn");
+        let id = spawned["id"].as_str().unwrap().to_string();
+        let (sink, seen) = recording_sink();
+        watch(root.path().to_path_buf(), id.clone(), sink.clone());
+
+        assert_eq!(kill_shell(root.path(), &id), Ok(true));
+
+        let text = notice_text(&first_notice(&seen).await);
+        assert!(text.contains("exit:-1]"), "{text}");
+
+        // The shell is gone: a later arm (a restart after its end) sends nothing.
+        watch(root.path().to_path_buf(), id, sink);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(seen.lock_or_recover().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rearming_a_session_watches_only_its_own_running_shells() {
+        let root = tempfile::tempdir().unwrap();
+        let mine = spawn(
+            root.path(),
+            "s1",
+            "sh",
+            "sleep 0.3",
+            "mine",
+            root.path(),
+            &[],
+        )
+        .unwrap();
+        let other = spawn(
+            root.path(),
+            "s2",
+            "sh",
+            "sleep 0.3",
+            "other",
+            root.path(),
+            &[],
+        )
+        .unwrap();
+        let (sink, seen) = recording_sink();
+
+        rearm_session(root.path(), "s1", &sink);
+        first_notice(&seen).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let seen = seen.lock_or_recover();
+        assert_eq!(seen.len(), 1, "only the rearmed session's shell notifies");
+        assert!(notice_text(&seen[0]).contains("\"mine\""));
+        let _ = (mine, other);
     }
 
     #[test]

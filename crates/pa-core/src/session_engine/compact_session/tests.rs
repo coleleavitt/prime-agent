@@ -102,3 +102,18 @@ async fn execute_compaction(
         ipython_state: None,
     })))
 }
+
+#[test]
+fn a_not_served_summarizer_model_is_recognised_for_the_session_fallback() {
+    let not_found = anyhow::anyhow!("Turn prefix summarization failed: 404 model gpt-x not found");
+    assert!(is_model_unavailable(&not_found));
+    let code = anyhow::anyhow!("Summarization failed: model_not_found");
+    assert!(is_model_unavailable(&code));
+    let rate = anyhow::anyhow!("Summarization failed: 429 rate limited");
+    assert!(!is_model_unavailable(&rate));
+    let other = anyhow::anyhow!("Summarization failed: 404 route not found");
+    assert!(
+        !is_model_unavailable(&other),
+        "no model named: an endpoint 404 is not a model miss"
+    );
+}

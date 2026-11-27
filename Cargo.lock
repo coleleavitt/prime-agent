@@ -3985,6 +3985,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
+name = "prime-agent"
+version = "0.10.3"
+dependencies = [
+ "pa-cli",
+ "pa-daemon",
+ "pa-os-sandbox",
+ "pa-types",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -929,3 +929,46 @@ async fn dead_bridge_keeps_the_milestone_in_the_ledger() {
     assert_eq!(finished["state"], "failed");
     assert_eq!(node_status(&finished, "b")["status"], "done");
 }
+
+#[tokio::test]
+async fn a_pause_during_in_flight_admission_requeues_the_instance_for_the_resume() {
+    let case = Case::new();
+    let spawn_gate = case.host.gate("rlm.run", 1);
+    let entered = case.host.gate_entered("rlm.run", 1);
+    case.store_factory(
+        json!({ "nodes": [{ "id": "a", "subagent": "worker" }] }),
+        "sw",
+    );
+    let start = case.start();
+    tokio::pin!(start);
+    let result = tokio::select! {
+        result = &mut start => result,
+        () = async {
+            entered.wait().await; // the admission is suspended mid-spawn
+            let run_id = case.executor.run_ids()[0].clone();
+            let cell = case.executor.inner.find(&run_id).expect("the live run");
+            cell.with(|run| run.state = crate::factory::executor::model::RunState::Paused);
+            spawn_gate.set();
+            std::future::pending::<()>().await;
+        } => unreachable!(),
+    };
+    assert_eq!(case.run_state(&result), "paused");
+    let run = case.executor.snapshot_run(&Case::run_id(&result)).unwrap();
+    let instance = &run.states[0].entries[0].instances[0];
+    assert_eq!(
+        (
+            instance.status.as_str(),
+            instance.attempt,
+            instance.child_id.clone()
+        ),
+        ("pending", 0, None)
+    );
+    assert_eq!(case.host.deleted_targets(), strings(&["child-1"]));
+
+    case.resume(&result).await.expect("resume");
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(30), case.settle(&result))
+        .await
+        .expect("the resumed run re-admits the requeued instance");
+    assert_eq!(finished["state"], "done");
+    assert_eq!(case.host.spawn_calls("a").len(), 2);
+}

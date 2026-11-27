@@ -265,17 +265,34 @@ impl Worker {
             }
             let moved = self.handle_navigate_tree(&navigation).await;
             if !moved.success {
+                // The wire carries either `data` or `error`, never both, so a
+                // failure cannot ship the code report: say in the error that the
+                // files already went back.
                 let error = moved.error.unwrap_or_default();
+                let code_restored = data.get("code").is_some();
                 return response_failure(
                     None,
                     REWIND,
-                    &format!("Failed to restore the conversation: {error}"),
+                    &conversation_failure_message(&error, code_restored),
                     None,
                 );
             }
             data["conversation"] = moved.data.unwrap_or_else(|| json!({}));
         }
         response_success(None, REWIND, Some(data))
+    }
+}
+
+/// The failure text when the conversation move fails. After a successful code
+/// restore the files are already back, and the client must learn that from the
+/// error: a failed response carries no `data`.
+fn conversation_failure_message(error: &str, code_restored: bool) -> String {
+    if code_restored {
+        format!(
+            "Failed to restore the conversation: {error}; the code was already restored, the conversation was not moved"
+        )
+    } else {
+        format!("Failed to restore the conversation: {error}")
     }
 }
 

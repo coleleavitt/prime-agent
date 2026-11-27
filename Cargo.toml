@@ -41,6 +41,11 @@ members = [
     "crates/pa-context",
     "crates/pa-rules",
 ]
+# The root package below exists only so `cargo install --path .` works here.
+# Plain `cargo build`/`cargo test` at the root keep building every crate and
+# skip it; `--workspace` runs build it too, and cargo then warns that its
+# `prime-agent` binary collides with pa-cli's (the same main.rs).
+default-members = ["crates/*"]
 # Crossterm 0.28.1's kitty support check holds the process-wide event reader
 # for 2s on terminals that do not answer. Keep its parser/queued input intact,
 # but cap the query poll to 250ms (late real-terminal replies still get a chance).
@@ -49,6 +54,39 @@ crossterm = { path = "vendor/crossterm" }
 # ratatui 0.30.2 turns on its crossterm 0.29 backend unconditionally; the vendored copy keeps
 # the backend on the patched crossterm 0.28 above (vendor/ratatui/PRIME_AGENT_PATCH.md).
 ratatui = { path = "vendor/ratatui" }
+
+[package]
+name = "prime-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Installs the prime-agent binary from the workspace root (`cargo install --path .`)."
+publish = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "prime-agent"
+path = "crates/pa-cli/src/main.rs"
+test = false
+doctest = false
+bench = false
+
+# `--no-default-features` builds the native product, as for pa-cli.
+[features]
+default = ["pa-cli/default"]
+
+[dependencies]
+pa-cli = { path = "crates/pa-cli", default-features = false }
+pa-daemon = { path = "crates/pa-daemon" }
+pa-os-sandbox = { path = "crates/pa-os-sandbox" }
+pa-types = { path = "crates/pa-types" }
+
+[lints]
+workspace = true
 
 [workspace.package]
 version = "0.10.3"

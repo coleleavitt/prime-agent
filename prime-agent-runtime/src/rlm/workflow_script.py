@@ -284,10 +284,15 @@ class Journal:
     def load(self) -> JournalState:
         state = JournalState()
         try:
-            text = self.path.read_text(encoding="utf-8")
+            raw = self.path.read_bytes()
         except FileNotFoundError:
             return state
-        for line in text.splitlines():
+        # A torn write can end mid-character: decode leniently so the broken
+        # line fails json.loads and is skipped, not the whole resume. Split on
+        # "\n" only: splitlines() also breaks on U+2028, which the writer
+        # emits unescaped (ensure_ascii=False).
+        text = raw.decode("utf-8", errors="replace")
+        for line in text.split("\n"):
             if not line.strip():
                 continue
             try:
@@ -311,13 +316,30 @@ class Journal:
                 state.failed.add(key)
         return state
 
+    def _ends_mid_line(self) -> bool:
+        """Whether the file is non-empty and its last byte is not a newline."""
+        try:
+            with self.path.open("rb") as reader:
+                reader.seek(0, os.SEEK_END)
+                if reader.tell() == 0:
+                    return False
+                reader.seek(-1, os.SEEK_END)
+                return reader.read(1) != b"\n"
+        except FileNotFoundError:
+            return False
+
     def append(self, entry: dict[str, Any]) -> None:
         """Append one line durably: a ``started`` line names the child before its spawn,
         so it must survive a crash right after the spawn."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         created = not self.path.exists()
+        line = json.dumps(entry, ensure_ascii=False, default=str) + "\n"
+        if self._ends_mid_line():
+            # A torn earlier write left a partial line: end it first so this
+            # entry starts its own line instead of being glued onto the prefix.
+            line = "\n" + line
         with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+            handle.write(line)
             handle.flush()
             os.fsync(handle.fileno())
         if created and hasattr(os, "O_DIRECTORY"):

@@ -251,14 +251,53 @@ fn is_local_ip(ip: IpAddr) -> bool {
                 || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
         }
         IpAddr::V6(ip) => {
+            let segments = ip.segments();
+            let embedded = |high: u16, low: u16| {
+                let [a, b] = high.to_be_bytes();
+                let [c, d] = low.to_be_bytes();
+                is_local_ip(IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d)))
+            };
             ip.is_loopback()
                 || ip.is_unspecified()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.is_multicast()
+                || (segments[0] & 0xfe00) == 0xfc00
+                || (segments[0] & 0xffc0) == 0xfe80
                 || ip
                     .to_ipv4_mapped()
                     .is_some_and(|v4| is_local_ip(IpAddr::V4(v4)))
+                // IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::/96) and 6to4
+                // (2002::/16) carry an IPv4 address that decides where the
+                // packet really goes.
+                || (segments[..6].iter().all(|s| *s == 0) && embedded(segments[6], segments[7]))
+                || (segments[0] == 0x64
+                    && segments[1] == 0xff9b
+                    && segments[2..6].iter().all(|s| *s == 0)
+                    && embedded(segments[6], segments[7]))
+                || (segments[0] == 0x2002 && embedded(segments[1], segments[2]))
         }
+    }
+}
+
+/// A DNS resolver that drops loopback and private answers, so a public
+/// name that resolves (or rebinds) to an internal address cannot be reached.
+/// It runs at connect time, for every redirect hop too.
+struct PublicOnlyResolver;
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            let public: Vec<std::net::SocketAddr> =
+                found.filter(|addr| !is_local_ip(addr.ip())).collect();
+            if public.is_empty() {
+                let refusal: Box<dyn std::error::Error + Send + Sync> =
+                    format!("{host} resolves only to local or private addresses").into();
+                return Err(refusal);
+            }
+            let addrs: reqwest::dns::Addrs = Box::new(public.into_iter());
+            Ok(addrs)
+        })
     }
 }
 
@@ -429,11 +468,13 @@ impl Fetcher {
     ///
     /// The HTTP client could not be built (TLS roots).
     pub fn new(options: FetchOptions) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(user_agent())
-            .build()
-            .map_err(|error| error.to_string())?;
+            .user_agent(user_agent());
+        if !options.allow_local {
+            builder = builder.dns_resolver(Arc::new(PublicOnlyResolver));
+        }
+        let client = builder.build().map_err(|error| error.to_string())?;
         Ok(Self {
             client,
             options,
@@ -503,7 +544,11 @@ impl Fetcher {
         cancel: CancellationToken,
     ) -> Result<FetchOutcome, FetchError> {
         let url = validate_url(raw, &self.options)?;
-        let key = url.to_string();
+        let key = {
+            let mut keyed = url.clone();
+            keyed.set_fragment(None);
+            keyed.to_string()
+        };
         if let Some((page, age)) = self.cached(&key) {
             return Ok(FetchOutcome::Page {
                 page,
@@ -781,6 +826,22 @@ impl Fetcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipv6_forms_that_embed_a_local_ipv4_are_local() {
+        for local in [
+            "::127.0.0.1",
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+            "2002:7f00:1::1",
+            "ff02::1",
+        ] {
+            let ip: IpAddr = local.parse().unwrap();
+            assert!(is_local_ip(ip), "{local} must be local");
+        }
+        let public: IpAddr = "2606:4700::1111".parse().unwrap();
+        assert!(!is_local_ip(public));
+    }
 
     #[test]
     fn urls_validate_like_claude_codes_web_fetch() {

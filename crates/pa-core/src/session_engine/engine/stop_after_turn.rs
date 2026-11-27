@@ -57,6 +57,10 @@ impl StopAfterTurn {
         if steer_ends_run {
             return Ok(true);
         }
+        // A terminating batch (`rlm.end_turn()`) ends the run at this
+        // boundary: the riders below join a run that goes on, and one
+        // queued row would start another model call and undo the end.
+        let terminated = context.terminated;
         // The installed features see the boundary only when the
         // run goes on past it (the copy is made only for them).
         let feature_turn = (!crate::features::installed().is_empty()).then(|| context.clone());
@@ -93,6 +97,13 @@ impl StopAfterTurn {
         };
         if stop {
             return Ok(true);
+        }
+        if terminated {
+            tracing::debug!(
+                target: "pa_core::session_engine::stop_after_turn",
+                "a terminating tool batch ends the run: boundary rows are not queued"
+            );
+            return Ok(false);
         }
         let slot = &self.fold_slot;
         if let Some(turn) = experimental_turn {

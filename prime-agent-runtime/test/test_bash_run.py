@@ -203,6 +203,25 @@ class BackgroundLaunchTest(unittest.IsolatedAsyncioTestCase):
                 monitor_module.monitor_stop(started["id"])
         self.assertEqual([launch.get("background") for launch in launches], [None, "monitor"])
 
+    async def test_a_monitor_that_cannot_follow_its_command_kills_it(self):
+        import rlm.monitor  # noqa: F401 - loads the module this test patches
+
+        monitor_module = sys.modules["rlm.monitor"]
+        killed: list[str] = []
+        original_kill = monitor_module.BashHandle.kill
+
+        def record(handle: Any, *args: Any, **kwargs: Any) -> None:
+            killed.append(handle.command)
+            original_kill(handle, *args, **kwargs)
+
+        with (
+            mock.patch.object(monitor_module, "_read_since", side_effect=RuntimeError("no follow")),
+            mock.patch.object(monitor_module.BashHandle, "kill", record),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "no follow"):
+                await asyncio.wait_for(monitor_module.monitor("tail -f /dev/null", description="probe"), AWAIT_TIMEOUT)
+        self.assertEqual(killed, ["tail -f /dev/null"])
+
 
 if __name__ == "__main__":
     unittest.main()

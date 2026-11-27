@@ -20,7 +20,8 @@ Ported from the standalone `agent-guards` crate (extracted from jfc), whose
   (`"interactive"` / `"autonomous"`; `PRIME_AGENT_CONTINUE_MODE` overrides it).
 - **Steering reminders** (`steer`): after a python cell, reminders for what the
   `bash()` guards cannot refuse, over `pa_bash::search`: structural greps run through
-  `subprocess`/`os.system` or past the guard (`allow_grep=True`), fetches blocked by bot protection (use `camoufox-browser`),
+  `subprocess`/`os.system` or past the guard (`allow_grep=True`; none while
+  `PI_BASH_ALLOW_GREP` turns the guard off), fetches blocked by bot protection (use `camoufox-browser`),
   `sed -i` on non-source files or on run-time file lists, unbounded greps over minified
   bundles, and plain-Python writes to project source (no /rewind checkpoint; use the
   edit skill; `# pa: allow-write` marks a deliberate one). First match per session,

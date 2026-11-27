@@ -55,6 +55,9 @@ pub(super) async fn serve(
 ) -> Result<()> {
     let mut consecutive_failures = 0u32;
     let mut recoverable_streak = 0u32;
+    // A rebind that keeps failing (the runtime directory is gone) is retried every tick but
+    // logged once per streak, so an hours-long outage does not flood the daemon log.
+    let mut rebind_failing = false;
     let mut socket_watch = tokio::time::interval(SOCKET_WATCH_INTERVAL);
     socket_watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -119,12 +122,19 @@ pub(super) async fn serve(
                         Err(error) if error.kind() == ErrorKind::NotFound
                     );
                 if vanished {
-                    if let Some(parent) = path.parent() {
-                        let _ = crate::paths::ensure_dir(parent);
+                    if let Some(parent) = path.parent()
+                        && let Err(error) = crate::paths::ensure_dir(parent)
+                        && !rebind_failing
+                    {
+                        supervisor.log_line(&format!(
+                            "daemon socket directory {} could not be recreated: {error:#}",
+                            parent.display()
+                        ));
                     }
                     match bind_transport(path).await {
                         Ok(rebound) => {
                             listener = rebound;
+                            rebind_failing = false;
                             *supervisor.bound_socket_identity.lock_or_recover() =
                                 crate::socket::socket_identity(path);
                             crate::socket::restrict_socket_path(path);
@@ -133,10 +143,16 @@ pub(super) async fn serve(
                                 path.display()
                             ));
                         }
-                        Err(error) => supervisor.log_line(&format!(
-                            "daemon socket {} vanished and the rebind failed: {error:#}",
-                            path.display()
-                        )),
+                        Err(error) => {
+                            if !rebind_failing {
+                                supervisor.log_line(&format!(
+                                    "daemon socket {} vanished and the rebind failed (retrying every {}s): {error:#}",
+                                    path.display(),
+                                    SOCKET_WATCH_INTERVAL.as_secs()
+                                ));
+                            }
+                            rebind_failing = true;
+                        }
                     }
                 }
                 continue;

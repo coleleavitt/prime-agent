@@ -104,8 +104,7 @@ stall, which no user rides. The timed contract is locked by
 <codepoint> ~` (xterm modifyOtherKeys, also tmux `extended-keys` in its xterm format) parses
 as the CSI-u key `CSI <codepoint> ; <modifiers> u` — Ctrl+Backspace `CSI 27;5;127~` is
 Backspace+CONTROL, Ctrl+Enter `CSI 27;5;13~` is Enter+CONTROL. Upstream has no case for
-the form, and its parse error clears the whole pending input buffer, so every key typed with
-it vanished. The product still resets mode 2 at each surface start; this covers a terminal
+the form, so each key typed with it fails to parse and is dropped. The product still resets mode 2 at each surface start; this covers a terminal
 that sends the form anyway. Pinned by `test_parse_csi_modify_other_keys` (the vendored crate is
 outside the workspace: run it from a scratch copy with an empty `[workspace]` table).
 

@@ -65,6 +65,9 @@ impl State {
                 .memory_size(manifest.memory_bytes)
                 .instances(64)
                 .tables(64)
+                // A table's element count is its own allocation, outside the
+                // linear-memory cap.
+                .table_elements(1_000_000)
                 .memories(16)
                 .build(),
             plugin: plugin.to_string(),

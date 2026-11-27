@@ -270,8 +270,8 @@ pub(crate) async fn execute_prepared_tool_call(
                 };
             }
             ExecutedToolCallOutcome {
+                is_error: result.is_error,
                 result,
-                is_error: false,
             }
         }
         Err(error) => {

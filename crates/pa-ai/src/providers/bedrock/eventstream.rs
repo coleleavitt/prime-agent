@@ -146,14 +146,16 @@ impl EventStreamDecoder {
                 self.buffer.clear();
                 break;
             }
-            if self.buffer.len() < total_len {
-                break;
-            }
+            // The prelude is checked before waiting for the rest of the frame, so a corrupt
+            // length never makes the decoder wait for bytes that will not come.
             let headers_len = read_u32(&self.buffer[4..]) as usize;
             let prelude_crc = read_u32(&self.buffer[8..]);
             if crc32(&self.buffer[..8]) != prelude_crc {
                 // Corrupt prelude; drop the buffered bytes.
                 self.buffer.clear();
+                break;
+            }
+            if self.buffer.len() < total_len {
                 break;
             }
             let message = &self.buffer[..total_len];
@@ -284,6 +286,18 @@ mod tests {
             .map(|m| (m.event_type.as_deref(), m.payload.as_slice()))
             .collect();
         assert_eq!(decoded, [(Some("metadata"), &b"{}"[..])]);
+    }
+
+    #[test]
+    fn a_corrupt_prelude_is_dropped_without_waiting_for_its_length() {
+        // A huge declared length with a bad prelude CRC, then a good frame.
+        let mut stream = vec![0x7F, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0];
+        stream.extend(frame("metadata", b"{}"));
+        let mut decoder = EventStreamDecoder::new();
+        assert!(decoder.push(&stream).is_empty());
+        // The decoder is not left waiting on the bogus length.
+        let messages = decoder.push(&frame("metadata", b"{}"));
+        assert_eq!(messages.len(), 1);
     }
 
     #[test]

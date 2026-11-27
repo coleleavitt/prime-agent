@@ -641,7 +641,8 @@ fn brace_range_count(text: &str) -> Option<u64> {
     let (lo, hi) = inner.split_once("..")?;
     let lo: u64 = lo.parse().ok()?;
     let hi: u64 = hi.parse().ok()?;
-    Some(lo.abs_diff(hi) + 1)
+    // `{0..18446744073709551615}` has 2^64 members: saturate instead of overflowing.
+    Some(lo.abs_diff(hi).saturating_add(1))
 }
 
 /// Iteration count a `$(seq ...)` substitution produces when its arguments
@@ -671,7 +672,7 @@ fn seq_command_count(body: &List) -> Option<u64> {
         .collect::<Option<_>>()?;
     match args.as_slice() {
         [n] if *n >= 1 => Some(*n),
-        [lo, hi] if hi >= lo => Some(hi - lo + 1),
+        [lo, hi] if hi >= lo => Some((hi - lo).saturating_add(1)),
         _ => None,
     }
 }

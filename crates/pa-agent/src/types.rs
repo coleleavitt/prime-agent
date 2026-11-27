@@ -483,6 +483,9 @@ pub struct AgentToolResult {
     pub content: Vec<ToolResultContent>,
     #[serde(default)]
     pub details: serde_json::Value,
+    /// Whether the returned content describes a failed tool execution.
+    #[serde(skip)]
+    pub is_error: bool,
     /// Hint that the agent should stop after the current tool batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminate: Option<bool>,
@@ -498,6 +501,7 @@ impl AgentToolResult {
         AgentToolResult {
             content: vec![ToolResultContent::text(s)],
             details: serde_json::Value::Null,
+            is_error: false,
             terminate: None,
             host_facts: serde_json::Value::Null,
         }
@@ -507,6 +511,7 @@ impl AgentToolResult {
         AgentToolResult {
             content: vec![ToolResultContent::text(s)],
             details: serde_json::Value::Object(serde_json::Map::new()),
+            is_error: true,
             terminate: None,
             host_facts: serde_json::Value::Null,
         }
@@ -684,6 +689,10 @@ pub struct ShouldStopAfterTurnContext {
     /// Messages returned by this invocation; prompts include initial prompts,
     /// continuations exclude prior context.
     pub new_messages: Vec<AgentMessage>,
+    /// The turn's tool batch asked the run to end (a terminating result, such
+    /// as `rlm.end_turn()`): the run stops here unless a message is queued, so
+    /// a hook must not queue rows that only ride a run that goes on.
+    pub terminated: bool,
 }
 
 pub type GetContinuationMessagesContext = ShouldStopAfterTurnContext;

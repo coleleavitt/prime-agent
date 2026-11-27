@@ -310,3 +310,87 @@ async fn executor_failure_stops_its_python_processes() {
     );
     assert!(gone(pid).await, "the failed loop left the call running");
 }
+
+/// Run `case.start()` until `parked` is set (the admission phase is
+/// suspended inside the held call), returning the future to finish it.
+async fn pause_run_while_parked(case: &Case, parked: &super::fake::Event) {
+    parked.wait().await;
+    let run_id = case.executor.run_ids()[0].clone();
+    let cell = case.executor.inner.find(&run_id).expect("the live run");
+    cell.with(|run| run.state = crate::factory::executor::model::RunState::Paused);
+}
+
+#[tokio::test]
+async fn a_pause_during_a_call_start_requeues_the_instance_for_the_resume() {
+    let case = python_case();
+    case.store_machine(
+        json!({ "states": [{ "id": "call", "entry": true, "python": py("plan"),
+                             "outputs": [{ "name": "items", "type": "json" }, { "name": "mode", "type": "text" }] }] }),
+        "sw",
+    );
+    let (entered, release) = case.python.hold_next_start();
+    let start = case.start();
+    tokio::pin!(start);
+    let result = tokio::select! {
+        result = &mut start => result,
+        () = async {
+            pause_run_while_parked(&case, &entered).await;
+            release.set();
+            std::future::pending::<()>().await;
+        } => unreachable!(),
+    };
+    assert_eq!(case.run_state(&result), "paused");
+    let run_id = Case::run_id(&result);
+    let run = case.executor.snapshot_run(&run_id).unwrap();
+    let instance = &run.states[0].entries[0].instances[0];
+    assert_eq!(
+        (
+            run.states[0].entries[0].status.as_str(),
+            instance.status.as_str(),
+            instance.attempt
+        ),
+        ("running", "pending", 0)
+    );
+
+    case.resume(&result).await.expect("resume");
+    let status = tokio::time::timeout(std::time::Duration::from_secs(30), finish(&case, &result))
+        .await
+        .expect("the resumed run re-admits the requeued call");
+    assert_eq!(status["state"], "done");
+    assert_eq!(node_status(&status, "call")["attempts"], 1);
+}
+
+#[tokio::test]
+async fn a_call_that_exits_after_stop_began_is_cancelled_not_done() {
+    let case = python_case();
+    case.store_machine(
+        json!({ "states": [{ "id": "call", "entry": true, "python": py("plan"),
+                             "outputs": [{ "name": "items", "type": "json" }, { "name": "mode", "type": "text" }] }] }),
+        "sw",
+    );
+    let result = case.start().await;
+    let run_id = Case::run_id(&result);
+    let cell = case.executor.inner.find(&run_id).expect("the live run");
+    let slot = crate::factory::executor::engine::Slot {
+        state: 0,
+        entry: 0,
+        instance: 0,
+    };
+    // No yield since the start: the control loop has not run. stop() has
+    // flipped the state, but its cancellation pass has not claimed the call.
+    cell.with(|run| run.state = crate::factory::executor::model::RunState::Stopping);
+    for _ in 0..3000 {
+        if cell.python.finished(slot) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(cell.python.finished(slot), "the call never exited");
+    case.executor.inner.apply_python_exit(&cell, slot).await;
+    let run = case.executor.snapshot_run(&run_id).unwrap();
+    assert_eq!(
+        run.states[0].entries[0].instances[0].status.as_str(),
+        "cancelled"
+    );
+    assert_eq!(run.states[0].entries[0].instances[0].answer, None);
+}

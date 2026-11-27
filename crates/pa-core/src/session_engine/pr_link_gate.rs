@@ -50,10 +50,14 @@ struct PrLinkGate {
 }
 
 impl HostRequestPolicy for PrLinkGate {
-    fn review(&self, request_type: &str, data: &Value) -> GateFuture<Option<String>> {
+    fn review_updating(
+        &self,
+        request_type: &str,
+        data: &Value,
+    ) -> GateFuture<Result<Option<Value>, String>> {
         match &self.inner {
-            Some(inner) => inner.review(request_type, data),
-            None => Box::pin(async { None }),
+            Some(inner) => inner.review_updating(request_type, data),
+            None => Box::pin(async { Ok(None) }),
         }
     }
 
@@ -246,6 +250,41 @@ mod tests {
         assert_eq!(
             tracker.observe("bash.follow", &follow, &reply("j9", &finished(CREATED, 0))),
             None
+        );
+    }
+
+    /// An inner gate that rewrites every request it reviews.
+    struct Rewrite;
+
+    impl HostRequestPolicy for Rewrite {
+        fn review_updating(
+            &self,
+            _request_type: &str,
+            _data: &Value,
+        ) -> GateFuture<Result<Option<Value>, String>> {
+            Box::pin(async { Ok(Some(json!({ "allow": ["grep"] }))) })
+        }
+
+        fn after(
+            &self,
+            _request_type: &str,
+            _data: &Value,
+            _outcome: Result<&Value, &str>,
+        ) -> GateFuture<()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn the_inner_gates_rewrite_reaches_the_handler() {
+        let session = Arc::new(tokio::sync::Mutex::new(SessionManager::in_memory(
+            std::path::Path::new("/tmp"),
+        )));
+        let gate = pr_link_gate(session, Some(Arc::new(Rewrite)));
+        assert_eq!(
+            gate.review_updating("bash.run", &json!({ "command": "rg -n 'fn x' src" }))
+                .await,
+            Ok(Some(json!({ "allow": ["grep"] })))
         );
     }
 

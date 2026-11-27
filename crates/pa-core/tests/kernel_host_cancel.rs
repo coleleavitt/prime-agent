@@ -149,15 +149,16 @@ async fn host_cancel_fires_the_named_request_token_and_the_reply_still_settles()
 struct Waiting;
 
 impl HostRequestPolicy for Waiting {
-    fn review(
+    fn review_updating(
         &self,
         request_type: &str,
         _data: &Value,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Value>, String>> + Send>>
+    {
         if request_type == "probe.wait" {
             Box::pin(std::future::pending())
         } else {
-            Box::pin(async { None })
+            Box::pin(async { Ok(None) })
         }
     }
 

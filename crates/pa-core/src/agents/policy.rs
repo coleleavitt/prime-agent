@@ -165,7 +165,11 @@ struct AgentToolGate {
 type GateFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 impl HostRequestPolicy for AgentToolGate {
-    fn review(&self, request_type: &str, data: &Value) -> GateFuture<Option<String>> {
+    fn review_updating(
+        &self,
+        request_type: &str,
+        data: &Value,
+    ) -> GateFuture<Result<Option<Value>, String>> {
         if let Some(tool) = self
             .denied
             .iter()
@@ -177,11 +181,11 @@ impl HostRequestPolicy for AgentToolGate {
                 tool.capability(),
                 tool.names()[0]
             );
-            return Box::pin(async move { Some(reason) });
+            return Box::pin(async move { Err(reason) });
         }
         match &self.inner {
-            Some(inner) => inner.review(request_type, data),
-            None => Box::pin(async { None }),
+            Some(inner) => inner.review_updating(request_type, data),
+            None => Box::pin(async { Ok(None) }),
         }
     }
 

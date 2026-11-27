@@ -1415,6 +1415,26 @@ impl AgentSessionEngine {
             {
                 engine.set_auth_notice_sink(sink);
             }
+            // Persistent shells this session left running keep their completion notices
+            // across a worker or daemon restart.
+            if let Some(daemon) = self.self_weak.lock_or_recover().clone() {
+                tokio::spawn(async move {
+                    // The engine is stored once this build returns.
+                    for _ in 0..100 {
+                        let Some(daemon) = daemon.upgrade() else {
+                            return;
+                        };
+                        let core = daemon.session.lock().await.clone();
+                        if let Some(core) = core {
+                            let session_id = core.session.session_id().await;
+                            daemon.rearm_persistent_shell_watches(&session_id);
+                            return;
+                        }
+                        drop(daemon);
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                });
+            }
             // A queue-mode switch that landed mid-build wrote only the live slot: re-apply the
             // modes so the first build never serves a stale one.
             let (steering_mode, follow_up_mode) = {

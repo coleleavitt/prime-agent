@@ -322,7 +322,7 @@ pub(super) fn apply(
 fn check_destination(path: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            Err("the path is now a symlink".to_string())
+            Err("the path is a symlink; a restore does not write through links".to_string())
         }
         Ok(metadata) if !metadata.is_file() => Err("the path is not a regular file".to_string()),
         Ok(_) => Ok(()),
