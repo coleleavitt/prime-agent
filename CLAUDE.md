@@ -67,6 +67,12 @@ callable surface; a unit test pins its protocol number to `REPL_PROTOCOL_VERSION
   reports its end).
 - Runtime: kernel span tracing, workflow v1, bash activity rows (`bashCommands`, `bash.consumed`), the fd-2 stderr
   tee, the pidfd owner watchdog with a raw-syscall fallback.
+- One memory database (`pa-memory`, feature `memory`; `docs/memory-db-design.md` sections 2-3):
+  `<agent dir>/memory/memory.db` holds every remembered fact as a `memories` row. Personal `rlm.memory` notes and the
+  brain's pins, excludes and summaries are database-owned (`owner = 'db'`); auto-memory files, Claude Code and agent
+  memory, harness memories, pa-context compartments and magic-context rows are mirrored in by `ingest::sync` when their
+  origin's mtime or length changes (`owner = 'mirror'`; the origin file stays the source). Readers (search, the digest
+  hook) read the database only.
 - Queued steers join the running turn at its next boundary (Claude Code's mid-turn delivery) instead of ending the
   run: `pa-core::session_engine::steering_fold` admits them like a busy-session steer (skill and template expansion,
   the features' prompt review), `pa-daemon::worker::steer_fold` takes the lane's plain user steers and settles their
@@ -284,7 +290,7 @@ the `claude_code` reader and behind workspace trust, the hold-refusal classifier
 The fork's TS-only features are ported as removable feature crates (`docs/fork-feature-crates.md`): `pa-trace`,
 `pa-recall`, `pa-toolforge`, `pa-dream` (standalone + in-session, `/dream`), `pa-workflow` (V1 host; the dormant V2
 was deleted, tag `workflow-v2-dormant`), `pa-ledger`, `pa-ravo` (gate, referee, trust windows, `ravo.run`, `/ravo`), `pa-learning`,
-`pa-retrieval` (flyrag learning rerank of daemon sessions' harness digest, fed by a tick at every agent stop;
+`pa-memory` (the one memory database, `<agent dir>/memory/memory.db`, `docs/memory-db-design.md`), `pa-retrieval` (flyrag learning rerank of daemon sessions' harness digest, fed by a tick at every agent stop;
 needs `pa-ledger`; plus the brain, `docs/brain-design.md`: the `brain` skill's `brain.*` requests search every
 session's harness memories, every project's auto-memory files and CortexKit magic-context's DB read-only via
 `rusqlite`, with pins/excludes/supersession and synthesized per-project summaries in the digest),
