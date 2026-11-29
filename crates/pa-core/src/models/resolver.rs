@@ -283,15 +283,20 @@ fn fuzzy_exact<'a>(pattern: &str, available_models: &'a [Model]) -> Option<&'a M
 }
 
 /// Glob match (`?*[]` patterns, case-insensitive) against provider/id and id.
-fn glob_matches(pattern: &str, model: &Model) -> bool {
-    let full_id = format!("{}/{}", model.provider, model.id);
-    let matcher = globset::Glob::new(pattern)
+///
+/// The matcher is compiled once per pattern by the caller: compiling a glob builds a regex
+/// automaton, and doing it per model cost seconds of CPU at every session start.
+fn glob_matches(matcher: Option<&globset::GlobMatcher>, model: &Model) -> bool {
+    let Some(matcher) = matcher else {
+        return false;
+    };
+    matcher.is_match(format!("{}/{}", model.provider, model.id)) || matcher.is_match(&model.id)
+}
+
+fn compile_glob(pattern: &str) -> Option<globset::GlobMatcher> {
+    globset::Glob::new(pattern)
         .ok()
-        .and_then(|glob| glob.compile_matcher().into());
-    match matcher {
-        Some(matcher) => matcher.is_match(&full_id) || matcher.is_match(&model.id),
-        None => false,
-    }
+        .map(|glob| glob.compile_matcher())
 }
 
 /// Whether the scope would select this reference if it became available.
@@ -336,10 +341,13 @@ fn pattern_matches<'a>(
             }
             _ => (pattern, None),
         };
-        let case_fold = glob_pattern.to_lowercase();
+        let case_fold = compile_glob(&glob_pattern.to_lowercase());
+        let exact_case = compile_glob(glob_pattern);
         let matching = available_models
             .iter()
-            .filter(|model| glob_matches(&case_fold, model) || glob_matches(glob_pattern, model))
+            .filter(|model| {
+                glob_matches(case_fold.as_ref(), model) || glob_matches(exact_case.as_ref(), model)
+            })
             .collect();
         return (matching, thinking_level, None);
     }

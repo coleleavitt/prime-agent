@@ -59,15 +59,36 @@ fn path_to_posix(path: &Path) -> String {
 }
 
 /// minimatch-style single-pattern match over a posix path string.
+///
+/// Compiling a glob builds a regex automaton, and resolution tests every discovered file against
+/// every pattern in up to six forms, so the compiled matchers are kept per pattern string.
 pub(crate) fn minimatch(value: &str, pattern: &str) -> bool {
-    let Ok(glob) = GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .backslash_escape(true)
-        .build()
-    else {
-        return false;
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
+    /// More distinct patterns than this is no real configuration: start over.
+    const MAX_CACHED_PATTERNS: usize = 1024;
+    static MATCHERS: LazyLock<Mutex<HashMap<String, Option<Arc<globset::GlobMatcher>>>>> =
+        LazyLock::new(Mutex::default);
+
+    let matcher = {
+        let mut cache = MATCHERS.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= MAX_CACHED_PATTERNS && !cache.contains_key(pattern) {
+            cache.clear();
+        }
+        cache
+            .entry(pattern.to_owned())
+            .or_insert_with(|| {
+                GlobBuilder::new(pattern)
+                    .literal_separator(true)
+                    .backslash_escape(true)
+                    .build()
+                    .ok()
+                    .map(|glob| Arc::new(glob.compile_matcher()))
+            })
+            .clone()
     };
-    glob.compile_matcher().is_match(value)
+    matcher.is_some_and(|matcher| matcher.is_match(value))
 }
 
 /// The relative-path, basename, and full-path match candidates for a file,

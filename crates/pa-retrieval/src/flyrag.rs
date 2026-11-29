@@ -130,7 +130,9 @@ impl FlyRagReranker {
     ///
     /// Returns [`crate::RetrievalError::Json`] on a malformed file.
     pub fn load<R: Read>(reader: R) -> Result<Self> {
-        let mut back: Self = serde_json::from_reader(reader)?;
+        // Buffered: serde_json reads a bare `File` one byte per `read` syscall, which for the
+        // index's embedding vectors was seconds of CPU on every worker start.
+        let mut back: Self = serde_json::from_reader(std::io::BufReader::new(reader))?;
         // Migrate stale state: a file written before `FlyRag::doc_units`
         // existed deserialises with an empty vec via `#[serde(default)]`.
         // The call is a no-op once the vectors are aligned.
