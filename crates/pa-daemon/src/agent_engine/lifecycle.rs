@@ -1380,6 +1380,7 @@ impl AgentSessionEngine {
                             pa_core::session_engine::turn_boundary::RefinePlanningContext {
                                 model,
                                 global_harness_dir: daemon.config.global_harness_dir(),
+                                agent_dir: Some(daemon.config.agent_dir.clone()),
                                 refine_call: pa_core::session_engine::refine::default_refiner_call(
                                     api_key, None, session_id,
                                 ),

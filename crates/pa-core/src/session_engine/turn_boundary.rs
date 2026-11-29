@@ -55,6 +55,9 @@ pub struct PendingRefine {
 pub struct RefinePlanningContext {
     pub model: pa_types::ai::Model,
     pub global_harness_dir: std::path::PathBuf,
+    /// The session's agent directory (see
+    /// [`crate::refinement::executor::RefineOptions::agent_dir`]).
+    pub agent_dir: Option<std::path::PathBuf>,
     pub refine_call: crate::refinement::executor::RefinerFn,
 }
 
@@ -716,6 +719,7 @@ impl TurnBoundaryRequests {
                     let mut dirs =
                         super::refine::RefinementSessionDirs::of(&*runtime.session.lock().await);
                     dirs.package_state = requests.package_harness.get().cloned();
+                    dirs.agent_dir.clone_from(&context.agent_dir);
                     let preview = {
                         super::refine::preview_refinement(
                             dirs,

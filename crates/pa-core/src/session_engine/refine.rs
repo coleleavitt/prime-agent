@@ -231,6 +231,7 @@ fn apply_staged_recurrence_reverts(
         rollback_id: None,
         package_state,
         corrections: Vec::new(),
+        agent_dir: None,
     };
     for id in &ids {
         let Some(target) = history.iter().find(|item| &item.id == id).cloned() else {
@@ -634,6 +635,7 @@ pub async fn preview_refinement(
         rollback_id: None,
         package_state: options.package_state.clone(),
         corrections: Vec::new(),
+        agent_dir: session.agent_dir.clone(),
     };
     let plan = strip_display_prefixes(
         plan_refinement(
@@ -664,6 +666,8 @@ pub struct RefinementSessionDirs {
     /// The session's read-only package overlay (upstream #2298) a preview
     /// plans against.
     pub package_state: Option<std::sync::Arc<crate::refinement::HarnessState>>,
+    /// The session's agent directory, for the refiner's extension guidance.
+    pub agent_dir: Option<PathBuf>,
 }
 
 impl RefinementSessionDirs {
@@ -673,6 +677,7 @@ impl RefinementSessionDirs {
             local_harness_dir: local_harness_state_dir(session),
             has_session_dir: session.has_session_dir(),
             package_state: None,
+            agent_dir: None,
         }
     }
 }

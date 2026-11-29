@@ -38,6 +38,9 @@ pub struct RefineOptions {
     /// Captured corrections the refiner receives as explicit input
     /// ([`super::corrections`]); empty for most runs.
     pub corrections: Vec<super::corrections::QueuedCorrection>,
+    /// The session's agent directory: the registered extension kinds read
+    /// what they already store there to guide the refiner.
+    pub agent_dir: Option<std::path::PathBuf>,
 }
 
 /// A planned refinement awaiting application.
@@ -439,7 +442,7 @@ pub async fn plan_refinement(
         if let Some(corrections) = super::corrections::prompt_section(&options.corrections) {
             sections.push(corrections);
         }
-        if let Some(guidance) = super::extension::planner_guidance() {
+        if let Some(guidance) = super::extension::planner_guidance(options.agent_dir.as_deref()) {
             sections.push(guidance);
         }
         sections.push(

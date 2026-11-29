@@ -17,7 +17,7 @@
 //! refinement: an unknown kind is dropped as before.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use serde_json::{Value, json};
@@ -61,6 +61,13 @@ pub trait RefinementExtension: Send + Sync {
     /// What the refiner is told about the kind: when to propose it and
     /// what its `content` holds.
     fn guidance(&self) -> String;
+
+    /// [`Self::guidance`] for a refinement running in `agent_dir`, for a kind
+    /// whose guidance depends on what is already stored there. Defaults to
+    /// the plain guidance.
+    fn guidance_in(&self, _agent_dir: Option<&Path>) -> String {
+        self.guidance()
+    }
 
     /// The deterministic gate: `Err` (the reason) refuses the edit before
     /// any gate or model judges it. Must not write anything.
@@ -163,7 +170,7 @@ pub fn lift_extension_kind(edit: &mut Value) {
 /// The refiner prompt section describing the registered kinds; `None` when
 /// none is registered.
 #[must_use]
-pub fn planner_guidance() -> Option<String> {
+pub fn planner_guidance(agent_dir: Option<&Path>) -> Option<String> {
     let extensions = refinement_extensions();
     if extensions.is_empty() {
         return None;
@@ -178,7 +185,7 @@ pub fn planner_guidance() -> Option<String> {
             text,
             "- kind `{}`: {}",
             extension.kind(),
-            extension.guidance().trim()
+            extension.guidance_in(agent_dir).trim()
         );
     }
     text.push_str("</extension_kinds>");
@@ -277,5 +284,56 @@ pub fn record_extension_edits(
         .or_insert_with(|| Value::Array(Vec::new()));
     if let Some(list) = entry.as_array_mut() {
         list.extend(records);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads the agent directory it is given, as a kind that lists its own
+    /// stored entries would.
+    struct DirAware;
+
+    impl RefinementExtension for DirAware {
+        fn kind(&self) -> &'static str {
+            "test-dir-aware"
+        }
+
+        fn guidance(&self) -> String {
+            "plain guidance".to_string()
+        }
+
+        fn guidance_in(&self, agent_dir: Option<&Path>) -> String {
+            agent_dir.map_or_else(
+                || self.guidance(),
+                |dir| format!("guidance for {}", dir.display()),
+            )
+        }
+
+        fn validate(
+            &self,
+            _edit: &ExtensionEdit,
+            _context: &ExtensionContext,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn apply(
+            &self,
+            _edit: &ExtensionEdit,
+            _context: &ExtensionContext,
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn planner_guidance_hands_the_agent_dir_to_each_kind() {
+        register_refinement_extension(Arc::new(DirAware));
+        let with_dir = planner_guidance(Some(Path::new("/agent"))).expect("a kind is registered");
+        assert!(with_dir.contains("guidance for /agent"), "{with_dir}");
+        let without_dir = planner_guidance(None).expect("a kind is registered");
+        assert!(without_dir.contains("plain guidance"), "{without_dir}");
     }
 }

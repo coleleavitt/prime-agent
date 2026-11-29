@@ -417,10 +417,9 @@ pub(crate) async fn prepare_refinement(
 ) -> anyhow::Result<ReadyRefinement> {
     let (session_dirs, cwd) = {
         let session = session.lock().await;
-        (
-            RefinementSessionDirs::of(&session),
-            session.get_cwd().to_path_buf(),
-        )
+        let mut dirs = RefinementSessionDirs::of(&session);
+        dirs.agent_dir = agent_dir.map(Path::to_path_buf);
+        (dirs, session.get_cwd().to_path_buf())
     };
     let session_cwd = cwd.clone();
     // The master switch (upstream #3578): a disabled session plans nothing.
@@ -458,6 +457,7 @@ pub(crate) async fn prepare_refinement(
         rollback_id: options.rollback_id.clone(),
         package_state: options.package_state.clone(),
         corrections: Vec::new(),
+        agent_dir: agent_dir.map(Path::to_path_buf),
     };
     let requested_scope = if global_scope {
         HarnessScope::Global

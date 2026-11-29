@@ -121,12 +121,14 @@ impl PrintRun {
                 let model = model.clone();
                 let api_key = api_key.clone();
                 let global_harness_dir = global_harness_dir.clone();
+                let agent_dir = config.agent_dir.clone();
                 let session_id = refine_session_id;
                 move || {
                     Some(
                         crate::session_engine::turn_boundary::RefinePlanningContext {
                             model: model.clone(),
                             global_harness_dir: global_harness_dir.clone(),
+                            agent_dir: Some(agent_dir.clone()),
                             refine_call: crate::session_engine::refine::default_refiner_call(
                                 api_key.clone(),
                                 None,
