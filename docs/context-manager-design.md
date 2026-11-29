@@ -105,10 +105,11 @@ least 25k, gentle/firm/urgent at 20/40/60% of that, refired after 25k tokens of 
 
 ## State
 
-`<session artifacts>/context/state.json` (schema 1, atomic write): the tag book, dropped and queued tags,
+The session's state is the memory database's document `context:<session id>` (schema 1, `docs/memory-db-design.md`): the tag book, dropped and queued tags,
 compartments (range keys, title, importance, tiers), the frozen `m0` text and the compartment count it covers,
 the historian's failure count and next-allowed time. Resume rebuilds the same messages, so the same state renders
-the same bytes.
+the same bytes. The state used to live in `<session artifacts>/context/state.json`: the first load imports that file into the
+document and leaves the file in place, unwritten from then on. Without a database that opens, the file stays the store.
 
 ## Scope and switches
 

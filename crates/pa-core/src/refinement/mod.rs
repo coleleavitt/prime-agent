@@ -699,3 +699,12 @@ pub mod store;
 
 // Export the compact-text helper for the digest formatter.
 pub(crate) use compact_text as compact_harness_text;
+pub use store::document::{
+    HarnessDocumentBackend,
+    harness_document_exists,
+    parse_harness_document,
+    read_harness_document_text,
+    set_harness_document_backend,
+    write_harness_document_file,
+    write_harness_document_text,
+};

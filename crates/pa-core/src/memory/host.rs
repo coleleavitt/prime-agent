@@ -3,7 +3,9 @@
 //! sends `memory.<op>` and the handler returns the op's payload. A
 //! `MemoryError` comes back as `{"error": <message>, "code": <stable>}`
 //! for the kernel to raise as `ValueError`; an I/O panic stays an
-//! infrastructure error (`RuntimeError`).
+//! infrastructure error (`RuntimeError`). Each request names its tree with
+//! an optional `scope`: `"personal"` (the default) is the personal tree,
+//! `"project"` the session's auto-memory directory when it has one.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,42 +31,100 @@ pub const MEMORY_HOST_REQUESTS: &[&str] = &[
 const DEFAULT_SEARCH_LIMIT: usize = 100;
 const MAX_SEARCH_LIMIT: usize = 500;
 
-/// Register the `memory.*` handlers against `store` (one per session).
-pub fn register_host_handlers(handlers: &mut HostRequestHandlers, root: PathBuf) {
-    let store = Arc::new(LocalStore::new(root));
+/// The stores one session's requests address: the personal tree, and the
+/// project's auto-memory directory when the session has one.
+struct MemoryStores {
+    personal: LocalStore,
+    project: Option<LocalStore>,
+}
+
+impl MemoryStores {
+    fn new(personal_root: PathBuf, project_root: Option<PathBuf>) -> Self {
+        Self {
+            personal: LocalStore::new(personal_root),
+            project: project_root.map(LocalStore::new),
+        }
+    }
+
+    /// The store the request's `scope` names. An absent or null scope is
+    /// `"personal"`; a project request without a project root, and any
+    /// other scope, are refused as `invalid_scope`.
+    fn resolve(&self, data: &Value) -> Result<&LocalStore, MemoryError> {
+        let scope = match data.get("scope") {
+            None | Some(Value::Null) => "personal",
+            Some(Value::String(name)) => name.as_str(),
+            Some(other) => {
+                return Err(MemoryError::InvalidScope {
+                    reason: format!("scope must be a string, got {other}"),
+                });
+            }
+        };
+        match scope {
+            "personal" => Ok(&self.personal),
+            "project" => self
+                .project
+                .as_ref()
+                .ok_or_else(|| MemoryError::InvalidScope {
+                    reason: "this session has no project memory".to_string(),
+                }),
+            other => Err(MemoryError::InvalidScope {
+                reason: format!("`{other}` is not a scope; use \"personal\" or \"project\""),
+            }),
+        }
+    }
+}
+
+/// Register the `memory.*` handlers: the personal tree at `personal_root`,
+/// and the project scope at `project_root` when the session has one.
+pub fn register_host_handlers(
+    handlers: &mut HostRequestHandlers,
+    personal_root: PathBuf,
+    project_root: Option<PathBuf>,
+) {
+    let stores = Arc::new(MemoryStores::new(personal_root, project_root));
     for &name in MEMORY_HOST_REQUESTS {
-        let store = store.clone();
+        let stores = stores.clone();
         handlers.register(
             name,
             host_handler(move |payload| {
-                let store = store.clone();
+                let stores = stores.clone();
                 async move {
-                    tokio::task::spawn_blocking(move || dispatch(name, &store, &payload)).await?
+                    tokio::task::spawn_blocking(move || dispatch(name, &stores, &payload)).await?
                 }
             }),
         );
     }
 }
 
+/// One operation on the store a request's scope names.
+type Operation = fn(&LocalStore, &Value) -> Result<Value, MemoryError>;
+
+fn operation(request: &str) -> Option<Operation> {
+    match request {
+        "memory.read" => Some(read),
+        "memory.write" => Some(write),
+        "memory.append" => Some(append),
+        "memory.str_replace" => Some(str_replace),
+        "memory.delete" => Some(delete),
+        "memory.list" => Some(list),
+        "memory.search" => Some(search),
+        _ => None,
+    }
+}
+
 fn dispatch(
     request: &str,
-    store: &LocalStore,
+    stores: &MemoryStores,
     payload: &HostRequestPayload,
 ) -> anyhow::Result<Value> {
-    let outcome = match request {
-        "memory.read" => read(store, &payload.data),
-        "memory.write" => write(store, &payload.data),
-        "memory.append" => append(store, &payload.data),
-        "memory.str_replace" => str_replace(store, &payload.data),
-        "memory.delete" => delete(store, &payload.data),
-        "memory.list" => list(store, &payload.data),
-        "memory.search" => search(store, &payload.data),
-        other => {
-            return Err(anyhow::anyhow!(
-                "memory host request: unknown operation `{other}`"
-            ));
-        }
+    let Some(operation) = operation(request) else {
+        return Err(anyhow::anyhow!(
+            "memory host request: unknown operation `{request}`"
+        ));
     };
+    let outcome = stores
+        .resolve(&payload.data)
+        .and_then(|store| operation(store, &payload.data));
     match outcome {
         Ok(value) => Ok(value),
         Err(error) => Ok(json!({

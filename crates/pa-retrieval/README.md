@@ -22,8 +22,12 @@ corrections are not queued, since the self-correction tap reads `toolCall`-role 
 the memory upserts and removals of new records with their
   admission-time novelty, periodic compaction, and the save.
 - The brain (`src/brain/`):
-  - the corpus: global and every session's local harness memories, every project's auto-memory files, personal
-    memory files, and CortexKit magic-context's active rows (read-only, `rusqlite`), re-read by file stamp;
+  - the corpus: the records of the memory database (`pa-memory`, `<agent dir>/memory/memory.db`), which holds every
+    source the brain searches: global and session-local harness memories, auto-memory files (`file`), personal
+    memory files (`personal`), Claude Code's memory files (`claude-code`), user-scope agent memory (`agent`),
+    CortexKit magic-context's active rows (`magic-context`) and the folded history of each session (`compartment`).
+    The brain reads the database only; `pa-memory` syncs the origin files into it. The corpus reloads when the
+    database's generation moves. The `MEMORY` index rows of the file, personal, Claude Code and agent sources are skipped, so an index is never a search hit;
   - project identity as magic-context's `git:<smallest root commit>`, a session's project from its transcript
     header's `cwd`;
   - search: BM25 over the corpus, source and current-project boosts, flyrag's learned term (read without an offer),
@@ -31,8 +35,10 @@ the memory upserts and removals of new records with their
   - supersession: recorded (`brain.supersede`), declared (`metadata.supersededBy`), a `<stem>_part_<N>` series
     keeps its highest part, identical normalized content keeps the newest copy; each newly superseded harness
     memory gets one detached `Misled` (at the tick);
-  - controls and synthesized summaries as the `memoryControls` / `memorySynthesis` extension keys of the global
-    `harness_state.json` (written under its lock);
+  - controls and synthesized summaries live in the memory database: pins, excludes and supersessions are rows of its
+    `controls` table, and the summaries are the kv value `brain.synthesis`. A one-time import (kv mark
+    `imported.brain_state`) copies the old `memoryControls` / `memorySynthesis` keys of the global `harness_state.json`;
+    the file is never written by the brain after that;
   - synthesis: a side-model consolidation of a scope's memories into at most 20 one-line bullets (guarded against
     credential-shaped lines), on `brain.synthesize` and automatically at agent stop when a scope's summary is at
     least 24 h old and 5 of its sessions started since (top-level daemon sessions, lock file, stops after 3
@@ -45,10 +51,11 @@ the memory upserts and removals of new records with their
 - No digest rendering: `pa-core` renders the digest and applies the hooks; without them the digest is native.
 - Daemonless (print-mode) sessions keep the native order, run no tick and no automatic synthesis; they still get
   the brain's requests and digest hook.
-- No memory writes: harness entries keep RAVO as their one writer, files the model, magic-context its own process.
+- No writes to remembered facts: harness entries keep RAVO as their one writer, personal and project memory the model (`rlm.memory`, database rows since phase 2), magic-context its own process. The brain writes only its own state (pins, excludes, supersessions and summaries) to the memory database.
 - No CLI command, slash command, TUI surface, or settings key.
 - No cross-process locking of the reranker's persisted state: two processes on one agent dir each save their own
-  (atomic rename, last writer wins). The brain's own writes go through the harness file lock.
+  (atomic rename, last writer wins). The brain's own writes go through the memory database (its busy timeout; a
+  read-modify-write of the controls is not one transaction across processes).
 
 ## Seams
 
@@ -74,13 +81,14 @@ the memory upserts and removals of new records with their
 
 `pa-core` (the session-feature seam, harness types, side model, auto-memory paths), `pa-ledger` (its prerequisite:
 the silent-failure classifier the self-correction tap reads, the harness-state file name, its timestamp format),
-`rusqlite` with `bundled` SQLite (the magic-context source; synchronous because the digest hook is), and `tokio`
+`pa-memory` (the memory database every brain read and control write goes through; it owns the sources, `rusqlite`
+and the magic-context reader), and `tokio`
 (the blocking pool for the brain's requests, the automatic synthesis task).
 
 ## Configuration
 
-- `PRIME_AGENT_BRAIN_MAGIC_CONTEXT_DB`: another magic-context database, or `0`/`off` to skip the source (default
-  `$XDG_DATA_HOME/cortexkit/magic-context/context.db`, else `~/.local/share/...`).
+- The sources and their overrides (`PRIME_AGENT_MEMORY_DB`, `PRIME_AGENT_BRAIN_MAGIC_CONTEXT_DB`) are `pa-memory`'s;
+  see its README.
 - `PRIME_AGENT_BRAIN_AUTO_SYNTHESIZE=0`: no automatic synthesis. Synthesis uses `auxiliaryModel` when set, else the
   session's model, and bills the session (`SideBill` source `brain`).
 
@@ -92,9 +100,10 @@ create/update the tick saw), the cursors `retrieval_memory_sync.cursor`, `retrie
 `refine_feed_cursors.json` (one byte offset per transcript), the
 backfill sentinel `targets_fingerprints_backfill.done`, `brain_demoted.json` (memory ids already demoted as
 superseded) and the run marker `brain_synthesis.lock`; the backfill also adds `targetsFingerprints` to memory entries
-of `harness_state.json`, and the brain owns its `memoryControls` and `memorySynthesis` keys. It reads, never writes,
-the refinement histories, `digest_memories.jsonl` (both written by `pa-core`), the session transcripts, the
-session-local harness files, the auto-memory and personal memory files, and magic-context's database.
+of `harness_state.json`. The brain's pins, excludes, supersessions and summaries are in `<agent dir>/memory/memory.db`
+(`pa-memory`); the old `memoryControls` / `memorySynthesis` keys of `harness_state.json` are read once (the import) and
+left in place. The brain reads, never writes, the refinement histories, `digest_memories.jsonl` (both written by
+`pa-core`), the session transcripts, and the sources through the database.
 
 ## Telemetry
 

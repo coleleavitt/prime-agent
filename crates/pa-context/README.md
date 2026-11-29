@@ -32,7 +32,8 @@ with age; `ctx.expand` brings any of it back. Queued changes land only on reques
 - `pa_core::features::SessionFeature::request_context_hook`: the transform.
 - `register_host_handlers`: `ctx.status`, `ctx.reduce`, `ctx.expand`, `ctx.flush`; `bundled_skills`: `ctx`.
 - `after_tool_batch`: the nudge; `after_compaction`: forget compartments (their messages are gone).
-- `pa-cli` installs `ContextFeature` behind the Cargo feature `context` (on by default).
+- `pa-cli` installs `ContextFeature` behind the Cargo feature `context` (on by default; it enables `memory`, which holds
+the state). `pa-context` depends on `pa-memory` for the state document.
 
 ## Public API
 
@@ -45,8 +46,11 @@ runs no historian.
 
 ## Files owned
 
-`<session artifacts>/context/state.json`: tags, dropped and queued tags, compartments, the frozen history text, the
-historian's backoff, the nudge's band.
+The session's state is a document of the memory database `<agent dir>/memory/memory.db` (`pa-memory`), named
+`context:<session id>`: tags, dropped and queued tags, compartments, the frozen history text, the historian's backoff,
+the nudge's band. The session's former file, `<session artifacts>/context/state.json`, is imported into the database
+the first time the state loads and is left in place: it is never written again. When the database cannot be opened
+(logged once per process), the session keeps its state in that file, as before.
 
 ## Telemetry
 

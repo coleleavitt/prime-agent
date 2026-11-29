@@ -12,25 +12,27 @@ use pa_core::resources::auto_memory::{project_root, sanitize};
 
 /// One working directory's project.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Project {
+pub struct Project {
     /// `git:<lexicographically smallest root commit>` (magic-context's
     /// identity: stable across worktrees, clones and grafted histories), or
     /// `None` outside a repository with commits.
-    pub(crate) identity: Option<String>,
+    pub identity: Option<String>,
     /// The auto-memory directory name of the project root
     /// (`<agent dir>/projects/<slug>`).
-    pub(crate) slug: String,
+    pub slug: String,
 }
 
 impl Project {
     /// Whether a memory recorded under `identity` / `slug` belongs here.
-    pub(crate) fn contains(&self, identity: Option<&str>, slug: Option<&str>) -> bool {
+    #[must_use]
+    pub fn contains(&self, identity: Option<&str>, slug: Option<&str>) -> bool {
         identity.is_some_and(|identity| self.identity.as_deref() == Some(identity))
             || slug.is_some_and(|slug| slug == self.slug)
     }
 
     /// The key a synthesized summary of this project is stored under.
-    pub(crate) fn summary_key(&self) -> String {
+    #[must_use]
+    pub fn summary_key(&self) -> String {
         self.identity
             .clone()
             .unwrap_or_else(|| format!("slug:{}", self.slug))
@@ -43,7 +45,7 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, Project>> {
 }
 
 /// The project of `cwd`, cached per directory for the process.
-pub(crate) fn project_of(cwd: &Path) -> Project {
+pub fn project_of(cwd: &Path) -> Project {
     if let Some(project) = cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -82,7 +84,7 @@ fn git_root_commit(dir: &Path) -> Option<String> {
     root_commit_from(&String::from_utf8_lossy(&output.stdout))
 }
 
-pub(crate) fn root_commit_from(rev_list: &str) -> Option<String> {
+pub fn root_commit_from(rev_list: &str) -> Option<String> {
     rev_list
         .lines()
         .map(str::trim)
@@ -95,7 +97,7 @@ pub(crate) fn root_commit_from(rev_list: &str) -> Option<String> {
 
 /// The working directory a session started in: the `cwd` of its transcript
 /// header (`sessions/<id>.jsonl`, else `sessions-archive/<id>.jsonl`).
-pub(crate) fn session_cwd(agent_dir: &Path, session_id: &str) -> Option<PathBuf> {
+pub fn session_cwd(agent_dir: &Path, session_id: &str) -> Option<PathBuf> {
     let file = [
         agent_dir.join("sessions"),
         agent_dir.join("sessions-archive"),

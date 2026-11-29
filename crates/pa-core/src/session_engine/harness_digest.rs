@@ -18,7 +18,7 @@ use crate::refinement::ranking::{
     format_harness_state_for_prompt,
     harness_query_terms,
 };
-use crate::refinement::{HarnessScope, load_harness_state, merge_harness_states};
+use crate::refinement::{HarnessScope, HarnessState, load_harness_state, merge_harness_states};
 
 /// Session-scoped digest inputs: where harness state lives and which
 /// interfaces the digest may reference.
@@ -91,6 +91,55 @@ pub struct HarnessDigestRender {
     pub state_fingerprint: String,
 }
 
+/// Extension keys the harness prompt hooks read from the merged state:
+/// `pa-learning`'s trajectory ranking reads `trustWindows` and `failures`
+/// (`pa-learning/src/prompt.rs`).
+const PROMPT_HOOK_EXTENSION_KEYS: &[&str] = &["trustWindows", "failures"];
+
+/// Carry the prompt-hook extension keys from the global and local states
+/// into the merged state the digest renders. `merge_harness_states` builds
+/// only entries and refinements, and it must stay that way: `refine` merges
+/// states it then saves, and a saved merge must not copy another producer's
+/// keys into a file. The digest is render-only, so it can carry them here.
+/// Object values union their keys with the local side winning a collision;
+/// a key only one side holds is cloned as it is.
+fn carry_prompt_hook_extensions(
+    merged: &mut HarnessState,
+    global: &HarnessState,
+    local: Option<&HarnessState>,
+) {
+    for key in PROMPT_HOOK_EXTENSION_KEYS {
+        let union = union_extension(
+            global.extensions.get(*key),
+            local.and_then(|state| state.extensions.get(*key)),
+        );
+        if let Some(value) = union {
+            merged.extensions.insert((*key).to_string(), value);
+        }
+    }
+}
+
+/// The union of one extension value across the global and local states.
+fn union_extension(
+    global: Option<&serde_json::Value>,
+    local: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    match (global, local) {
+        (Some(serde_json::Value::Object(global)), Some(serde_json::Value::Object(local))) => {
+            let mut union = global.clone();
+            union.extend(
+                local
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+            Some(serde_json::Value::Object(union))
+        }
+        (Some(value), None) | (None, Some(value)) => Some(value.clone()),
+        (Some(_), Some(local)) => Some(local.clone()),
+        (None, None) => None,
+    }
+}
+
 /// The rendered digest body (the `<harness_state>` content): merged global +
 /// local harness state, ranked by the query terms.
 #[must_use]
@@ -113,6 +162,7 @@ fn render_digest_with_fingerprint(
         .as_ref()
         .map(|dir| load_harness_state(dir, HarnessScope::Local));
     let mut merged = merge_harness_states(&global, local.as_ref());
+    carry_prompt_hook_extensions(&mut merged, &global, local.as_ref());
     if let Some(package) = &context.package_state {
         crate::refinement::package_harness::overlay_package_harness(&mut merged, package);
     }

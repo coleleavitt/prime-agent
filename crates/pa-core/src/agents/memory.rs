@@ -189,6 +189,7 @@ impl AgentMemory {
             index: &self.index,
             extra_guidelines: &[self.scope.guideline().to_string()],
             read_only: self.read_only,
+            in_store: false,
         })
     }
 }

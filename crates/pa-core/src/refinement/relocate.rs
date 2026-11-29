@@ -19,6 +19,9 @@ use super::{
     get_global_harness_state_dir,
     get_harness_state_path,
     get_refinement_history_path,
+    harness_document_exists,
+    read_harness_document_text,
+    write_harness_document_text,
 };
 
 /// What one migration pass moved into the canonical store.
@@ -48,7 +51,7 @@ pub fn migrate_misplaced_global_harness_state(
 ) -> anyhow::Result<MisplacedHarnessMigration> {
     let misplaced_state = get_harness_state_path(agent_dir);
     let misplaced_history = get_refinement_history_path(agent_dir);
-    if !misplaced_state.exists() && !misplaced_history.exists() {
+    if !harness_document_exists(&misplaced_state) && !misplaced_history.exists() {
         return Ok(MisplacedHarnessMigration::default());
     }
     let canonical = get_global_harness_state_dir(agent_dir);
@@ -58,13 +61,16 @@ pub fn migrate_misplaced_global_harness_state(
     let _misplaced_lock = lock_harness_state(agent_dir)?;
     let _canonical_lock = lock_harness_state(&canonical)?;
     let mut migration = MisplacedHarnessMigration::default();
-    if misplaced_state.exists() {
+    if harness_document_exists(&misplaced_state) {
         merge_state(
             &misplaced_state,
             &get_harness_state_path(&canonical),
             &mut migration,
         )?;
-        migration.backups.push(move_aside(&misplaced_state)?);
+        // A state held only by the database has no file to move aside.
+        if misplaced_state.is_file() {
+            migration.backups.push(move_aside(&misplaced_state)?);
+        }
     }
     if misplaced_history.exists() {
         migration.history_records =
@@ -75,8 +81,9 @@ pub fn migrate_misplaced_global_harness_state(
 }
 
 fn read_object(path: &Path) -> anyhow::Result<Map<String, Value>> {
-    let raw =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let raw = read_harness_document_text(path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .ok_or_else(|| anyhow::anyhow!("{} has no document", path.display()))?;
     match serde_json::from_str::<Value>(&raw) {
         Ok(Value::Object(object)) => Ok(object),
         Ok(_) => anyhow::bail!("{} is not a JSON object", path.display()),
@@ -120,7 +127,7 @@ fn merge_state(
     migration: &mut MisplacedHarnessMigration,
 ) -> anyhow::Result<()> {
     let misplaced = read_object(misplaced_path)?;
-    let mut target = if canonical_path.exists() {
+    let mut target = if harness_document_exists(canonical_path) {
         read_object(canonical_path)?
     } else {
         match serde_json::to_value(empty_harness_state())? {
@@ -192,7 +199,7 @@ fn merge_state(
         "{}\n",
         serde_json::to_string_pretty(&Value::Object(target))?
     );
-    crate::settings::storage::atomic_write(canonical_path, &content)
+    write_harness_document_text(canonical_path, &content)
         .with_context(|| format!("writing {}", canonical_path.display()))?;
     Ok(())
 }

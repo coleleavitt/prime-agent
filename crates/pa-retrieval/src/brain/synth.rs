@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use pa_memory::project::{Project, project_of, session_cwd};
 use regex::Regex;
 
 use super::controls::{GLOBAL_SCOPE, MemoryControls, ScopeSummary};
 use super::corpus::{BrainDoc, Source};
-use super::project::{Project, project_of, session_cwd};
 use super::supersede::Superseded;
 
 /// The most lines a summary keeps.

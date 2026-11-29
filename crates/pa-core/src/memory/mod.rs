@@ -1,17 +1,23 @@
 //! Active memory: a content-addressed file tree the model reads and writes
 //! through `rlm.memory.*`, modelled on Claude Code 2.1.318's `memory_*`
 //! tool family served by its in-process `memory` MCP server. Prime-agent
-//! has one tree per user — `<agent dir>/memory/personal/` — shared across
-//! projects and sessions, separate from the per-project auto memory tree
-//! under `resources::auto_memory` (that one indexes `MEMORY.md` into every
-//! session's prompt; this one is the model's own scratchpad).
+//! has one tree per user, shared across projects and sessions, separate from
+//! the per-project auto memory tree under `resources::auto_memory` (that one
+//! indexes `MEMORY.md` into every session's prompt; this one is the model's
+//! own scratchpad). Its entries live in `<agent dir>/memory/memory.db` when
+//! the `memory` feature (`pa-memory`) is built in. Without that feature they
+//! are the files under `<agent dir>/memory/personal/`, which the feature
+//! imports once into the database and leaves in place. The native file store
+//! here remains the fallback and the source of the import.
 //!
 //! The CC-side cloud backend (POST `/memories*` on an org account) is NOT
 //! ported: a live probe on this fork's own user showed `/v1/code/local/memory`
 //! returning 404 ("account not provisioned"). The local file store carries
 //! the whole API; the account backend can be added behind an opt-in later.
 //!
-//! Path and content rules follow CC exactly so the model's habits transfer
+//! Each request may name a `scope`: `"personal"` (the default, the tree above)
+//! or `"project"`, the session's auto-memory directory, when the session has
+//! one. Path and content rules follow CC exactly so the model's habits transfer
 //! between tools: paths are relative POSIX, NFC-normalized, at most 20
 //! segments and 1024 bytes, no `.` / `..` / control characters; content is
 //! capped at 100 KiB.
@@ -52,6 +58,8 @@ pub enum MemoryError {
     NoMatches,
     #[error("the substring to replace did not match once in {path}: found {occurrences} times")]
     ReplaceNotUnique { path: String, occurrences: usize },
+    #[error("invalid memory scope: {reason}")]
+    InvalidScope { reason: String },
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -68,6 +76,7 @@ impl MemoryError {
             MemoryError::AlreadyExists { .. } => "already_exists",
             MemoryError::NoMatches => "no_matches",
             MemoryError::ReplaceNotUnique { .. } => "replace_not_unique",
+            MemoryError::InvalidScope { .. } => "invalid_scope",
             MemoryError::Io(_) => "io_error",
         }
     }

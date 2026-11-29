@@ -7,7 +7,6 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use pa_core::refinement::prompt_hook::{
     HarnessPromptAdjustment,
@@ -16,9 +15,9 @@ use pa_core::refinement::prompt_hook::{
     WithheldHarnessEntries,
 };
 use pa_core::refinement::{HarnessScope, HarnessState, RefinementKind};
+use pa_memory::project::Project;
 
-use super::controls::{BrainState, CachedState, GLOBAL_SCOPE};
-use super::project::Project;
+use super::controls::{self, BrainState, GLOBAL_SCOPE};
 use super::supersede::{self, Item};
 
 /// The lead sort key of a pinned entry (lower renders first).
@@ -29,14 +28,13 @@ pub(crate) struct BrainPromptHook {
     pub(crate) agent_dir: PathBuf,
     pub(crate) session_id: String,
     pub(crate) project: Project,
-    pub(crate) state: Arc<CachedState>,
 }
 
 impl HarnessPromptHook for BrainPromptHook {
     fn adjust(&self, state: &HarnessState) -> HarnessPromptAdjustment {
         adjustment(
             state,
-            &self.state.get(&self.agent_dir),
+            &controls::read(&self.agent_dir),
             &self.session_id,
             &self.project,
         )

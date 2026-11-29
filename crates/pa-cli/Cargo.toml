@@ -19,6 +19,7 @@ default = [
     "learning",
     "ledger",
     "lsp",
+    "memory",
     "observer",
     "permissions",
     "plugins",
@@ -98,13 +99,18 @@ refusal = ["dep:pa-refusal"]
 # features): top-level sessions' requests carry stable §N§ tags, the model
 # drops spent outputs with `ctx.reduce`, a background historian folds old
 # history into decaying compartments, `ctx.expand` brings it back.
-# PRIME_AGENT_CONTEXT_MANAGER=0 turns it off.
-context = ["dep:pa-context"]
+# PRIME_AGENT_CONTEXT_MANAGER=0 turns it off. The state is a document of the memory
+# database (`memory`, docs/memory-db-design.md).
+context = ["memory", "dep:pa-context"]
+# The memory database (crates/pa-memory): personal memory, the brain's stores,
+# harness, Claude Code and agent memories read through one SQLite file, and the
+# `memory.*` host requests served from it. `retrieval` reads it.
+memory = ["ledger", "dep:pa-memory"]
 # Learning memory retrieval (crates/pa-retrieval): daemon sessions order their
 # harness digest through a flyrag reranker that learns from the refinement
 # history and the transcripts' corrections (read through the ledger's
 # silent-failure classifier).
-retrieval = ["ledger", "dep:pa-retrieval"]
+retrieval = ["ledger", "memory", "dep:pa-retrieval"]
 # The self-checking rule store (crates/pa-rules): `prime-agent rules
 # check|self-test|list|baseline` over `.prime/rules/`, and in sessions the
 # rules before commands, cells and host requests and over the lines a write
@@ -146,6 +152,7 @@ pa-workflow = { path = "../pa-workflow", optional = true }
 pa-recall = { path = "../pa-recall", optional = true }
 pa-refusal = { workspace = true, optional = true }
 pa-retrieval = { path = "../pa-retrieval", optional = true }
+pa-memory = { path = "../pa-memory", optional = true }
 pa-context = { path = "../pa-context", optional = true }
 pa-dream = { path = "../pa-dream", optional = true }
 pa-trace = { path = "../pa-trace", optional = true }

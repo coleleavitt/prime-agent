@@ -66,6 +66,14 @@ callable surface and its protocol number must equal `REPL_PROTOCOL_VERSION`. Cha
   reports its end).
 - Runtime: kernel span tracing, workflow v1, bash activity rows (`bashCommands`, `bash.consumed`), the fd-2 stderr
   tee, the pidfd owner watchdog with a raw-syscall fallback.
+- One memory database (`pa-memory`, feature `memory`; `docs/memory-db-design.md`): `<agent dir>/memory/memory.db` is
+  the store for every remembered fact. Phase 2 makes it the only store wherever prime-agent is the writer: personal
+  memory, project auto memory (`rlm.memory` scope `project`, rows `file:<slug>/<stem>` and the `MEMORY` index row),
+  harness and context-manager state (`documents`), and the brain's pins, excludes, supersessions and summaries
+  (`controls` and kv). Claude Code's memory directories, typed agents' memory and magic-context stay mirrors (`owner =
+  'mirror'`, copied in by `ingest::sync` when the origin's stamp changes), because other programs write them. Readers
+  (search, the digest hook, the prompt index) read the database; origin files are never deleted, and an existing
+  install's files are imported once and left in place.
 - Queued steers join the running turn at its next boundary (Claude Code's mid-turn delivery) instead of ending the
   run: `pa-core::session_engine::steering_fold` admits them like a busy-session steer (skill and template expansion,
   the features' prompt review), `pa-daemon::worker::steer_fold` takes the lane's plain user steers and settles their
@@ -283,10 +291,11 @@ the `claude_code` reader and behind workspace trust, the hold-refusal classifier
 The fork's TS-only features are ported as removable feature crates (`docs/fork-feature-crates.md`): `pa-trace`,
 `pa-recall`, `pa-toolforge`, `pa-dream` (standalone + in-session, `/dream`), `pa-workflow` (V1 host; the dormant V2
 was deleted, tag `workflow-v2-dormant`), `pa-ledger`, `pa-ravo` (gate, referee, trust windows, `ravo.run`, `/ravo`), `pa-learning`,
-`pa-retrieval` (flyrag learning rerank of daemon sessions' harness digest, fed by a tick at every agent stop;
+`pa-memory` (the one memory database, `<agent dir>/memory/memory.db`, `docs/memory-db-design.md`), `pa-retrieval` (flyrag learning rerank of daemon sessions' harness digest, fed by a tick at every agent stop;
 needs `pa-ledger`; plus the brain, `docs/brain-design.md`: the `brain` skill's `brain.*` requests search every
-session's harness memories, every project's auto-memory files and CortexKit magic-context's DB read-only via
-`rusqlite`, with pins/excludes/supersession and synthesized per-project summaries in the digest),
+session's harness memories, every project's auto-memory files and CortexKit magic-context's DB, all read from the memory
+database (`pa-memory` mirrors magic-context's DB read-only), with pins/excludes/supersession and synthesized per-project
+summaries in the digest),
 `pa-context` (magic-context's context features, `docs/context-manager-design.md`: `§N§` tags, `ctx.reduce` drops,
 a historian folding old history into decaying compartments, `ctx.expand`; on the generic
 `SessionFeature::request_context_hook` seam),

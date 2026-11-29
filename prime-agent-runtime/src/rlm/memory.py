@@ -1,8 +1,11 @@
 """Active memory: a file tree the model reads and writes through
 ``rlm.memory.*``. Modelled on Claude Code 2.1.318's ``memory_*`` tool
-family. Entries live under ``<agent dir>/memory/personal/``, a single
-tree per user shared across projects and sessions (separate from the
-per-project ``MEMORY.md`` index the prompt ships).
+family. Entries live in ``<agent dir>/memory/memory.db`` when the memory feature
+(``pa-memory``) is built in, a single tree per user shared across projects
+and sessions (separate from the per-project ``MEMORY.md`` index the prompt
+ships). Without that feature they are the files under
+``<agent dir>/memory/personal/``, which the feature imports once and leaves
+in place.
 
 Paths are relative POSIX strings, NFC-normalized, at most 20 segments
 and 1024 bytes, no ``.`` / ``..`` / control characters. File contents
@@ -14,6 +17,13 @@ Every call returns a plain dict; the host serves the ops through
 ``memory.read`` / ``memory.write`` / ``memory.append`` /
 ``memory.str_replace`` / ``memory.delete`` / ``memory.list`` /
 ``memory.search`` host requests.
+
+Every function takes a keyword-only ``scope``: ``"personal"`` (the default,
+the tree above) or ``"project"``, the session's auto-memory directory and
+its ``MEMORY.md`` index. The key is sent only when it is not
+``"personal"``, so hosts that predate scopes keep working for personal
+memory. A project request in a session without auto memory raises
+``MemoryError`` with code ``invalid_scope``.
 """
 
 from __future__ import annotations
@@ -43,26 +53,45 @@ async def _request(op: str, payload: dict[str, Any]) -> dict[str, Any]:
     return reply if isinstance(reply, dict) else {}
 
 
+def _payload(payload: dict[str, Any], scope: str) -> dict[str, Any]:
+    """Add ``scope`` to a request; the personal default is left out so hosts
+    that predate scopes see the same request they always did."""
+    if scope != "personal":
+        payload["scope"] = scope
+    return payload
+
+
 class _MemoryNamespace:
     """Namespace for ``rlm.memory`` functions."""
 
-    async def read(self, path: str) -> str:
-        """Return the file at ``path`` as a string."""
-        reply = await _request("read", {"path": path})
+    async def read(self, path: str, *, scope: str = "personal") -> str:
+        """Return the file at ``path`` as a string (in ``scope``)."""
+        reply = await _request("read", _payload({"path": path}, scope))
         return str(reply.get("content", ""))
 
-    async def write(self, path: str, content: str) -> dict[str, Any]:
+    async def write(
+        self, path: str, content: str, *, scope: str = "personal"
+    ) -> dict[str, Any]:
         """Replace ``path`` with ``content``, creating it if needed.
 
-        Returns ``{"bytes": N}`` with the written size.
+        Returns ``{"bytes": N}`` with the written size. ``scope="project"``
+        writes the project's auto memory (its ``MEMORY.md`` index included).
         """
-        return await _request("write", {"path": path, "content": content})
+        return await _request(
+            "write", _payload({"path": path, "content": content}, scope)
+        )
 
-    async def append(self, path: str, content: str) -> dict[str, Any]:
-        """Append ``content`` to ``path``, creating it if needed."""
-        return await _request("append", {"path": path, "content": content})
+    async def append(
+        self, path: str, content: str, *, scope: str = "personal"
+    ) -> dict[str, Any]:
+        """Append ``content`` to ``path``, creating it if needed (in ``scope``)."""
+        return await _request(
+            "append", _payload({"path": path, "content": content}, scope)
+        )
 
-    async def str_replace(self, path: str, old: str, new: str) -> dict[str, Any]:
+    async def str_replace(
+        self, path: str, old: str, new: str, *, scope: str = "personal"
+    ) -> dict[str, Any]:
         """Replace the single occurrence of ``old`` in ``path`` with ``new``.
 
         Refuses if ``old`` does not match exactly once (``code =
@@ -70,14 +99,17 @@ class _MemoryNamespace:
         multi-match edits.
         """
         return await _request(
-            "str_replace", {"path": path, "old": old, "new": new}
+            "str_replace",
+            _payload({"path": path, "old": old, "new": new}, scope),
         )
 
-    async def delete(self, path: str) -> dict[str, Any]:
+    async def delete(self, path: str, *, scope: str = "personal") -> dict[str, Any]:
         """Remove ``path``. Empty parent directories are pruned up to the root."""
-        return await _request("delete", {"path": path})
+        return await _request("delete", _payload({"path": path}, scope))
 
-    async def list(self, prefix: str | None = None) -> list[dict[str, Any]]:
+    async def list(
+        self, prefix: str | None = None, *, scope: str = "personal"
+    ) -> list[dict[str, Any]]:
         """Return the entries at or below ``prefix``.
 
         Each entry is ``{"path": str, "size": int, "modified_unix": int}``
@@ -87,12 +119,12 @@ class _MemoryNamespace:
         payload: dict[str, Any] = {}
         if prefix:
             payload["prefix"] = prefix
-        reply = await _request("list", payload)
+        reply = await _request("list", _payload(payload, scope))
         entries = reply.get("entries", [])
         return list(entries) if isinstance(entries, list) else []
 
     async def search(
-        self, query: str, *, limit: int | None = None
+        self, query: str, *, limit: int | None = None, scope: str = "personal"
     ) -> list[dict[str, Any]]:
         """Return the lines containing ``query`` across every file.
 
@@ -103,7 +135,7 @@ class _MemoryNamespace:
         payload: dict[str, Any] = {"query": query}
         if limit is not None:
             payload["limit"] = int(limit)
-        reply = await _request("search", payload)
+        reply = await _request("search", _payload(payload, scope))
         hits = reply.get("hits", [])
         return list(hits) if isinstance(hits, list) else []
 

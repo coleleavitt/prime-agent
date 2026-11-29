@@ -14,8 +14,8 @@
 //!    emitted [`crate::Signal`]s to the caller (the tick loops
 //!    them back into the reranker's feedback method).
 
+use std::io;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use pa_core::refinement::history_log::read_history_tail;
 use pa_ledger::HARNESS_STATE_FILE_NAME;
@@ -178,7 +178,11 @@ impl RawRecord {
 /// Load `(memory_id, Vec<fingerprint>)` from `harness_state.json`'s
 /// memory entries. On any read/parse error returns an empty Vec.
 fn load_memory_targeting(path: &Path) -> Vec<(String, Vec<String>)> {
-    let Ok(bytes) = fs::read(path) else {
+    let Some(bytes) = pa_core::refinement::read_harness_document_text(path)
+        .ok()
+        .flatten()
+        .map(String::into_bytes)
+    else {
         return Vec::new();
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {

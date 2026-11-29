@@ -12,7 +12,7 @@ use pa_core::kernel::shared::HostRequestHandlers;
 use pa_core::refinement::prompt_hook::HarnessPromptHook;
 use pa_core::refinement::ranking::HarnessRerankHook;
 
-use crate::brain::{self, BRAIN_SKILL, BrainPromptHook, BrainSession, CachedState, SynthScope};
+use crate::brain::{self, BRAIN_SKILL, BrainPromptHook, BrainSession, SynthScope};
 use crate::handle::{RerankerHandle, shared_handle_for};
 
 /// How often an agent stop may scan whether a synthesis is due.
@@ -26,8 +26,6 @@ const AUTO_SCAN_INTERVAL: Duration = Duration::from_mins(10);
 pub struct RetrievalFeature {
     /// Serializes the ticks: each one advances the on-disk cursors.
     tick: Arc<Mutex<()>>,
-    /// The brain state the digest hook reads (mtime-cached).
-    brain_state: Arc<CachedState>,
     /// When an agent stop last scanned for a due synthesis.
     last_auto_scan: Mutex<Option<Instant>>,
 }
@@ -141,7 +139,6 @@ impl SessionFeature for RetrievalFeature {
             agent_dir: context.agent_dir.clone(),
             session_id: context.session_id.clone(),
             project: brain::project_of(&context.cwd),
-            state: Arc::clone(&self.brain_state),
         }))
     }
 

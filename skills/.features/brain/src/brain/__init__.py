@@ -13,7 +13,17 @@ from typing import Any
 
 from rlm import host_request
 
-_SCOPES = ("all", "project", "global", "session", "files", "magic-context", "history")
+_SCOPES = (
+    "all",
+    "project",
+    "global",
+    "session",
+    "files",
+    "magic-context",
+    "history",
+    "claude-code",
+    "agent",
+)
 
 
 def _key(key: str) -> str:
@@ -31,7 +41,8 @@ async def search(
     """Ranked memories for `query` (at most 25), best first.
 
     `scope` is one of all, project, global, session, files, magic-context,
-    history (compartments of every session's folded history).
+    history (compartments of every session's folded history), claude-code
+    (Claude Code's memory files), agent (user-scope agent memory).
     Superseded memories are left out unless `include_superseded` is true.
     """
     if not isinstance(query, str) or not query.strip():

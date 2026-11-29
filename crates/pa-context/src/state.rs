@@ -1,11 +1,16 @@
-//! One session's persisted context state,
-//! `<session artifacts>/context/state.json`: every decision a request
-//! replays (tags, drops, compartments, the frozen history text), so a
-//! resumed session renders the same bytes.
+//! One session's persisted context state: every decision a request replays
+//! (tags, drops, compartments, the frozen history text), so a resumed session
+//! renders the same bytes. The state is the memory database's document
+//! `context:<session id>` (`docs/memory-db-design.md`). The file it used to
+//! live in, `<session artifacts>/context/state.json`, is imported once and
+//! left in place; it is read again only when the database cannot be opened.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use pa_memory::MemoryDb;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA: u32 = 1;
@@ -162,21 +167,136 @@ impl ContextState {
     }
 }
 
-/// Where a session's state lives.
+/// The name prefix of a session's state document.
+const DOC_PREFIX: &str = "context:";
+
+/// Where a session's state is kept: its document in the memory database, or
+/// its file when the database is not open.
+pub(crate) struct Store {
+    /// `None` when the memory database cannot be opened.
+    db: Option<Arc<MemoryDb>>,
+    /// The document's name, `context:<session id>`.
+    doc: String,
+    /// `<session artifacts>/context/state.json`.
+    file: PathBuf,
+}
+
+impl Store {
+    /// The store of the session `session_id`, whose artifacts are in
+    /// `session_artifact_dir`.
+    pub(crate) fn new(
+        db: Option<Arc<MemoryDb>>,
+        session_id: &str,
+        session_artifact_dir: &Path,
+    ) -> Self {
+        Self {
+            db,
+            doc: format!("{DOC_PREFIX}{session_id}"),
+            file: path(session_artifact_dir),
+        }
+    }
+
+    /// The stored state; a missing or unreadable one is a fresh state. The
+    /// document answers first; when it does not exist yet, the session's file
+    /// is imported into it once.
+    pub(crate) fn load(&self) -> ContextState {
+        let Some(db) = &self.db else {
+            return load_file(&self.file);
+        };
+        match db.doc_get(&self.doc) {
+            Ok(Some(body)) => parse(&body),
+            Ok(None) => self.import(db),
+            Err(error) => {
+                tracing::warn!(
+                    target: "pa_context",
+                    %error,
+                    "context state not read from the memory database"
+                );
+                load_file(&self.file)
+            }
+        }
+    }
+
+    /// Stores the file's state as the document, unless the document appeared
+    /// meanwhile (a concurrent import wins). A file that does not parse imports
+    /// nothing, as a corrupt file never loaded.
+    fn import(&self, db: &MemoryDb) -> ContextState {
+        let imported = db.doc_update(&self.doc, |stored| {
+            let body = match stored {
+                Some(body) => body,
+                None => match std::fs::read_to_string(&self.file) {
+                    Ok(text) if serde_json::from_str::<ContextState>(&text).is_ok() => text,
+                    _ => return Ok((None, None)),
+                },
+            };
+            Ok((Some(body.clone()), Some(body)))
+        });
+        match imported {
+            Ok(Some(body)) => parse(&body),
+            Ok(None) => ContextState::default(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "pa_context",
+                    %error,
+                    "context state not imported into the memory database"
+                );
+                load_file(&self.file)
+            }
+        }
+    }
+
+    /// Persists `state`: the document's new body, or the file (written
+    /// atomically) when the database is not open.
+    pub(crate) fn save(&self, state: &ContextState) -> std::io::Result<()> {
+        let Some(db) = &self.db else {
+            return save_file(&self.file, state);
+        };
+        let body = serde_json::to_string_pretty(state).map_err(std::io::Error::other)?;
+        db.doc_put(&self.doc, &body)
+            .map_err(|error| std::io::Error::other(format!("{error:#}")))
+    }
+}
+
+/// The memory database of `agent_dir`, or `None` when it cannot be opened:
+/// the session then keeps its state in its file. The failure is logged once
+/// per process.
+pub(crate) fn open_db(agent_dir: &Path) -> Option<Arc<MemoryDb>> {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    match MemoryDb::open(agent_dir) {
+        Ok(db) => Some(db),
+        Err(error) => {
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    target: "pa_context",
+                    %error,
+                    "memory database unavailable; context state stays in its file"
+                );
+            }
+            None
+        }
+    }
+}
+
+/// Where a session's state file lives (imported into the database, then left
+/// in place).
 pub(crate) fn path(session_artifact_dir: &Path) -> PathBuf {
     session_artifact_dir.join("context").join("state.json")
 }
 
-/// The state at `path`; a missing or unreadable file is a fresh state.
-pub(crate) fn load(path: &Path) -> ContextState {
+fn parse(body: &str) -> ContextState {
+    serde_json::from_str(body).unwrap_or_default()
+}
+
+/// The state in the file at `path`; a missing or unreadable file is a fresh state.
+fn load_file(path: &Path) -> ContextState {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
-/// Write `state` atomically.
-pub(crate) fn save(path: &Path, state: &ContextState) -> std::io::Result<()> {
+/// Write `state` to the file at `path` atomically.
+fn save_file(path: &Path, state: &ContextState) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

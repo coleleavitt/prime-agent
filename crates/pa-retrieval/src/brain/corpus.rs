@@ -1,18 +1,17 @@
-//! The brain's corpus: every memory the agent dir and magic-context hold,
-//! as [`BrainDoc`]s under namespaced keys, re-read only when a source file's
-//! stamp (mtime, length) changes. The corpus never writes a source.
+//! The brain's corpus: every memory the memory database holds, as [`BrainDoc`]s.
+//! The database (`pa-memory`) owns the sources: it syncs the origin files into
+//! its rows, and the corpus only reads the rows back, again only when the
+//! database's generation moved. The corpus never writes a source.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
 
-use pa_core::refinement::{HarnessScope, HarnessState, RefinementKind, load_harness_state};
+use pa_memory::{MemoryDb, MemoryRecord, SourcePaths};
 use serde::Serialize;
 
-use super::mc;
-use super::project::{project_of, session_cwd};
-
-/// Where a memory lives.
+/// Where a memory lives: the brain's own vocabulary, one variant per
+/// [`pa_memory::Source`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Source {
@@ -23,13 +22,17 @@ pub(crate) enum Source {
     Session,
     /// An auto-memory file (`<agent dir>/projects/<slug>/memory/*.md`).
     ProjectFile,
-    /// A personal memory file (`<agent dir>/memory/personal/*.md`).
+    /// A personal memory file (`rlm.memory`'s tree, `personal:` keys).
     Personal,
     /// An active magic-context row.
     MagicContext,
     /// A compartment the context manager's historian folded a session's
-    /// older history into (`<agent dir>/session-artifacts/<id>/context/state.json`).
+    /// older history into.
     Compartment,
+    /// A Claude Code memory file (`~/.claude/projects/<slug>/memory/*.md`).
+    ClaudeCode,
+    /// A user-scope agent memory (`<agent dir>/agent-memory/<agent>/`).
+    Agent,
 }
 
 impl Source {
@@ -42,6 +45,8 @@ impl Source {
             Self::Personal => "personal",
             Self::MagicContext => "magic-context",
             Self::Compartment => "compartment",
+            Self::ClaudeCode => "claude-code",
+            Self::Agent => "agent",
         }
     }
 
@@ -50,10 +55,25 @@ impl Source {
     pub(crate) fn boost(self) -> f64 {
         match self {
             Self::Global => 1.3,
-            Self::ProjectFile | Self::Personal => 1.25,
-            Self::Session => 1.2,
+            Self::ProjectFile | Self::Personal | Self::ClaudeCode => 1.25,
+            Self::Session | Self::Agent => 1.2,
             Self::Compartment => 1.15,
             Self::MagicContext => 1.1,
+        }
+    }
+}
+
+impl From<pa_memory::Source> for Source {
+    fn from(source: pa_memory::Source) -> Self {
+        match source {
+            pa_memory::Source::Global => Self::Global,
+            pa_memory::Source::Session => Self::Session,
+            pa_memory::Source::ProjectFile => Self::ProjectFile,
+            pa_memory::Source::Personal => Self::Personal,
+            pa_memory::Source::MagicContext => Self::MagicContext,
+            pa_memory::Source::Compartment => Self::Compartment,
+            pa_memory::Source::ClaudeCode => Self::ClaudeCode,
+            pa_memory::Source::Agent => Self::Agent,
         }
     }
 }
@@ -63,7 +83,8 @@ impl Source {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BrainDoc {
     /// The namespaced key: `global:<id>`, `session:<session>:<id>`,
-    /// `file:<slug>/<name>`, `personal:<name>`, `mc:<row id>`.
+    /// `file:<slug>/<name>`, `personal:<name>`, `mc:<row id>`,
+    /// `fold:<session>:<start>-<end>`, `cc:<slug>/<name>`, `agent:<agent>/<name>`.
     pub(crate) key: String,
     pub(crate) source: Source,
     /// The harness entry id (global and session memories): the id flyrag
@@ -90,96 +111,70 @@ pub(crate) struct BrainDoc {
     pub(crate) declared_superseded_by: Option<String>,
 }
 
-/// The source locations one corpus reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BrainPaths {
-    pub(crate) agent_dir: PathBuf,
-    /// magic-context's database; `None` skips the source.
-    pub(crate) magic_context_db: Option<PathBuf>,
-}
-
-/// `PRIME_AGENT_BRAIN_MAGIC_CONTEXT_DB` names another database, or turns the
-/// source off (`0`, `off`, `false`, empty).
-pub(crate) const MAGIC_CONTEXT_DB_ENV: &str = "PRIME_AGENT_BRAIN_MAGIC_CONTEXT_DB";
-
-impl BrainPaths {
-    /// The production paths of `agent_dir`: magic-context's database under
-    /// `$XDG_DATA_HOME` (else `~/.local/share`), unless the env var says
-    /// otherwise.
-    pub(crate) fn for_agent_dir(agent_dir: &Path) -> Self {
+impl From<MemoryRecord> for BrainDoc {
+    fn from(record: MemoryRecord) -> Self {
         Self {
-            agent_dir: agent_dir.to_path_buf(),
-            magic_context_db: magic_context_db_from(
-                std::env::var(MAGIC_CONTEXT_DB_ENV).ok().as_deref(),
-                std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
-                std::env::home_dir(),
-            ),
+            key: record.key,
+            source: record.source.into(),
+            memory_id: record.memory_id,
+            session_id: record.session_id,
+            project: record.project,
+            slug: record.slug,
+            title: record.title,
+            content: record.content,
+            path: record.path,
+            category: record.category,
+            updated_at: record.updated_at,
+            declared_superseded_by: record.declared_superseded_by,
         }
     }
 }
 
-fn magic_context_db_from(
-    setting: Option<&str>,
-    xdg_data_home: Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> Option<PathBuf> {
-    match setting.map(str::trim) {
-        Some("" | "0" | "off" | "false" | "no") => None,
-        Some(path) => Some(PathBuf::from(path)),
-        None => xdg_data_home
-            .filter(|dir| dir.is_absolute())
-            .or_else(|| home.map(|home| home.join(".local/share")))
-            .map(|data| data.join("cortexkit/magic-context/context.db")),
+/// What one corpus reads: the memory database (`None` when it cannot be
+/// opened: the corpus is then empty) and the sources the database syncs.
+pub(crate) struct BrainPaths {
+    pub(crate) sources: SourcePaths,
+    pub(crate) db: Option<Arc<MemoryDb>>,
+}
+
+impl BrainPaths {
+    /// The production paths of `agent_dir`: its memory database and the
+    /// default sources.
+    pub(crate) fn for_agent_dir(agent_dir: &Path) -> Self {
+        let db = match MemoryDb::open(agent_dir) {
+            Ok(db) => Some(db),
+            Err(error) => {
+                tracing::debug!(
+                    target: "pa_daemon::retrieval",
+                    %error,
+                    "the memory database cannot be opened; the brain is empty"
+                );
+                None
+            }
+        };
+        Self {
+            sources: SourcePaths::for_agent_dir(agent_dir),
+            db,
+        }
     }
 }
 
-/// A source file's stamp; a changed stamp re-reads the file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    modified_ms: u128,
-    len: u64,
+impl fmt::Debug for BrainPaths {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrainPaths")
+            .field("sources", &self.sources)
+            .field("database", &self.db.is_some())
+            .finish()
+    }
 }
 
-fn stamp(path: &Path) -> Option<Stamp> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some(Stamp {
-        modified_ms: metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |since| since.as_millis()),
-        len: metadata.len(),
-    })
-}
-
-fn modified_iso(path: &Path) -> String {
-    let millis = std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        });
-    pa_ledger::iso_from_millis(millis)
-}
-
-/// What one source file is.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum FileKind {
-    GlobalHarness,
-    SessionHarness(String),
-    ProjectFile(String),
-    Personal,
-    MagicContext,
-    Compartments(String),
-}
-
-/// The cached corpus.
+/// The cached corpus: the documents of the database as they were at its
+/// last generation.
 #[derive(Debug, Default)]
 pub(crate) struct Corpus {
-    files: BTreeMap<PathBuf, (FileKind, Option<Stamp>, Vec<BrainDoc>)>,
-    /// session id -> (project identity, slug), resolved once per process.
-    session_projects: HashMap<String, (Option<String>, String)>,
+    docs: Vec<BrainDoc>,
+    /// The database generation the documents were loaded at.
+    loaded: Option<u64>,
     generation: u64,
 }
 
@@ -189,332 +184,74 @@ impl Corpus {
         self.generation
     }
 
-    /// Every document, in key order of their files.
+    /// Every document, in key order.
     pub(crate) fn docs(&self) -> impl Iterator<Item = &BrainDoc> {
-        self.files.values().flat_map(|(_, _, docs)| docs.iter())
+        self.docs.iter()
     }
 
-    /// Re-read every source whose stamp changed; drop vanished ones.
-    /// Returns whether anything changed.
+    /// Sync the sources into the database, then reload the documents when
+    /// the database's generation moved. Returns whether the documents changed.
     pub(crate) fn refresh(&mut self, paths: &BrainPaths) -> bool {
-        let wanted = enumerate(paths);
-        let mut changed = false;
-        let before = self.files.len();
-        self.files.retain(|path, _| wanted.contains_key(path));
-        changed |= self.files.len() != before;
-        for (path, kind) in wanted {
-            let current = match kind {
-                // A WAL-mode database changes in its `-wal` file first.
-                FileKind::MagicContext => mc_stamp(&path),
-                _ => stamp(&path),
-            };
-            if self
-                .files
-                .get(&path)
-                .is_some_and(|(_, cached, _)| *cached == current)
-            {
-                continue;
-            }
-            let docs = self.load(paths, &path, &kind);
-            // A file rewritten with the same memories (a context state
-            // gains tags every request) leaves the index as it is.
-            changed |= self
-                .files
-                .get(&path)
-                .is_none_or(|(_, _, cached)| *cached != docs);
-            self.files.insert(path, (kind, current, docs));
+        let Some(db) = paths.db.as_deref() else {
+            return self.replace(Vec::new());
+        };
+        if let Err(error) = db.sync(&paths.sources) {
+            tracing::debug!(
+                target: "pa_daemon::retrieval",
+                %error,
+                "memory sources did not sync; the brain reads what the database holds"
+            );
         }
-        if changed {
-            self.generation += 1;
+        let generation = db.generation();
+        if self.loaded == Some(generation) {
+            return false;
         }
-        changed
-    }
-
-    fn load(&mut self, paths: &BrainPaths, path: &Path, kind: &FileKind) -> Vec<BrainDoc> {
-        match kind {
-            FileKind::GlobalHarness => {
-                let dir = path.parent().unwrap_or(path);
-                harness_docs(
-                    &load_harness_state(dir, HarnessScope::Global),
-                    None,
-                    (None, None),
-                )
+        match db.records() {
+            Ok(records) => {
+                self.loaded = Some(generation);
+                self.replace(docs_of(records))
             }
-            FileKind::SessionHarness(session_id) => {
-                let dir = path.parent().unwrap_or(path);
-                let state = load_harness_state(dir, HarnessScope::Local);
-                if state.entries[&RefinementKind::Memory].is_empty() {
-                    return Vec::new();
-                }
-                let (identity, slug) = self.session_project(&paths.agent_dir, session_id);
-                harness_docs(&state, Some(session_id), (identity, Some(slug)))
-            }
-            FileKind::ProjectFile(slug) => file_doc(path, Source::ProjectFile, Some(slug)),
-            FileKind::Personal => file_doc(path, Source::Personal, None),
-            FileKind::Compartments(session_id) => {
-                let Some(compartments) = compartments_of(path) else {
-                    return Vec::new();
-                };
-                let (identity, slug) = self.session_project(&paths.agent_dir, session_id);
-                compartment_docs(&compartments, path, session_id, identity.as_deref(), &slug)
-            }
-            FileKind::MagicContext => mc::load(path).unwrap_or_else(|error| {
+            Err(error) => {
                 tracing::debug!(
                     target: "pa_daemon::retrieval",
                     %error,
-                    "magic-context source unreadable; skipped"
+                    "the memory database could not be read; the brain keeps its last documents"
                 );
-                Vec::new()
-            }),
+                false
+            }
         }
     }
 
-    fn session_project(&mut self, agent_dir: &Path, session_id: &str) -> (Option<String>, String) {
-        if let Some(project) = self.session_projects.get(session_id) {
-            return project.clone();
+    fn replace(&mut self, docs: Vec<BrainDoc>) -> bool {
+        if self.docs == docs {
+            return false;
         }
-        let project = session_cwd(agent_dir, session_id)
-            .map(|cwd| {
-                let project = project_of(&cwd);
-                (project.identity, project.slug)
-            })
-            .unwrap_or_default();
-        self.session_projects
-            .insert(session_id.to_string(), project.clone());
-        project
+        self.docs = docs;
+        self.generation += 1;
+        true
     }
 }
 
-fn mc_stamp(db: &Path) -> Option<Stamp> {
-    let main = stamp(db)?;
-    let wal = stamp(&PathBuf::from(format!("{}-wal", db.display())));
-    Some(Stamp {
-        modified_ms: main.modified_ms.max(wal.map_or(0, |wal| wal.modified_ms)),
-        len: main.len ^ wal.map_or(0, |wal| wal.len),
-    })
-}
-
-/// Every source file that exists, with what it is.
-fn enumerate(paths: &BrainPaths) -> BTreeMap<PathBuf, FileKind> {
-    let agent_dir = &paths.agent_dir;
-    let mut out = BTreeMap::new();
-    let global = agent_dir.join("harness").join("harness_state.json");
-    if global.is_file() {
-        out.insert(global, FileKind::GlobalHarness);
-    }
-    for (session_id, dir) in subdirs(&agent_dir.join("session-artifacts")) {
-        let file = dir.join("harness").join("harness_state.json");
-        if file.is_file() {
-            out.insert(file, FileKind::SessionHarness(session_id.clone()));
-        }
-        let context = dir.join("context").join("state.json");
-        if context.is_file() {
-            out.insert(context, FileKind::Compartments(session_id));
-        }
-    }
-    for (slug, dir) in subdirs(&agent_dir.join("projects")) {
-        for file in markdown_files(&dir.join("memory")) {
-            out.insert(file, FileKind::ProjectFile(slug.clone()));
-        }
-    }
-    for file in markdown_files(&agent_dir.join("memory").join("personal")) {
-        out.insert(file, FileKind::Personal);
-    }
-    if let Some(db) = paths.magic_context_db.as_ref().filter(|db| db.is_file()) {
-        out.insert(db.clone(), FileKind::MagicContext);
-    }
-    out
-}
-
-fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
+/// The documents of `records`, without the index rows: a project's or
+/// personal tree's `MEMORY` index is what the prompt lists, never a memory
+/// search should return.
+fn docs_of(records: Vec<MemoryRecord>) -> Vec<BrainDoc> {
+    records
+        .into_iter()
+        .filter(|record| !is_index(record))
+        .map(BrainDoc::from)
         .collect()
 }
 
-/// The memory files of a directory: `*.md` except the `MEMORY.md` index.
-fn markdown_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path.extension().is_some_and(|ext| ext == "md")
-                && path.file_name().is_some_and(|name| name != "MEMORY.md")
-        })
-        .collect()
-}
-
-/// The `compartments` array of a context-manager state file (`pa-context`'s
-/// on-disk format, read without depending on the crate); `None` when it
-/// has none.
-fn compartments_of(path: &Path) -> Option<Vec<serde_json::Value>> {
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let compartments = state.get("compartments")?.as_array()?.clone();
-    (!compartments.is_empty()).then_some(compartments)
-}
-
-/// A session's compartments as documents: the most detailed tier (P1) as
-/// the content, so another session can search what this one folded away.
-fn compartment_docs(
-    compartments: &[serde_json::Value],
-    path: &Path,
-    session_id: &str,
-    project: Option<&str>,
-    slug: &str,
-) -> Vec<BrainDoc> {
-    compartments
-        .iter()
-        .filter_map(|compartment| {
-            let tag = |name: &str| compartment.get(name).and_then(serde_json::Value::as_u64);
-            let (start, end) = (tag("startTag")?, tag("endTag")?);
-            let tiers = compartment.get("tiers")?.as_array()?;
-            let content = tiers
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::trim)
-                .find(|text| !text.is_empty())?
-                .to_string();
-            Some(BrainDoc {
-                key: format!("fold:{session_id}:{start}-{end}"),
-                source: Source::Compartment,
-                memory_id: None,
-                session_id: Some(session_id.to_string()),
-                project: project.map(str::to_string),
-                slug: Some(slug.to_string()),
-                title: compartment
-                    .get("title")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("folded history")
-                    .to_string(),
-                content,
-                path: path.display().to_string(),
-                category: Some("compartment".to_string()),
-                // The publish time, not the file's: a context state is
-                // rewritten every request.
-                updated_at: compartment
-                    .get("createdMs")
-                    .and_then(serde_json::Value::as_u64)
-                    .map(pa_ledger::iso_from_millis)
-                    .unwrap_or_default(),
-                declared_superseded_by: None,
-            })
-        })
-        .collect()
-}
-
-/// The memory entries of one harness state as documents.
-fn harness_docs(
-    state: &HarnessState,
-    session_id: Option<&str>,
-    (project, slug): (Option<String>, Option<String>),
-) -> Vec<BrainDoc> {
-    let key_of = |id: &str| match session_id {
-        Some(session) => format!("session:{session}:{id}"),
-        None => format!("global:{id}"),
-    };
-    state.entries[&RefinementKind::Memory]
-        .values()
-        .map(|entry| BrainDoc {
-            key: key_of(&entry.id),
-            source: if session_id.is_some() {
-                Source::Session
-            } else {
-                Source::Global
-            },
-            memory_id: Some(entry.id.clone()),
-            session_id: session_id.map(str::to_string),
-            project: project.clone(),
-            slug: slug.clone(),
-            title: entry.title.clone(),
-            content: entry.content.clone(),
-            path: entry.path.clone(),
-            category: entry
-                .metadata
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string),
-            updated_at: entry.updated_at.clone(),
-            declared_superseded_by: entry
-                .metadata
-                .get("supersededBy")
-                .and_then(serde_json::Value::as_str)
-                .map(|by| {
-                    if by.contains(':') {
-                        by.to_string()
-                    } else {
-                        key_of(by)
-                    }
-                }),
-        })
-        .collect()
-}
-
-/// One memory file (frontmatter `name`, `description`, `type`, then the
-/// body) as a document.
-fn file_doc(path: &Path, source: Source, slug: Option<&str>) -> Vec<BrainDoc> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let stem = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let (front, body) = split_frontmatter(&text);
-    let field = |name: &str| front.get(name).cloned().filter(|value| !value.is_empty());
-    let description = field("description");
-    let content = match description {
-        Some(description) if !body.trim().is_empty() => {
-            format!("{description}\n{}", body.trim())
-        }
-        Some(description) => description,
-        None => body.trim().to_string(),
-    };
-    vec![BrainDoc {
-        key: match slug {
-            Some(slug) => format!("file:{slug}/{stem}"),
-            None => format!("personal:{stem}"),
-        },
-        source,
-        memory_id: None,
-        session_id: None,
-        project: None,
-        slug: slug.map(str::to_string),
-        title: field("name").unwrap_or_else(|| stem.clone()),
-        content,
-        path: path.display().to_string(),
-        category: field("type"),
-        updated_at: modified_iso(path),
-        declared_superseded_by: None,
-    }]
-}
-
-/// A leading `---` YAML-ish block's flat `key: value` lines (memory files use
-/// no nesting beyond `metadata:` children, which are folded in by name), and
-/// the rest of the text.
-fn split_frontmatter(text: &str) -> (HashMap<String, String>, &str) {
-    let mut fields = HashMap::new();
-    let Some(rest) = text.strip_prefix("---\n") else {
-        return (fields, text);
-    };
-    let Some(end) = rest.find("\n---") else {
-        return (fields, text);
-    };
-    for line in rest[..end].lines() {
-        if let Some((key, value)) = line.trim().split_once(':') {
-            fields
-                .entry(key.trim().to_string())
-                .or_insert_with(|| value.trim().trim_matches('"').to_string());
-        }
-    }
-    let body = rest[end + 4..].trim_start_matches(['-', '\n']);
-    (fields, body)
+/// Whether `record` is a memory index: the `MEMORY` row of the file, personal,
+/// Claude Code or agent source (`file:<slug>/MEMORY`, `personal:MEMORY`,
+/// `cc:<slug>/MEMORY`, `agent:<agent>/MEMORY`).
+fn is_index(record: &MemoryRecord) -> bool {
+    matches!(
+        record.source,
+        pa_memory::Source::ProjectFile
+            | pa_memory::Source::Personal
+            | pa_memory::Source::ClaudeCode
+            | pa_memory::Source::Agent
+    ) && record.key.rsplit(['/', ':']).next() == Some("MEMORY")
 }

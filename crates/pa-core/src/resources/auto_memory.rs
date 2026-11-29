@@ -5,8 +5,13 @@
 //! The directory is `<agent dir>/projects/<sanitized project root>/memory/`;
 //! the project root is the main checkout of the working directory's git
 //! repository (every worktree of a repository shares one memory), else the
-//! working directory. The model writes memory files with the tools it
-//! already has (Python file writes, `edit`); there is no memory API.
+//! working directory. The model writes these files with its file tools
+//! (Python file writes, `edit`), the same way it edits any project file.
+//! This is not the `rlm.memory` store: that is a separate tree of personal
+//! notes under `<agent dir>/memory/personal/`, shared across projects. With
+//! the `memory` feature, every file here is mirrored into
+//! `<agent dir>/memory/memory.db` so search reads one database; the files
+//! stay the origin (see `docs/memory-db-design.md`).
 //!
 //! On by default; `autoMemoryEnabled: false` in settings or
 //! `PRIME_AGENT_DISABLE_AUTO_MEMORY=1` turns it off, and so does
@@ -14,6 +19,7 @@
 //! prompt stays task-focused, as in Claude Code.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -29,6 +35,29 @@ pub const DISABLE_ENV: &str = "PRIME_AGENT_DISABLE_AUTO_MEMORY";
 /// Flag-tier (CLI/env) override for the auto-memory directory. Mirrors
 /// Claude Code's flag-settings precedence hop between policy and user.
 pub const DIRECTORY_FLAG_ENV: &str = "PRIME_AGENT_AUTO_MEMORY_DIRECTORY";
+
+/// Answers the index text the prompt carries for a memory directory, or
+/// `None` to read that directory's [`MEMORY_INDEX`] file as before. The
+/// memory database installs one (`pa-memory`) so a project's index comes
+/// from the database instead of the file.
+pub type IndexSource = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+static INDEX_SOURCE: RwLock<Option<IndexSource>> = RwLock::new(None);
+
+/// Installs (or, with `None`, removes) the process-wide index source.
+pub fn set_index_source(source: Option<IndexSource>) {
+    *INDEX_SOURCE.write().unwrap_or_else(PoisonError::into_inner) = source;
+}
+
+/// The installed source's answer for `dir`; `None` when no source is
+/// installed or it declines.
+fn index_from_source(dir: &Path) -> Option<String> {
+    let source = INDEX_SOURCE
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()?;
+    source(dir)
+}
 
 /// Directory-name budget before the sanitized root is shortened with a hash.
 const MAX_SANITIZED_LEN: usize = 200;
@@ -132,6 +161,10 @@ pub struct AutoMemory {
     pub index: String,
     /// The index was cut to fit [`MAX_INDEX_LINES`] / [`MAX_INDEX_BYTES`].
     pub truncated: bool,
+    /// The index came from the installed [`IndexSource`] (the memory
+    /// database) rather than the directory's file; the prompt then names
+    /// the store instead of the directory.
+    pub store_backed: bool,
     /// Read-only overlays from other tiers (`claudeCodeMemory`). The model
     /// sees them under the primary memory in the prompt and reads their
     /// files from `overlay.dir`; prime-agent's own files win on name
@@ -325,7 +358,13 @@ pub fn load_auto_memory_with(
             "the auto-memory directory could not be created"
         );
     }
-    let raw = std::fs::read_to_string(dir.join(MEMORY_INDEX)).unwrap_or_default();
+    let (raw, store_backed) = match index_from_source(&dir) {
+        Some(text) => (text, true),
+        None => (
+            std::fs::read_to_string(dir.join(MEMORY_INDEX)).unwrap_or_default(),
+            false,
+        ),
+    };
     let (index, truncated) = cap_index(&raw);
     let primary_names = memory_file_names(&dir, options.excludes);
     let mut confirmed_names = primary_names.clone();
@@ -360,6 +399,7 @@ pub fn load_auto_memory_with(
         dir,
         index,
         truncated,
+        store_backed,
         overlays,
     }
 }
@@ -712,6 +752,10 @@ A memory that summarizes repo state (activity logs, architecture snapshots) is f
 Memory is one of several persistence mechanisms available to you as you assist the user in a given conversation. The distinction is often that memory can be recalled in future conversations and should not be used for persisting information that is only useful within the scope of the current conversation.
 - When to use tasks instead of memory: when you need to break your work in the current conversation into discrete steps or keep track of your progress, use the `tasks` skill instead of saving to memory. Memory should be reserved for information that will be useful in future conversations.";
 
+/// The access sentence of an index-backed memory: its files live in the
+/// memory database's project scope, not on disk.
+const STORE_ACCESS: &str = "You have a persistent, file-based memory system. Its files live in the memory database, not on disk: read them with `rlm.memory.read`, `rlm.memory.list` and `rlm.memory.search`, and change them with `rlm.memory.write`, `rlm.memory.str_replace` and `rlm.memory.delete`, each with `scope=\"project\"`. Do not write these files from Python or with `edit`.";
+
 /// The prompt section teaching the model its memory (Claude Code's
 /// `# auto memory` section, with the index appended).
 #[must_use]
@@ -722,6 +766,7 @@ pub fn memory_prompt_section(memory: &AutoMemory) -> String {
         index: &memory.index,
         extra_guidelines: &[],
         read_only: false,
+        in_store: memory.store_backed,
     });
     for overlay in &memory.overlays {
         section.push_str("\n\n");
@@ -794,6 +839,10 @@ pub struct MemorySection<'a> {
     /// (a link or a special file, or a folder outside the working copy),
     /// and the model is told not to write there.
     pub read_only: bool,
+    /// The files live in the memory database under the project scope: the
+    /// guidance names the `rlm.memory` calls (`scope="project"`) instead of
+    /// the directory's files. Ignored for a read-only section.
+    pub in_store: bool,
 }
 
 /// Render a [`MemorySection`].
@@ -805,6 +854,7 @@ pub fn render_memory_section(section: &MemorySection<'_>) -> String {
         index,
         extra_guidelines,
         read_only,
+        in_store,
     } = *section;
     let dir = dir.display().to_string().replace('\\', "/");
     let extras = if extra_guidelines.is_empty() {
@@ -836,11 +886,31 @@ pub fn render_memory_section(section: &MemorySection<'_>) -> String {
     } else {
         index.to_string()
     };
+    // The access sentence and the two save-step places: the directory's
+    // files on disk, or the memory database's project scope.
+    let (access, step1_tool, index_place) = if in_store {
+        (
+            STORE_ACCESS.to_string(),
+            " with `rlm.memory.write(path, content, scope=\"project\")`,".to_string(),
+            format!(
+                "`{MEMORY_INDEX}` of the project scope (`rlm.memory.write` or `rlm.memory.str_replace` on \
+                 `{MEMORY_INDEX}` with `scope=\"project\"`)"
+            ),
+        )
+    } else {
+        (
+            format!(
+                "You have a persistent, file-based memory system at `{dir}`. This directory already \
+                 exists: write to it directly from Python (`pathlib.Path.write_text`) or with `edit` (do \
+                 not run mkdir or check for its existence)."
+            ),
+            String::new(),
+            format!("`{MEMORY_INDEX}`"),
+        )
+    };
     format!(
         "# {title}\n\n\
-         You have a persistent, file-based memory system at `{dir}`. This directory already \
-         exists: write to it directly from Python (`pathlib.Path.write_text`) or with `edit` (do \
-         not run mkdir or check for its existence).\n\n\
+         {access}\n\n\
          You should build up this memory system over time so that future conversations can have \
          a complete picture of who the user is, how they'd like to collaborate with you, what \
          behaviors to avoid or repeat, and the context behind the work the user gives you.\n\n\
@@ -852,9 +922,9 @@ pub fn render_memory_section(section: &MemorySection<'_>) -> String {
          ## How to save memories\n\n\
          Saving a memory is a two-step process:\n\n\
          **Step 1**: write the memory to its own file (e.g., `user_role.md`, \
-         `feedback_testing.md`) using this frontmatter format:\n\n\
+         `feedback_testing.md`){step1_tool} using this frontmatter format:\n\n\
          {FRONTMATTER_EXAMPLE}\n\n\
-         **Step 2**: add a pointer to that file in `{MEMORY_INDEX}`. `{MEMORY_INDEX}` is an \
+         **Step 2**: add a pointer to that file in {index_place}. `{MEMORY_INDEX}` is an \
          index, not a memory: each entry should be one line, under ~150 characters: \
          `- [Title](file.md) - one-line hook`. It has no frontmatter. Never write memory content \
          directly into `{MEMORY_INDEX}`.\n\n\

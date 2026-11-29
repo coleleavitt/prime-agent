@@ -95,7 +95,7 @@ pub fn backfill_once(harness_dir: &Path) -> anyhow::Result<()> {
         write_sentinel(&sentinel)?;
         return Ok(());
     }
-    let Ok(bytes) = fs::read(&state_path) else {
+    let Ok(Some(text)) = pa_core::refinement::read_harness_document_text(&state_path) else {
         tracing::warn!(
             target: "pa_core::refinement::backfill",
             path = %state_path.display(),
@@ -103,7 +103,7 @@ pub fn backfill_once(harness_dir: &Path) -> anyhow::Result<()> {
         );
         return Ok(());
     };
-    let Ok(mut root) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(mut root) = serde_json::from_str::<Value>(&text) else {
         tracing::warn!(
             target: "pa_core::refinement::backfill",
             "harness_state.json unparsable; skipping backfill"
@@ -163,11 +163,9 @@ pub fn backfill_once(harness_dir: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // Atomic rewrite of harness_state.json: write to .tmp, rename.
-    let tmp = state_path.with_extension("json.backfill-tmp");
-    let encoded = serde_json::to_vec_pretty(&root)?;
-    fs::write(&tmp, &encoded)?;
-    fs::rename(&tmp, &state_path)?;
+    // The document is replaced through the harness seam (atomically, as a file).
+    let encoded = serde_json::to_string_pretty(&root)?;
+    pa_core::refinement::write_harness_document_text(&state_path, &encoded)?;
 
     tracing::info!(
         target: "pa_core::refinement::backfill",

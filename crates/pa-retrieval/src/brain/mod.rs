@@ -9,17 +9,14 @@ mod corpus;
 mod demote;
 mod hook;
 mod host;
-mod mc;
-mod project;
 mod search;
 mod supersede;
 mod synth;
 
-pub(crate) use controls::CachedState;
 pub(crate) use demote::demote_superseded;
 pub(crate) use hook::BrainPromptHook;
 pub(crate) use host::{BrainSession, register, synthesize};
-pub(crate) use project::project_of;
+pub(crate) use pa_memory::project::project_of;
 pub(crate) use synth::{SynthScope, auto_disabled, due};
 
 /// The bundled skill (`skills/.features/brain`).
