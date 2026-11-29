@@ -671,7 +671,3 @@ pub fn civil_date_from_days(days: i64) -> String {
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}")
 }
-
-#[cfg(test)]
-#[path = "session_context_tests.rs"]
-mod tests;

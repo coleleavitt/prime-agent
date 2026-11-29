@@ -262,7 +262,7 @@ pub fn assistant_message_parts(
                         ));
                     }
                     None => {
-                        // Untagged text blocks (the scripted engine's form).
+                        // Untagged text blocks.
                         let text = block.get("text").and_then(Value::as_str);
                         if let Some(text) = text.filter(|text| !text.is_empty()) {
                             blocks.push(MessageBlock::Text(text.to_string()));

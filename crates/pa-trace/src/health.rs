@@ -924,6 +924,3 @@ pub fn run_health_command(args: &[String], default_log: &Path, now_ms: i64) -> C
         stderr: Vec::new(),
     }
 }
-
-#[cfg(test)]
-mod tests;

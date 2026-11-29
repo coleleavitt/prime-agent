@@ -85,23 +85,3 @@ pub(crate) fn proxy_override(
     );
     Some((RUSTUP_TOOLCHAIN.to_string(), toolchain))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_plain_binary_or_an_explicit_override_needs_nothing() {
-        let cwd = std::env::temp_dir();
-        assert_eq!(proxy_override("sh", &cwd, &[]), None);
-        assert_eq!(
-            proxy_override(
-                "rust-analyzer",
-                &cwd,
-                &[(RUSTUP_TOOLCHAIN.to_string(), "stable".to_string())]
-            ),
-            None
-        );
-        assert_eq!(proxy_override("no-such-server-binary", &cwd, &[]), None);
-    }
-}

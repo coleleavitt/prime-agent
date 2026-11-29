@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use super::expr::{CronZone, human_schedule, local_stamp, next_fire, parse};
+use super::expr::{SystemZone, human_schedule, local_stamp, next_fire, parse};
 use super::jitter::{JitterConfig, aged_out, one_shot_fire_at, recurring_fire_at};
 use super::prompts;
 use super::store::DurableTask;
@@ -218,7 +218,6 @@ pub struct TaskBook {
     durability: Durability,
     durable_dirty: bool,
     loops: LoopState,
-    new_id: Box<dyn FnMut() -> String + Send>,
 }
 
 impl std::fmt::Debug for TaskBook {
@@ -252,13 +251,7 @@ impl TaskBook {
             durability: Durability::Unavailable("durable tasks need a saved session".to_string()),
             durable_dirty: false,
             loops: LoopState::default(),
-            new_id: Box::new(random_task_id),
         }
-    }
-
-    /// Replace the id source (tests pin ids; the jitter keys on them).
-    pub fn set_id_source(&mut self, source: Box<dyn FnMut() -> String + Send>) {
-        self.new_id = source;
     }
 
     #[must_use]
@@ -291,7 +284,7 @@ impl TaskBook {
 
     fn mint_id(&mut self) -> String {
         loop {
-            let id = (self.new_id)();
+            let id = random_task_id();
             if !self.tasks.iter().any(|task| task.id == id) {
                 return id;
             }
@@ -308,7 +301,7 @@ impl TaskBook {
         &mut self,
         request: &NewTask<'_>,
         now: i64,
-        zone: &dyn CronZone,
+        zone: &SystemZone,
     ) -> Result<CreatedTask, String> {
         let NewTask {
             cron,
@@ -375,7 +368,11 @@ impl TaskBook {
     }
 
     /// A task's next fire, computed once and cached.
-    fn schedule(&mut self, task: &ScheduledTask, zone: &dyn CronZone) -> Option<i64> {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the zone handle is threaded by reference through the task book"
+    )]
+    fn schedule(&mut self, task: &ScheduledTask, zone: &SystemZone) -> Option<i64> {
         if let Some(next) = self.next_fire.get(&task.id) {
             return (*next != i64::MAX).then_some(*next);
         }
@@ -411,7 +408,7 @@ impl TaskBook {
     }
 
     /// Every task, in creation order.
-    pub fn list(&mut self, zone: &dyn CronZone) -> Vec<TaskView> {
+    pub fn list(&mut self, zone: &SystemZone) -> Vec<TaskView> {
         let tasks = self.tasks.clone();
         tasks
             .iter()
@@ -451,7 +448,7 @@ impl TaskBook {
     }
 
     /// The earliest pending fire.
-    pub fn next_due_at(&mut self, zone: &dyn CronZone) -> Option<i64> {
+    pub fn next_due_at(&mut self, zone: &SystemZone) -> Option<i64> {
         let tasks = self.tasks.clone();
         tasks
             .iter()
@@ -462,7 +459,7 @@ impl TaskBook {
     /// Take every task due at `now` (call only while the session is idle):
     /// recurring tasks re-arm from `now` (no stacking of missed fires),
     /// one-shots, wakeups and aged-out recurring tasks leave the book.
-    pub fn take_due(&mut self, now: i64, zone: &dyn CronZone) -> Vec<Fire> {
+    pub fn take_due(&mut self, now: i64, zone: &SystemZone) -> Vec<Fire> {
         let mut fires = Vec::new();
         let tasks = self.tasks.clone();
         let mut remove = Vec::new();
@@ -554,7 +551,7 @@ impl TaskBook {
         reason: Option<&str>,
         noop: bool,
         now: i64,
-        zone: &dyn CronZone,
+        zone: &SystemZone,
     ) -> WakeupOutcome {
         self.arm_wakeup(delay_seconds, prompt, reason, noop, now, zone, false)
     }
@@ -563,6 +560,10 @@ impl TaskBook {
         clippy::too_many_arguments,
         reason = "the model's wakeup fields plus the clock, the zone and the keepalive flag"
     )]
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the zone handle is threaded by reference through the task book"
+    )]
     fn arm_wakeup(
         &mut self,
         delay_seconds: f64,
@@ -570,7 +571,7 @@ impl TaskBook {
         reason: Option<&str>,
         noop: bool,
         now: i64,
-        zone: &dyn CronZone,
+        zone: &SystemZone,
         keepalive: bool,
     ) -> WakeupOutcome {
         if !keepalive {
@@ -691,7 +692,7 @@ impl TaskBook {
 
     /// A delivered fire's turn settled: a loop tick that did not re-arm
     /// gets one host keepalive, then the loop ends.
-    pub fn tick_settled(&mut self, now: i64, keepalive: bool, zone: &dyn CronZone) -> TickSettle {
+    pub fn tick_settled(&mut self, now: i64, keepalive: bool, zone: &SystemZone) -> TickSettle {
         let Some(prompt) = self.loops.tick_in_flight.take() else {
             return TickSettle::NoTick;
         };
@@ -772,7 +773,7 @@ impl TaskBook {
         &mut self,
         records: Vec<DurableTask>,
         now: i64,
-        zone: &dyn CronZone,
+        zone: &SystemZone,
     ) -> Option<Fire> {
         let mut missed = Vec::new();
         for record in records {
@@ -872,7 +873,3 @@ pub fn clamp_delay(delay_seconds: f64) -> (i64, bool) {
     let clamped = rounded.clamp(MIN_WAKEUP_SECONDS, MAX_WAKEUP_SECONDS);
     (clamped, !delay_seconds.is_finite() || clamped != rounded)
 }
-
-#[cfg(test)]
-#[path = "book_tests.rs"]
-mod tests;

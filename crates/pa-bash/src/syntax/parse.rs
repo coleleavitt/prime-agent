@@ -31,19 +31,6 @@ use super::ast::{
 /// kept as [`Command::Unparsed`].
 pub(crate) const MAX_DEPTH: usize = 64;
 
-#[cfg(test)]
-thread_local! {
-    /// Parser steps taken on this thread (tests bound cost by counting
-    /// work, not by timing it).
-    pub(crate) static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn count_work(steps: usize) {
-    WORK.with(|work| work.set(work.get() + steps));
-}
-
-#[cfg(not(test))]
 fn count_work(_steps: usize) {}
 
 /// The descriptor a `{name}>file` redirect allocates (never 0, 1 or 2).
@@ -1813,7 +1800,3 @@ pub(crate) fn expand_text(text: &str, depth: usize) -> Word {
         None => Word::default(),
     }
 }
-
-#[cfg(test)]
-#[path = "parse_tests.rs"]
-mod tests;

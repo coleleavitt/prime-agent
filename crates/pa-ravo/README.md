@@ -160,12 +160,9 @@ on `perf/session-catalog-resume`, and `docs/ravo-architecture.md` there.
 
 - The `ravo` key of `<sessionArtifactDir>/harness/harness_state.json` and `<agentDir>/harness/harness_state.json`
   (`RavoState`, field order of the TS objects; a new key lands before `failures` / `trustWindows`, where a TS save puts
-  it). Byte-compatible with the TS product: `tests/golden.rs` replays the reducer, authority, normalization, digests and
-  the full gate report and judge request against outputs of the TS sources run under node
-  (`tests/fixtures/golden/generate.ts` regenerates them).
+  it). Byte-compatible with the TS product.
 - The `trustWindows` key of both harness states (field order of the TS objects, keys added by evidence and settlement
-  in the order the TS spreads add them; byte-compatible, `tests/trust_golden.rs` against `trust.json` written by
-  `trust-generate.ts` from the TS source under node) and the `trust` key of their entries.
+  in the order the TS spreads add them; byte-compatible) and the `trust` key of their entries.
 - `<store>/ravo/runs/<runId>.json` (run checkpoints) and `<store>/ravo/archive/` (`events.jsonl`, `state.json`,
   `.archive.lock`) of the store a run targets.
 - The `ravo` and `rejectionCause` keys of the refinement results the session records.

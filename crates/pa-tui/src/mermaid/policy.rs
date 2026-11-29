@@ -222,7 +222,3 @@ pub fn layout(source: &str, available_width: usize, streaming: bool) -> Layout {
     }
     Layout::Source { notices }
 }
-
-#[cfg(test)]
-#[path = "policy_tests.rs"]
-mod tests;

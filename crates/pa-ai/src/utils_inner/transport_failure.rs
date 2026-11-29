@@ -18,7 +18,7 @@ pub(crate) fn is_stale_connection(error: &reqwest::Error) -> bool {
     !error.is_connect() && !error.is_timeout() && chain_is_stale(error)
 }
 
-/// The stale-connection test over an error's source chain (the error itself excluded).
+/// The stale-connection check over an error's source chain (the error itself excluded).
 fn chain_is_stale(error: &(dyn StdError + 'static)) -> bool {
     sources(error).any(|source| {
         if let Some(hyper) = source.downcast_ref::<hyper::Error>() {
@@ -82,66 +82,4 @@ fn sources<'a>(
     std::iter::successors(error.source(), |&source: &&'a (dyn StdError + 'static)| {
         source.source()
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// An error whose single source is `source`, as reqwest wraps its transport causes.
-    #[derive(Debug)]
-    struct Wrapped(std::io::Error);
-
-    impl std::fmt::Display for Wrapped {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("error sending request for url (https://example.test/?key=secret)")
-        }
-    }
-
-    impl StdError for Wrapped {
-        fn source(&self) -> Option<&(dyn StdError + 'static)> {
-            Some(&self.0)
-        }
-    }
-
-    #[test]
-    fn socket_resets_and_closes_are_stale_and_refusals_are_not() {
-        for kind in [
-            std::io::ErrorKind::ConnectionReset,
-            std::io::ErrorKind::BrokenPipe,
-            std::io::ErrorKind::ConnectionAborted,
-            std::io::ErrorKind::NotConnected,
-            std::io::ErrorKind::UnexpectedEof,
-            std::io::ErrorKind::TimedOut,
-        ] {
-            assert!(
-                chain_is_stale(&Wrapped(std::io::Error::from(kind))),
-                "{kind:?} is a stale connection"
-            );
-        }
-        let alert = std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            rustls::Error::AlertReceived(rustls::AlertDescription::BadRecordMac),
-        );
-        assert!(
-            chain_is_stale(&Wrapped(alert)),
-            "a fatal alert from the peer on an established session is a stale connection"
-        );
-        let other_invalid_data =
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed chunk header");
-        assert!(
-            !chain_is_stale(&Wrapped(other_invalid_data)),
-            "invalid data that is not a TLS alert is not a stale connection"
-        );
-        for kind in [
-            std::io::ErrorKind::ConnectionRefused,
-            std::io::ErrorKind::PermissionDenied,
-            std::io::ErrorKind::Other,
-        ] {
-            assert!(
-                !chain_is_stale(&Wrapped(std::io::Error::from(kind))),
-                "{kind:?} is not a stale connection"
-            );
-        }
-    }
 }

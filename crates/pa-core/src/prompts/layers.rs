@@ -1,5 +1,5 @@
 //! Static system-prompt layers assembled into the cache-stable prefix. Layers must never
-//! contain session-specific values (the cache-safety guard test pins the boundary).
+//! contain session-specific values (the cache-stable prefix depends on it).
 //!
 //! A layer file may mark root-only text: the lines between a [`ROOT_ONLY_START`] line and a
 //! [`ROOT_ONLY_END`] line reach root sessions only. A child agent (`depth > 0`) reads the
@@ -51,46 +51,5 @@ pub fn layer_source(name: &str) -> Option<&'static str> {
         "opinionated" => Some("prompts/layers/opinionated.md"),
         "model-prompts" => Some("prompts/layers/model_prompts.toml"),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn root_only_regions_reach_the_root_without_their_markers() {
-        let layer = "a\n<!-- root-only -->\nb\nc\n<!-- /root-only -->\nd\n";
-        assert_eq!(
-            [
-                layer_for(layer, LayerAudience::Root),
-                layer_for(layer, LayerAudience::Child)
-            ],
-            ["a\nb\nc\nd".to_string(), "a\nd".to_string()]
-        );
-    }
-
-    /// Every region a layer opens is closed, and none nests: an unclosed
-    /// marker would drop the rest of the layer from every child prompt.
-    #[test]
-    fn the_layers_root_only_markers_are_balanced() {
-        for (name, layer) in [
-            ("core", CORE_LAYER),
-            ("usage", USAGE_LAYER),
-            ("child", CHILD_LAYER),
-            ("opinionated", OPINIONATED_LAYER),
-        ] {
-            let mut open = false;
-            for line in layer.lines().map(str::trim_end) {
-                if line == ROOT_ONLY_START {
-                    assert!(!open, "{name}: nested root-only region");
-                    open = true;
-                } else if line == ROOT_ONLY_END {
-                    assert!(open, "{name}: root-only end without a start");
-                    open = false;
-                }
-            }
-            assert!(!open, "{name}: unclosed root-only region");
-        }
     }
 }

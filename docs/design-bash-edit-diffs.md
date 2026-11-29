@@ -303,8 +303,7 @@ depends on pa-bash).
    for at most 5 files, a file's diff only up to 400 lines and 64,000 characters, at most 200 changed paths
    listed; the rest are counted in a `{"source": "bash", "moreFiles": N}` entry.
 
-Why bytes rather than git's patch: `generate_diff_string` already produces the numbered rows pa-tui draws
-and tests pin (`crates/pa-core/src/tools/golden_replay.rs:267`), and end-of-line or filter handling stays
+Why bytes rather than git's patch: `generate_diff_string` already produces the numbered rows pa-tui draws, and end-of-line or filter handling stays
 off because the private attributes disable them.
 
 ### 3.3 The private directory
@@ -382,7 +381,7 @@ One adoption event, `bash_edit_diff` (schema 8 to 9), fired per diffed command f
 
 1. **pa-bash: snapshot a working tree in a private git directory.** `edit_diff/private_dir.rs` and
    `snapshot.rs`: create and verify the directory, incremental status/update-index/write-tree, timeouts,
-   give-up after two failures. Unit tests over temp repositories. Also confirm and document that `bash.py`
+   give-up after two failures. Also confirm and document that `bash.py`
    ignores unknown reply keys.
 2. **pa-bash: diff a command's changes.** `diff.rs` and the `run`/`follow` wiring: snapshot before the
    spawn, diff at reap, the git-operation skip, `Job` storage, `JobTable::take_edit_diff`, the reply
@@ -398,35 +397,6 @@ One adoption event, `bash_edit_diff` (schema 8 to 9), fired per diffed command f
    Update `file_history/mod.rs`'s module doc (it says bash writes are untracked).
 
 Commits 1-4 are the feature; 5 and 6 are independent follow-ups.
-
-## 5. Tests
-
-Each fails without its commit.
-
-- pa-bash (temp repositories, `GIT_CONFIG_GLOBAL=/dev/null`, `core.excludesFile=/dev/null`, `TZ=UTC`, per
-  `.claude/rules/testing.md`):
-  - `a_command_that_edits_a_tracked_file_reports_its_before_and_after` (whole `EditDiff` equality).
-  - `a_created_and_a_deleted_file_are_reported_with_their_status`.
-  - `an_ignored_file_written_by_a_command_is_not_reported`.
-  - `a_repository_filter_never_runs_during_a_snapshot`: a `.gitattributes` `filter=evil` whose clean
-    command writes a marker file; the marker must not exist after a diffed command.
-  - `a_git_checkout_command_is_skipped`.
-  - `a_tampered_private_directory_gives_up_the_snapshot`: rewrite its `objects/info/alternates` between
-    commands; the next diff is `unavailable` and nothing reads the planted path.
-  - `a_command_answered_through_follow_still_gets_its_diff` (a command longer than the `waitMs` window).
-- pa-core:
-  - `bash_diffs_reach_the_cell_details_as_numbered_rows` beside `ipython_details_carry_the_cell_edit_diffs`
-    (`tools/golden_replay.rs:267`), whole `details.diffs` equality.
-  - `bash_diffs_past_the_caps_collapse_to_a_more_files_entry`.
-  - `a_job_reaped_after_its_cell_settled_adds_no_diff`.
-  - `the_bash_edit_diff_setting_off_sends_no_edit_diff_request_field`.
-  - Kernel-backed, in `pa-core/tests/`: a real `bash("printf x > f")` cell in a temp repository gives a
-    `details.diffs` entry with `source: "bash"`.
-- pa-tui: `bash_diffs_show_their_source_on_the_summary_line` beside
-  `edit_diffs_collapse_to_a_file_summary_line_in_overview` (`tool_card/ipython/tests.rs:626`).
-- pa-lsp: `a_bash_write_triggers_new_diagnostics` beside the existing `fileWrites` test
-  (`pa-lsp/src/lib.rs:448`).
-- file_history: `rewind_restores_a_file_a_bash_command_changed`.
 
 ## 6. Open questions
 

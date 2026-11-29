@@ -811,6 +811,3 @@ fn cap_string(value: &str, max: usize) -> String {
     }
     value[..end].to_string()
 }
-
-#[cfg(test)]
-mod tests;

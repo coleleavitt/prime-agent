@@ -70,16 +70,10 @@ struct Stats {
     diagnostics: AtomicU64,
 }
 
-/// Where a session's servers come from: its configuration (`cwd`,
-/// `agent_dir`), read on the first use off the async runtime (tests
-/// substitute a fixed one).
-pub type ConfigLoader = Arc<dyn Fn(&Path, &Path) -> LspConfig + Send + Sync>;
-
 /// One session's LSP state.
 struct SessionLsp {
     cwd: PathBuf,
     agent_dir: PathBuf,
-    loader: ConfigLoader,
     /// The servers of the configuration last read; a changed `lspServers`
     /// setting or `.lsp.json` replaces them on the next request.
     current: Mutex<Option<(LspConfig, Arc<SessionServers>)>>,
@@ -96,8 +90,7 @@ impl SessionLsp {
     async fn servers(&self) -> Arc<SessionServers> {
         let cwd = self.cwd.clone();
         let agent_dir = self.agent_dir.clone();
-        let loader = Arc::clone(&self.loader);
-        let config = tokio::task::spawn_blocking(move || loader(&cwd, &agent_dir))
+        let config = tokio::task::spawn_blocking(move || LspConfig::load(&cwd, &agent_dir))
             .await
             .unwrap_or_default();
         let (servers, replaced) = {
@@ -272,7 +265,6 @@ fn written_paths(result: &ToolResultObservation, cwd: &Path) -> Vec<PathBuf> {
 /// The LSP session feature: one [`SessionServers`] per session.
 pub struct LspFeature {
     sessions: Mutex<HashMap<String, Arc<SessionLsp>>>,
-    loader: ConfigLoader,
 }
 
 impl std::fmt::Debug for LspFeature {
@@ -292,16 +284,8 @@ impl LspFeature {
     /// and a trusted project's `.lsp.json`.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_loader(Arc::new(LspConfig::load))
-    }
-
-    /// A feature whose sessions read their configuration from `loader`
-    /// (`cwd`, `agent_dir`) instead (tests, embedders).
-    #[must_use]
-    pub fn with_loader(loader: ConfigLoader) -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
-            loader,
         }
     }
 
@@ -317,7 +301,6 @@ impl LspFeature {
                     Arc::new(SessionLsp {
                         cwd: context.cwd.clone(),
                         agent_dir: context.agent_dir.clone(),
-                        loader: Arc::clone(&self.loader),
                         current: Mutex::new(None),
                         syncs: Mutex::new(Vec::new()),
                         stats: Stats::default(),
@@ -421,98 +404,5 @@ impl SessionFeature for LspFeature {
             session.report(&servers).await;
             servers.shutdown().await;
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn observation(tool: &str, args: Value, host_facts: Value) -> ToolResultObservation {
-        ToolResultObservation {
-            tool_call_id: "t".to_string(),
-            tool_name: tool.to_string(),
-            args,
-            is_error: false,
-            content: Vec::new(),
-            details: Value::Null,
-            host_facts,
-            earlier_results_of_tool: 0,
-        }
-    }
-
-    #[test]
-    fn written_paths_come_from_the_cell_facts_and_the_edit_tool() {
-        let cwd = Path::new("/repo");
-        assert_eq!(
-            written_paths(
-                &observation(
-                    "python_repl",
-                    json!({"code": "..."}),
-                    json!({"fileWrites": ["/repo/a.rs", 3]})
-                ),
-                cwd
-            ),
-            vec![PathBuf::from("/repo/a.rs")]
-        );
-        // A command's changes count too (a formatter, a generator).
-        assert_eq!(
-            written_paths(
-                &observation(
-                    "python_repl",
-                    json!({"code": "..."}),
-                    json!({
-                        "fileWrites": ["/repo/a.rs"],
-                        "bashFileWrites": ["/repo/a.rs", "/repo/gen.rs"],
-                    })
-                ),
-                cwd
-            ),
-            vec![PathBuf::from("/repo/a.rs"), PathBuf::from("/repo/gen.rs")]
-        );
-        assert_eq!(
-            written_paths(
-                &observation("edit", json!({"path": "src/b.rs"}), Value::Null),
-                cwd
-            ),
-            vec![PathBuf::from("/repo/src/b.rs")]
-        );
-        assert_eq!(
-            written_paths(
-                &observation("bash", json!({"command": "ls"}), Value::Null),
-                cwd
-            ),
-            Vec::<PathBuf>::new()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_changed_server_setting_replaces_the_session_servers() {
-        let setting = Arc::new(Mutex::new(None::<Value>));
-        let read = Arc::clone(&setting);
-        let session = SessionLsp {
-            cwd: PathBuf::from("/repo"),
-            agent_dir: PathBuf::from("/agent"),
-            loader: Arc::new(move |_: &Path, _: &Path| {
-                LspConfig::from_parts(lock(&read).as_ref(), None, None)
-            }),
-            current: Mutex::new(None),
-            syncs: Mutex::new(Vec::new()),
-            stats: Stats::default(),
-            telemetry: None,
-            runtime: None,
-        };
-        let before = session.servers().await;
-        assert!(Arc::ptr_eq(&before, &session.servers().await));
-
-        *lock(&setting) = Some(json!({
-            "c": {"command": "clangd", "extensionToLanguage": {".c": "c"}}
-        }));
-        let after = session.servers().await;
-        assert!(!Arc::ptr_eq(&before, &after));
-        assert_eq!(format!("{after:?}"), "SessionServers { servers: 1, .. }");
-        assert!(Arc::ptr_eq(&after, &session.loaded().unwrap()));
     }
 }

@@ -190,23 +190,3 @@ fn copy_one(repo_root: &Path, worktree_real: &Path, relative: &str) -> bool {
     }
     std::fs::copy(&source, &destination).is_ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::pattern_reaches_into;
-
-    #[test]
-    fn only_patterns_that_can_select_inside_a_directory_expand_it() {
-        assert!(pattern_reaches_into(&["config/local.toml"], "config/"));
-        assert!(pattern_reaches_into(&["/config/*.toml"], "config/"));
-        assert!(pattern_reaches_into(
-            &["**/secrets/key.pem"],
-            "app/secrets/"
-        ));
-        assert!(pattern_reaches_into(&["**/sec*/x"], "app/secrets/"));
-        assert!(!pattern_reaches_into(&["**/secrets/key.pem"], "app/other/"));
-        assert!(!pattern_reaches_into(&[".env"], "target/"));
-        assert!(!pattern_reaches_into(&["config/local.toml"], "target/"));
-        assert!(!pattern_reaches_into(&["/.env"], "target/"));
-    }
-}

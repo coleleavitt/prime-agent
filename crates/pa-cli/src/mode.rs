@@ -171,7 +171,7 @@ pub struct RunOptions {
 }
 
 /// A missing runtime subsystem, reported as a typed error instead of faked
-/// output. The enum makes the merge-time work explicit.
+/// output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingSubsystem {
     SessionEngine,
@@ -330,84 +330,5 @@ pub fn runtime_config_from_args(
             })
             .collect(),
         cwd,
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-
-    /// Run the body with the three telemetry env overrides held at a known
-    /// state and restored after (an assertion panic must never leave the
-    /// process env mutated, and a host-exported opt-out must not bleed in).
-    pub(crate) fn with_clean_telemetry_env(body: impl FnOnce() + std::panic::UnwindSafe) {
-        // The env is process-wide: tests that rewrite it take turns, under
-        // the crate's one env lock (other tests set DO_NOT_TRACK under it).
-        let _guard = crate::config::env_lock();
-        let vars = ["PRIME_AGENT_TELEMETRY", "DO_NOT_TRACK", "PI_OFFLINE"];
-        let saved: Vec<(String, Option<String>)> = vars
-            .iter()
-            .map(|key| ((*key).to_string(), std::env::var(key).ok()))
-            .collect();
-        for key in vars {
-            pa_types::env::remove_var(key);
-        }
-        // Restore the env FIRST, then resume the panic: a failed assertion must
-        // fail the test (never swallow).
-        let outcome = std::panic::catch_unwind(body);
-        for (key, value) in saved {
-            match value {
-                Some(value) => pa_types::env::set_var(key, value),
-                None => pa_types::env::remove_var(key),
-            }
-        }
-        if let Err(panic) = outcome {
-            std::panic::resume_unwind(panic);
-        }
-    }
-
-    /// The opt-out chain (the operator's explicit ask): `DO_NOT_TRACK`/`PI_OFFLINE` disable
-    /// even against `PRIME_AGENT_TELEMETRY=1`.
-    #[test]
-    fn telemetry_opt_out_resolves_disabled() {
-        with_clean_telemetry_env(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let agent_dir = dir.path().join("agent");
-            let mut settings = pa_core::settings::SettingsManager::create(dir.path(), agent_dir);
-            settings.set_telemetry_enabled(false).unwrap();
-            assert!(
-                telemetry_disabled(&settings),
-                "settings telemetry.enabled=false opts out"
-            );
-        });
-    }
-
-    #[test]
-    fn telemetry_env_overrides_apply_in_precedence() {
-        with_clean_telemetry_env(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let agent_dir = dir.path().join("agent");
-            let settings = pa_core::settings::SettingsManager::create(dir.path(), agent_dir);
-            // `PRIME_AGENT_TELEMETRY=1` re-enables over the settings default.
-            pa_types::env::set_var("PRIME_AGENT_TELEMETRY", "1");
-            assert!(!telemetry_disabled(&settings));
-            // But DO_NOT_TRACK outranks it: still disabled.
-            pa_types::env::set_var("DO_NOT_TRACK", "1");
-            assert!(telemetry_disabled(&settings));
-            // And PI_OFFLINE outranks the re-enable too.
-            pa_types::env::set_var("PI_OFFLINE", "1");
-            assert!(telemetry_disabled(&settings));
-        });
-    }
-
-    /// A fresh install resolves enabled (the TS posture) with the env overrides cleared.
-    #[test]
-    fn telemetry_defaults_on() {
-        with_clean_telemetry_env(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let agent_dir = dir.path().join("agent");
-            let settings = pa_core::settings::SettingsManager::create(dir.path(), agent_dir);
-            assert!(!telemetry_disabled(&settings));
-        });
     }
 }

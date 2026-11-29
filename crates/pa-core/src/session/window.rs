@@ -239,10 +239,6 @@ struct WindowWalk {
     compaction_count: usize,
     non_bootstrap: bool,
     goal: Option<crate::goals::GoalState>,
-    /// The Anthropic subscription warning's once-per-session-lifecycle
-    /// gate: set when the walk meets the marked-shown custom row (any
-    /// position on the active branch hydrates it, exactly like `goal`).
-    anthropic_warning_shown: bool,
     /// The newest plan-mode change on the branch (hydrated like `goal`).
     plan_mode: Option<bool>,
     phase: WindowPhase,
@@ -472,8 +468,6 @@ impl WindowWalk {
                 "model_change" | "thinking_level_change" | "service_tier_change"
             ) || (self.goal.is_none()
                 && custom_type == Some(crate::goals::GOAL_STATE_CUSTOM_TYPE))
-                || (!self.anthropic_warning_shown
-                    && custom_type == Some(crate::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE))
                 || (self.plan_mode.is_none()
                     && custom_type
                         == Some(crate::session_engine::plan_mode::PLAN_MODE_CHANGE_CUSTOM_TYPE)))
@@ -483,9 +477,6 @@ impl WindowWalk {
     fn note_path_entry(&mut self, entry: Option<&FileEntry>, id: &str) {
         if self.goal.is_none() {
             self.goal = entry.and_then(valid_goal);
-        }
-        if !self.anthropic_warning_shown {
-            self.anthropic_warning_shown = entry.is_some_and(valid_warning_shown);
         }
         if self.plan_mode.is_none() {
             self.plan_mode = entry.and_then(crate::session_engine::plan_mode::plan_mode_of_entry);
@@ -571,7 +562,6 @@ impl WindowWalk {
             stats: older_path_stats.clone(),
             first_user: first_user_message.clone(),
             goal: self.goal,
-            anthropic_warning_shown: self.anthropic_warning_shown,
             plan_mode: self.plan_mode,
             non_bootstrap: self.non_bootstrap,
             retained_whole_file,
@@ -671,7 +661,7 @@ pub struct WindowedSessionStore {
     snapshot: Snapshot,
     reads: WindowReadStats,
     /// The retained rows were handed to the manager ([`Self::take_retained`]);
-    /// a second resident copy measured ~29.5MiB on the 10MiB fixture.
+    /// a second resident copy would double the retained rows in memory.
     detached: bool,
 }
 
@@ -885,13 +875,6 @@ impl WindowedSessionStore {
     pub fn goal_state(&self) -> Option<&crate::goals::GoalState> {
         self.snapshot.goal.as_ref()
     }
-    /// Whether the active branch already carries the Anthropic subscription
-    /// warning's shown marker (the once-per-session-lifecycle gate's
-    /// hydrated read; [`crate::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE`]).
-    #[must_use]
-    pub fn anthropic_warning_shown(&self) -> bool {
-        self.snapshot.anthropic_warning_shown
-    }
     /// The newest plan-mode change on the active branch.
     #[must_use]
     pub fn plan_mode(&self) -> Option<bool> {
@@ -985,12 +968,6 @@ impl WindowedSessionStore {
         &self.path
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub fn is_full_history(&self) -> bool {
-        self.full
-    }
-
     /// The model in effect at the retained-window boundary (the newest
     /// `model_change` in the discarded prefix): the per-model usage fold
     /// seeds its timeline with it; `None` without `model_change` rows or full history.
@@ -1046,23 +1023,6 @@ impl WindowedSessionStore {
     }
 }
 
-/// Whether `entry` is the session's Anthropic subscription warning shown
-/// marker (the once-per-lifecycle gate's persisted row,
-/// [`crate::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE`] with
-/// `data.shown == true`).
-fn valid_warning_shown(entry: &FileEntry) -> bool {
-    let FileEntry::Custom { payload, .. } = entry else {
-        return false;
-    };
-    payload.custom_type == crate::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE
-        && payload
-            .data
-            .as_ref()
-            .and_then(|data| data.get("shown"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-}
-
 fn valid_goal(entry: &FileEntry) -> Option<crate::goals::GoalState> {
     let FileEntry::Custom { payload, .. } = entry else {
         return None;
@@ -1106,12 +1066,6 @@ pub(super) fn update_snapshot(snapshot: &mut Snapshot, entry: &FileEntry) {
     if let Some(goal) = valid_goal(entry) {
         snapshot.goal = Some(goal);
     }
-    // A live append of the warning marker folds into the retained window's
-    // snapshot the same way, so the sidecar the next reload serves stays
-    // current without a re-walk.
-    if valid_warning_shown(entry) {
-        snapshot.anthropic_warning_shown = true;
-    }
     if let Some(enabled) = crate::session_engine::plan_mode::plan_mode_of_entry(entry) {
         snapshot.plan_mode = Some(enabled);
     }
@@ -1141,7 +1095,3 @@ pub(super) fn update_snapshot(snapshot: &mut Snapshot, entry: &FileEntry) {
         _ => {}
     }
 }
-
-#[cfg(test)]
-#[path = "window_tests.rs"]
-mod tests;

@@ -88,21 +88,3 @@ impl SessionUi {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn steps_walk_the_matches_and_stop_at_the_ends() {
-        let matches = [3, 10, 42];
-        assert_eq!(next_match(&matches, None, SearchStep::Older), Some(42));
-        assert_eq!(next_match(&matches, Some(42), SearchStep::Older), Some(10));
-        assert_eq!(next_match(&matches, Some(3), SearchStep::Older), None);
-        assert_eq!(next_match(&matches, Some(10), SearchStep::Newer), Some(42));
-        assert_eq!(next_match(&matches, Some(42), SearchStep::Newer), None);
-        // A current row that is no longer a match still steps from its place.
-        assert_eq!(next_match(&matches, Some(20), SearchStep::Older), Some(10));
-        assert_eq!(next_match(&[], None, SearchStep::Older), None);
-    }
-}

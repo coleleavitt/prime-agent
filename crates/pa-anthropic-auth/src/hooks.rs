@@ -479,9 +479,6 @@ impl ProviderRequestHooks for SharedStoreSource {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 /// Log the token a request goes out with (`route`: how admission chose it):
 /// its login, fingerprint and expiry. The store refreshes a token before
 /// serving it, so an expired one is a warning: a stale credential reached

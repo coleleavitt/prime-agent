@@ -246,7 +246,7 @@ type FileStamp = Option<(u64, SystemTime)>;
 
 /// The sidecar, re-read when it changes.
 pub(crate) struct ConfigFile {
-    /// `None`: no sidecar (tests, sandboxes): the defaults.
+    /// `None`: no sidecar: the defaults.
     path: Option<PathBuf>,
     memo: Mutex<Option<(FileStamp, Arc<RoutingConfig>)>>,
 }
@@ -299,6 +299,3 @@ fn read(path: &Path) -> RoutingConfig {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

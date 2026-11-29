@@ -85,9 +85,7 @@ impl Worker {
         // The session is closing: the continuation mint sites and their
         // settle-hook retries bail, but unlike a kill the close KEEPS the
         // resume entry — the scheduled jobs survive for the later wake.
-        if let Some(agent_engine) = &self.agent_engine {
-            agent_engine.mark_session_closed();
-        }
+        self.engine.mark_session_closed();
         // Abort the side questions before anything else closes: otherwise the
         // reattached client's pane wedges on a turn no event will ever settle.
         self.side_questions
@@ -150,10 +148,7 @@ impl Worker {
         // behind a continuation), where the journal keeps them and the attached
         // clients see them queued (a user-aborted lane stays parked with them).
         // Their folded records go with them: the lane holds them now.
-        let restored_steers = match &self.agent_engine {
-            Some(agent_engine) => agent_engine.take_unread_user_steers(),
-            None => Vec::new(),
-        };
+        let restored_steers = self.engine.take_unread_user_steers();
         let restored_any = !restored_steers.is_empty();
         let dropped_folded = {
             let mut core = self.core.lock_or_recover();
@@ -203,9 +198,7 @@ impl Worker {
         {
             eprintln!("pa-daemon: RLM child close at shutdown failed: {error:#}");
         }
-        if let Some(agent_engine) = &self.agent_engine {
-            agent_engine.dispose_kernel().await;
-        }
+        self.engine.dispose_kernel().await;
         self.engine.end_telemetry().await;
         self.release_session_lease();
         // The worker's quit (TS `session_shutdown` reason `quit`): the
@@ -273,9 +266,7 @@ impl Worker {
     pub(crate) async fn teardown_for_replacement(&self) -> anyhow::Result<()> {
         // Mark the session closed before the children close: the marker keeps
         // settle retries from minting continuations into the retiring session.
-        if let Some(agent_engine) = &self.agent_engine {
-            agent_engine.mark_session_closed();
-        }
+        self.engine.mark_session_closed();
         {
             let mut core = self.core.lock_or_recover();
             core.steering.clear();
@@ -298,11 +289,7 @@ impl Worker {
         &self,
         reason: crate::rlm_children::ChildCloseReason,
     ) -> anyhow::Result<()> {
-        let children = self
-            .agent_engine
-            .as_ref()
-            .and_then(|engine| engine.children.clone());
-        match children {
+        match self.engine.children.clone() {
             Some(children) => children.close_children(reason).await,
             None => Ok(()),
         }
@@ -313,11 +300,7 @@ impl Worker {
     /// create, and the replacement rebind inside the gate - so the scan is
     /// ordered with the close walk that follows a later replacement.
     pub(crate) async fn reseed_rlm_children(&self) {
-        if let Some(children) = self
-            .agent_engine
-            .as_ref()
-            .and_then(|engine| engine.children.clone())
-        {
+        if let Some(children) = self.engine.children.clone() {
             children.reseed_from_ledger().await;
         }
     }
@@ -356,15 +339,13 @@ impl Worker {
     /// kernel prewarm fires at the replacement, not at the first turn; the
     /// build gate deduplicates it against any racing demand seam.
     pub(crate) fn prewarm_replacement_session(&self) {
-        if let Some(agent_engine) = &self.agent_engine {
-            let engine = std::sync::Arc::clone(agent_engine);
-            tokio::spawn(async move {
-                let Ok(model) = engine.resolve_model() else {
-                    return;
-                };
-                let _ = engine.ensure_core_session_async(&model).await;
-            });
-        }
+        let engine = std::sync::Arc::clone(&self.engine);
+        tokio::spawn(async move {
+            let Ok(model) = engine.resolve_model() else {
+                return;
+            };
+            let _ = engine.ensure_core_session_async(&model).await;
+        });
     }
 
     /// Rebind the worker onto the replacement session's cwd: the core's cwd
@@ -390,10 +371,8 @@ impl Worker {
     /// runtime call.
     pub(crate) async fn refresh_replaced_session_state(&self) {
         // The teardown closed the retired session; its successor starts live.
-        if let Some(agent_engine) = &self.agent_engine {
-            agent_engine.clear_session_closed();
-        }
-        let (rlm_depth, summary, child_script) = {
+        self.engine.clear_session_closed();
+        let (rlm_depth, summary) = {
             let (mut core, inputs) = self.summary_inputs();
             // The moved-to file's persisted depth wins (the replacement
             // carries no create-config depth).
@@ -403,27 +382,22 @@ impl Worker {
                 .and_then(SessionFile::rlm_depth)
                 .unwrap_or(0);
             core.rlm_depth = rlm_depth;
-            let child_script = core.child_script.clone();
-            (rlm_depth, self.summary_locked(&core, inputs), child_script)
+            (rlm_depth, self.summary_locked(&core, inputs))
         };
         // No thinking flag rides the rebind (the create command's level is
         // already resolved on the engine), and the TS replacement runtime
         // carries no inherited max-depth: the moved-to session's persisted
         // chat override, the global setting, the env, or the default
-        // resolve it (`_resolveRlmMaxDepth` precedence). The harness's
-        // child engine file rides along: TS children inherit the
-        // replacement runtime's `sessionConfig`, which the runtime keeps
-        // across its swaps.
+        // resolve it (`_resolveRlmMaxDepth` precedence).
         match self
             .engine
-            .configure_rlm_identity(crate::engine::RlmSessionIdentity {
+            .configure_rlm_identity(&crate::engine::RlmSessionIdentity {
                 rlm_depth,
                 rlm_max_depth: None,
                 cwd: Some(summary.cwd.clone()),
                 session_id: Some(summary.session_id.clone()),
                 session_file: summary.session_file.clone(),
                 thinking: None,
-                child_script,
                 // A TS replacement runtime has no semantic spawn.
                 semantic_spawn: None,
                 factory_child: false,
@@ -530,9 +504,7 @@ impl Worker {
     /// the suspension gate.
     pub(crate) fn wake_queued_input(&self) {
         self.work_notify.notify_one();
-        if let Some(engine) = self.agent_engine.as_ref() {
-            engine.retry_owed_goal_continuation();
-        }
+        self.engine.retry_owed_goal_continuation();
     }
 
     /// Run one compaction and answer with the TS `CompactionResult` wire shape;
@@ -758,9 +730,7 @@ impl Worker {
     async fn wait_until_quiescent(&self, payload: &Value) {
         let children = if payload.get("waitForRlmQuiescence").and_then(Value::as_bool) == Some(true)
         {
-            self.agent_engine
-                .as_ref()
-                .and_then(|engine| engine.children.clone())
+            self.engine.children.clone()
         } else {
             None
         };
@@ -808,10 +778,7 @@ impl Worker {
     ///
     /// Panics when the session-core mutex is poisoned.
     pub(crate) fn outstanding_background_jobs(&self) -> u64 {
-        let live = self
-            .agent_engine
-            .as_ref()
-            .map_or(0, |engine| engine.background_bash_handle_count());
+        let live = self.engine.background_bash_handle_count();
         let queued = queued_bash_completion_notices(&self.core.lock_or_recover());
         (live + queued) as u64
     }

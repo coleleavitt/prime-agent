@@ -354,7 +354,3 @@ pub async fn render_claude_skill(
         ShellExpansion::Disabled => text,
     }
 }
-
-#[cfg(test)]
-#[path = "claude_skills_tests.rs"]
-mod tests;

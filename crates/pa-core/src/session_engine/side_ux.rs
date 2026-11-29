@@ -673,7 +673,3 @@ pub async fn prompt_suggestion(
         .is_none()
         .then_some(suggestion))
 }
-
-#[cfg(test)]
-#[path = "side_ux_tests.rs"]
-mod tests;

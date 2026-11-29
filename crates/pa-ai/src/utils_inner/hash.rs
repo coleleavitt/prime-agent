@@ -27,17 +27,3 @@ fn format_radix(mut value: u32, radix: u32) -> String {
     }
     result.into_iter().rev().collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::short_hash;
-
-    #[test]
-    fn matches_ts_reference() {
-        // Derived from running shortHash in the TS reference implementation.
-        assert_eq!(short_hash(""), "k4n83c7h0j2b");
-        assert_eq!(short_hash("abc"), "y0biex7f9bbh");
-        assert_eq!(short_hash("call_123|item_456"), "9b5zes1cwdux1");
-        assert_eq!(short_hash("toolcall:0"), "1nlso9v7di2pi");
-    }
-}

@@ -12,9 +12,7 @@
 //! Every failure degrades to the native behaviour: no mark and no block.
 
 use std::collections::{HashMap, VecDeque};
-use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -41,7 +39,6 @@ use crate::store::{
     MarkSkipReason,
     RecallClaimInput,
     RecallMarkFile,
-    WrittenMark,
     read_recall_mark,
     read_recall_skip,
     recall_repo_key,
@@ -73,59 +70,6 @@ pub fn is_workspace_recall_enabled(value: Option<&str>) -> bool {
             "0" | "off" | "false" | "no"
         )
     })
-}
-
-/// Why a session's mark was not written.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SkipReason {
-    Mark(MarkSkipReason),
-    /// The kill switch is set.
-    Disabled,
-    /// RLM children share the parent's workspace and never mark.
-    ChildSession,
-}
-
-/// How one mark attempt settled; reported to [`RecallOptions::on_mark_settled`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MarkOutcome {
-    Written {
-        session_id: String,
-        repo_root: String,
-        repo_key: String,
-        mark: Box<RecallMarkFile>,
-    },
-    Skipped {
-        session_id: String,
-        reason: SkipReason,
-    },
-}
-
-type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-
-/// Writes one repo's mark; replaceable for tests that need a mark that
-/// fails or never settles.
-pub type MarkWriter = Arc<
-    dyn Fn(
-            String,
-            PathBuf,
-            Vec<RecallClaimInput>,
-            i64,
-        ) -> BoxFuture<Result<WrittenMark, MarkSkipReason>>
-        + Send
-        + Sync,
->;
-
-/// Embedding and test hooks; [`RecallOptions::default`] is the product.
-#[derive(Clone, Default)]
-pub struct RecallOptions {
-    /// Called after each mark attempt settles, including skipped ones.
-    pub on_mark_settled: Option<Arc<dyn Fn(MarkOutcome) + Send + Sync>>,
-    /// Replaces the mark writer.
-    pub write_mark: Option<MarkWriter>,
-    /// Replaces the wall clock (epoch milliseconds) for the skip windows.
-    pub clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
-    /// Replaces the [`WORKSPACE_RECALL_ENV`] kill-switch read.
-    pub enabled: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,7 +128,6 @@ struct MarkWorker {
 }
 
 struct Inner {
-    options: RecallOptions,
     state: Mutex<State>,
     worker: MarkWorker,
 }
@@ -197,7 +140,7 @@ pub struct WorkspaceRecall {
 
 impl Default for WorkspaceRecall {
     fn default() -> Self {
-        Self::new(RecallOptions::default())
+        Self::new()
     }
 }
 
@@ -253,10 +196,9 @@ fn capture_label(failure: CaptureFailure) -> &'static str {
 
 impl WorkspaceRecall {
     #[must_use]
-    pub fn new(options: RecallOptions) -> Self {
+    pub fn new() -> Self {
         Self {
             inner: Arc::new(Inner {
-                options,
                 state: Mutex::new(State::default()),
                 worker: MarkWorker {
                     runtime: Mutex::new(None),
@@ -277,30 +219,12 @@ impl Drop for Inner {
 }
 
 impl Inner {
-    fn enabled(&self) -> bool {
-        match &self.options.enabled {
-            Some(enabled) => enabled(),
-            None => {
-                is_workspace_recall_enabled(std::env::var(WORKSPACE_RECALL_ENV).ok().as_deref())
-            }
-        }
-    }
-
-    fn now(&self) -> i64 {
-        self.options
-            .clock
-            .as_ref()
-            .map_or_else(now_ms, |clock| clock())
-    }
-
-    fn settle(&self, outcome: MarkOutcome) {
-        if let Some(callback) = &self.options.on_mark_settled {
-            callback(outcome);
-        }
+    fn enabled() -> bool {
+        is_workspace_recall_enabled(std::env::var(WORKSPACE_RECALL_ENV).ok().as_deref())
     }
 
     fn git_timeout_until(&self, repo_root: &str, repo_key: &str, agent_dir: &Path) -> Option<i64> {
-        let now = self.now();
+        let now = now_ms();
         if let Some(until) = lock(&self.state).timed_out_repos.get(repo_key).copied()
             && until > now
         {
@@ -322,7 +246,7 @@ impl Inner {
         repo_key: &str,
         agent_dir: &Path,
     ) -> Option<ToolPathSkip> {
-        let now = self.now();
+        let now = now_ms();
         {
             let mut state = lock(&self.state);
             if let Some(until) = state.deadline_misses.get(repo_key).copied() {
@@ -337,14 +261,14 @@ impl Inner {
     }
 
     fn remember_git_timeout(&self, repo_root: &str, repo_key: &str, agent_dir: &Path) {
-        let until = write_recall_skip(repo_root, agent_dir, self.now());
+        let until = write_recall_skip(repo_root, agent_dir, now_ms());
         lock(&self.state)
             .timed_out_repos
             .insert(repo_key.to_string(), until);
     }
 
     fn remember_deadline_miss(&self, repo_key: &str) {
-        let until = self.now() + DEADLINE_SKIP_TTL_MS;
+        let until = now_ms() + DEADLINE_SKIP_TTL_MS;
         lock(&self.state)
             .deadline_misses
             .insert(repo_key.to_string(), until);
@@ -505,7 +429,7 @@ impl Inner {
         if !after.is_some_and(|after| after.verifiable && after.digest == cell.digest) {
             return;
         }
-        let at = format_iso(self.now());
+        let at = format_iso(now_ms());
         let claims = commands
             .into_iter()
             .map(|command| PendingClaim {
@@ -650,12 +574,8 @@ impl Inner {
         repo_root: &str,
         agent_dir: &Path,
         prior_ready: &watch::Sender<bool>,
-    ) -> MarkOutcome {
+    ) {
         let repo_key = recall_repo_key(repo_root, agent_dir);
-        let skipped = |reason: MarkSkipReason| MarkOutcome::Skipped {
-            session_id: session_id.to_string(),
-            reason: SkipReason::Mark(reason),
-        };
         // Only a git timeout stops marks: they run off the tool path, so a
         // missed deadline there is no reason to skip.
         if self
@@ -665,7 +585,7 @@ impl Inner {
             span.record("recall.skipped", true);
             span.record("recall.skip_reason", "git_timeout");
             span.record("recall.negative_cache", true);
-            return skipped(MarkSkipReason::GitTimeout);
+            return;
         }
         let record_prior = {
             let state = lock(&self.state);
@@ -685,14 +605,8 @@ impl Inner {
         let claims = self.take_claims(session_id, repo_root);
         let inputs: Vec<RecallClaimInput> =
             claims.iter().map(|claim| claim.claim.clone()).collect();
-        let now = self.now();
-        let result = match &self.options.write_mark {
-            Some(writer) => {
-                writer(repo_root.to_string(), agent_dir.to_path_buf(), inputs, now).await
-            }
-            None => write_recall_mark(repo_root, agent_dir, &inputs, now).await,
-        };
-        match result {
+        let now = now_ms();
+        match write_recall_mark(repo_root, agent_dir, &inputs, now).await {
             Ok(written) => {
                 let unverifiable = written
                     .mark
@@ -708,12 +622,6 @@ impl Inner {
                 );
                 span.record("recall.claims", written.mark.claims.len());
                 span.record("recall.unverifiable", unverifiable + overflow);
-                MarkOutcome::Written {
-                    session_id: session_id.to_string(),
-                    repo_root: repo_root.to_string(),
-                    repo_key: written.repo_key,
-                    mark: Box::new(written.mark),
-                }
             }
             Err(reason) => {
                 self.add_claims(session_id, claims);
@@ -725,20 +633,15 @@ impl Inner {
                 if let MarkSkipReason::WriteFailed(error) = &reason {
                     tracing::warn!(parent: span, error, "recall mark write failed");
                 }
-                skipped(reason)
             }
         }
     }
 
     async fn run_mark(&self, context: &SessionFeatureContext, prior_ready: &watch::Sender<bool>) {
         let session_id = context.session_id.clone();
-        let outcome = if !self.enabled() {
-            MarkOutcome::Skipped {
-                session_id,
-                reason: SkipReason::Disabled,
-            }
-        } else if let Some(repo_root) =
-            find_recall_repo(&context.cwd).and_then(|dir| resolve_repo_root(&dir))
+        if Inner::enabled()
+            && let Some(repo_root) =
+                find_recall_repo(&context.cwd).and_then(|dir| resolve_repo_root(&dir))
         {
             // A detached root: the run that triggered it has ended.
             let span = tracing::info_span!(
@@ -754,28 +657,20 @@ impl Inner {
                 recall.ms = Empty,
             );
             let started = Instant::now();
-            let outcome = self
-                .mark_repo(
-                    &span,
-                    &session_id,
-                    &repo_root,
-                    &context.agent_dir,
-                    prior_ready,
-                )
-                .await;
+            self.mark_repo(
+                &span,
+                &session_id,
+                &repo_root,
+                &context.agent_dir,
+                prior_ready,
+            )
+            .await;
             span.record(
                 "recall.ms",
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             );
-            outcome
-        } else {
-            MarkOutcome::Skipped {
-                session_id,
-                reason: SkipReason::Mark(MarkSkipReason::NotRepo),
-            }
-        };
+        }
         let _ = prior_ready.send(true);
-        self.settle(outcome);
     }
 
     fn worker_handle(&self) -> Option<tokio::runtime::Handle> {
@@ -860,7 +755,7 @@ impl SessionFeature for WorkspaceRecall {
         let Some(code) = call.args.get("code").and_then(serde_json::Value::as_str) else {
             return Box::pin(async {});
         };
-        if !mentions_build_command(code) || !self.inner.enabled() {
+        if !mentions_build_command(code) || !Inner::enabled() {
             return Box::pin(async {});
         }
         let inner = Arc::clone(&self.inner);
@@ -893,7 +788,7 @@ impl SessionFeature for WorkspaceRecall {
         context: &Arc<SessionFeatureContext>,
         result: &ToolResultObservation,
     ) -> FeatureFuture<Option<String>> {
-        if !pa_types::ai::is_python_tool_name(&result.tool_name) || !self.inner.enabled() {
+        if !pa_types::ai::is_python_tool_name(&result.tool_name) || !Inner::enabled() {
             return Box::pin(async { None });
         }
         let inner = Arc::clone(&self.inner);
@@ -936,18 +831,7 @@ impl SessionFeature for WorkspaceRecall {
     }
 
     fn on_agent_end(&self, context: &Arc<SessionFeatureContext>) {
-        if !self.inner.enabled() {
-            self.inner.settle(MarkOutcome::Skipped {
-                session_id: context.session_id.clone(),
-                reason: SkipReason::Disabled,
-            });
-            return;
-        }
-        if context.rlm_depth > 0 {
-            self.inner.settle(MarkOutcome::Skipped {
-                session_id: context.session_id.clone(),
-                reason: SkipReason::ChildSession,
-            });
+        if !Inner::enabled() || context.rlm_depth > 0 {
             return;
         }
         self.inner.schedule_mark(context);
@@ -966,20 +850,6 @@ impl SessionFeature for WorkspaceRecall {
                 .wait_timeout(in_flight, remaining)
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_kill_switch_accepts_the_ts_spellings() {
-        assert!(is_workspace_recall_enabled(None));
-        assert!(is_workspace_recall_enabled(Some("1")));
-        for value in ["0", "off", "FALSE", " no "] {
-            assert!(!is_workspace_recall_enabled(Some(value)), "{value}");
         }
     }
 }

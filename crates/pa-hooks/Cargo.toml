@@ -17,9 +17,5 @@ regex = "1"
 # `http` hooks; the same reqwest and TLS features pa-core resolves.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
 
-[dev-dependencies]
-tempfile = "3"
-pa-types = { path = "../pa-types" }
-
 [lints]
 workspace = true

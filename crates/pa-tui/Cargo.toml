@@ -55,11 +55,5 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 name = "pa-tui-replay"
 path = "src/bin/pa-tui-replay.rs"
 
-[dev-dependencies]
-tempfile = "3"
-tokio = { version = "1", features = ["test-util"] }
-proptest = { workspace = true }
-vt100 = "0.15"
-
 [lints]
 workspace = true

@@ -6,7 +6,7 @@
 //! Everything above it — the allowlist gate, the guard, the secure-field
 //! refusals, coordinate mapping, diffing, telemetry — lives in
 //! [`crate::session`] and runs identically on every backend, which is what
-//! lets the test doubles below the seam exercise it on any host.
+//! keeps those rules independent of the platform.
 
 use std::time::Duration;
 
@@ -17,13 +17,13 @@ use crate::permissions::PermissionReport;
 use crate::secure::Security;
 use crate::spec::AppSpec;
 
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(target_os = "linux")]
 mod logind;
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(target_os = "macos")]
 pub(crate) mod mac;
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(target_os = "linux")]
 pub(crate) mod wayland;
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(target_os = "linux")]
 pub(crate) mod x11;
 
 /// The backend families, as `get_state()["platform"]` names them.
@@ -119,19 +119,13 @@ pub(crate) trait WindowDirectory: Send + Sync {
 /// How a backend discovers and binds apps.
 pub(crate) enum Discovery<'a> {
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
-        expect(
-            dead_code,
-            reason = "only the macOS backend (and the test double) discovers this way"
-        )
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only the macOS backend discovers this way")
     )]
     Workspace(&'a dyn Workspace),
     #[cfg_attr(
-        not(any(target_os = "linux", test)),
-        expect(
-            dead_code,
-            reason = "only the Linux backends (and the tests) discover this way"
-        )
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only the Linux backends discover this way")
     )]
     Windows(&'a dyn WindowDirectory),
 }

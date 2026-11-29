@@ -3,7 +3,6 @@
 pub use allowlist::{ModelAllowlistRefusal, model_allowed};
 pub use catalog_chain::{
     catalog_for,
-    install_catalog,
     prime_credentials_for_dir,
     spawn_hourly_refresh,
     startup_refresh,

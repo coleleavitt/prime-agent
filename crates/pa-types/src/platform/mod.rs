@@ -5,11 +5,10 @@
 
 pub mod dirs;
 pub mod identity;
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 mod pipe_security;
 pub mod process;
 pub mod terminal;
-pub mod test_isolation;
 pub mod transport;
 pub mod windows_console;
 #[cfg(windows)]

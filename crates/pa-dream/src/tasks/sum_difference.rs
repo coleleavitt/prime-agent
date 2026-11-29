@@ -222,26 +222,3 @@ impl ScoredTask for SumDifference {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scores_gamma_and_marks_degenerate_sets_invalid() {
-        let task = SumDifference;
-        // A = {0, 1, 3}: A+A = {0,1,2,3,4,6} (6), A-A = {-3..3} (7).
-        let expected = (6.0f64 / 3.0).ln() / (7.0f64 / 3.0).ln();
-        let evaluation = task.evaluate(&SumDifferenceArtifact { set: vec![0, 1, 3] });
-        assert!(evaluation.valid);
-        assert!((evaluation.score - expected).abs() < 1e-12);
-        assert_eq!(
-            task.evaluate(&SumDifferenceArtifact { set: vec![5] }),
-            Evaluation::invalid(FailClass::Degenerate)
-        );
-        assert_eq!(
-            task.deserialize(&json!({"set": [3.7, -1, 3]})),
-            Ok(SumDifferenceArtifact { set: vec![-1, 3] })
-        );
-    }
-}

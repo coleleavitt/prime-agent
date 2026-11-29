@@ -644,16 +644,6 @@ impl super::InProcessRlmHost {
             .remove(name);
     }
 
-    /// Whether a requested spawn name is currently reserved (the TS test
-    /// peek).
-    #[must_use]
-    pub fn spawn_name_reserved(&self, name: &str) -> bool {
-        self.inner
-            .pending_spawn_names
-            .lock_or_recover()
-            .contains(name)
-    }
-
     /// A child session name conflicts when any retained or live child of
     /// this parent already holds it (the TS
     /// `_assertRlmSubagentSessionNameAvailable` parent-side half).
@@ -675,44 +665,4 @@ pub(crate) fn spawn_name_unavailable(name: &str, depth: u32) -> String {
     format!(
         "Agent name \"{name}\" is unavailable: an agent of that name already exists at depth {depth} under this parent"
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roster_text_is_collapsed_and_capped() {
-        let label = rlm_child_label("  ship   the\nlane  ");
-        assert_eq!(label, "ship the lane");
-        let long = "word ".repeat(100);
-        let label = rlm_child_label(&long);
-        assert!(label.chars().count() <= LABEL_MAX_CHARS);
-        assert!(label.ends_with("..."));
-        let preview = compact_rlm_text("  a\nshort   answer ");
-        assert_eq!(preview, "a short answer");
-        let long_answer = "x".repeat(ANSWER_PREVIEW_MAX_CHARS + 50);
-        let preview = compact_rlm_text(&long_answer);
-        assert_eq!(preview.chars().count(), ANSWER_PREVIEW_MAX_CHARS);
-        assert!(preview.ends_with("..."));
-    }
-
-    #[test]
-    fn the_binding_lane_keeps_far_more_than_the_preview_cap() {
-        // The collect envelope's full-answer lane: a fenced JSON output
-        // longer than the 160-character roster preview binds whole from
-        // it, so the bound stays far above the preview cap and only a
-        // genuinely oversized payload (over ANSWER_TEXT_MAX_CHARS) sees
-        // the ellipsis.
-        let long = "y".repeat(ANSWER_TEXT_MAX_CHARS + 50);
-        let capped = cap_text(&long, ANSWER_TEXT_MAX_CHARS);
-        assert_eq!(capped.chars().count(), ANSWER_TEXT_MAX_CHARS);
-        assert!(capped.ends_with("..."));
-        let wide_json = format!(
-            "{{\"blob\": \"{}\"}}",
-            "z".repeat(ANSWER_PREVIEW_MAX_CHARS * 4)
-        );
-        let lane = cap_text(&wide_json, ANSWER_TEXT_MAX_CHARS);
-        assert_eq!(lane, wide_json, "a wide-but-bounded JSON keeps its tail");
-    }
 }

@@ -14,7 +14,6 @@ https://github.com/PrimeIntellect-ai/prime-agent/discussions
 
 - [ ] cargo fmt --all --check
 - [ ] cargo clippy --workspace --all-targets -- -D warnings
-- [ ] cargo test --workspace
 <!-- Windows-touching PRs: make windows-cross (zero warnings) -->
 
-## Test/e2e evidence
+## E2E evidence

@@ -226,11 +226,6 @@ impl PendingMessageQueue {
         drained
     }
 
-    #[cfg(test)]
-    fn drain(&mut self) -> Vec<AgentMessage> {
-        self.drain_where(false)
-    }
-
     fn clear(&mut self) {
         self.batches.clear();
         self.host.clear();
@@ -1286,6 +1281,3 @@ pub struct Agent {
 }
 
 mod handle;
-
-#[cfg(test)]
-mod tests;

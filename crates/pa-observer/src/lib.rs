@@ -65,22 +65,12 @@ const OBSERVED_NAME: &str = "main";
 /// The observer's name in reports.
 const OBSERVER_NAME: &str = "observer";
 
-/// Resolves a session's observer model (`provider/model-id` setting or
-/// `None` for the session's model).
-pub type ModelFactory =
-    Arc<dyn Fn(&SessionFeatureContext, Option<&str>) -> SideModel + Send + Sync>;
-
 /// The session's observer settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObserverSettings {
     pub model: Option<String>,
     pub instructions: Option<String>,
 }
-
-/// Reads whether a session is observed (production: the `experimental`
-/// settings).
-pub type SettingsReader =
-    Arc<dyn Fn(&SessionFeatureContext) -> Option<ObserverSettings> + Send + Sync>;
 
 struct ObservedSession {
     settings: ObserverSettings,
@@ -106,12 +96,11 @@ pub const OBSERVER_SESSION_EVENT: &str = "observer_session";
 /// The feature.
 pub struct ObserverFeature {
     sessions: Mutex<HashMap<String, Arc<ObservedSession>>>,
-    model_factory: ModelFactory,
-    settings: SettingsReader,
-    nonce: Arc<dyn Fn() -> String + Send + Sync>,
 }
 
-fn default_settings(context: &SessionFeatureContext) -> Option<ObserverSettings> {
+/// The session's observer settings from the `experimental` settings, `None`
+/// when it is not observed.
+fn observer_settings(context: &SessionFeatureContext) -> Option<ObserverSettings> {
     let experimental =
         pa_core::settings::SettingsManager::create(&context.cwd, &context.agent_dir).experimental();
     experimental.observer.then_some(ObserverSettings {
@@ -120,7 +109,9 @@ fn default_settings(context: &SessionFeatureContext) -> Option<ObserverSettings>
     })
 }
 
-fn default_model(context: &SessionFeatureContext, selector: Option<&str>) -> SideModel {
+/// Resolves a session's observer model (`provider/model-id` setting or
+/// `None` for the session's model).
+fn observer_model(context: &SessionFeatureContext, selector: Option<&str>) -> SideModel {
     SideModel::Selector {
         selector: selector.map_or_else(
             || format!("{}/{}", context.model.provider, context.model.id),
@@ -152,29 +143,13 @@ impl Default for ObserverFeature {
 }
 
 impl ObserverFeature {
-    /// The production feature: settings from `experimental`, the model
-    /// through the registry.
+    /// The feature: settings from `experimental`, the model through the
+    /// registry.
     #[must_use]
     pub fn new() -> Self {
-        Self::with(Arc::new(default_settings), Arc::new(default_model))
-    }
-
-    /// A feature with its settings and model injected (tests, embedders).
-    #[must_use]
-    pub fn with(settings: SettingsReader, model_factory: ModelFactory) -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
-            model_factory,
-            settings,
-            nonce: Arc::new(random_nonce),
         }
-    }
-
-    /// Fix the digest nonce (tests).
-    #[must_use]
-    pub fn with_nonce(mut self, nonce: &'static str) -> Self {
-        self.nonce = Arc::new(move || nonce.to_string());
-        self
     }
 
     fn session(&self, session_id: &str) -> Option<Arc<ObservedSession>> {
@@ -279,10 +254,10 @@ impl SessionFeature for ObserverFeature {
         if context.rlm_depth > MAX_OBSERVED_DEPTH {
             return;
         }
-        let Some(settings) = (self.settings)(context) else {
+        let Some(settings) = observer_settings(context) else {
             return;
         };
-        let model = (self.model_factory)(context, settings.model.as_deref());
+        let model = observer_model(context, settings.model.as_deref());
         self.sessions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -327,7 +302,7 @@ impl SessionFeature for ObserverFeature {
         let digest = render_digest(
             OBSERVED_NAME,
             &items,
-            &(self.nonce)(),
+            &random_nonce(),
             observed.settings.instructions.as_deref(),
         );
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -356,6 +331,3 @@ impl SessionFeature for ObserverFeature {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

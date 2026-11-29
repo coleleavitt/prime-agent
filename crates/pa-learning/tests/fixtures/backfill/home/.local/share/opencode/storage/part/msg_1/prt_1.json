@@ -1,1 +1,0 @@
-{"type": "tool", "tool": "bash", "state": {"status": "error", "output": "TypeError: x is undefined"}}

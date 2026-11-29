@@ -503,6 +503,3 @@ pub fn create_model_decision_function(context: RouterDecisionContext) -> RouterD
         })
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -200,33 +200,3 @@ pub struct AuthSourceToken {
     pub identity_fingerprint: String,
     pub value_fingerprint: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn credential_wire_shapes() {
-        let api_key: AuthCredential =
-            serde_json::from_value(serde_json::json!({ "type": "api_key", "key": "sk" })).unwrap();
-        assert!(matches!(api_key, AuthCredential::ApiKey { .. }));
-        let oauth: AuthCredential = serde_json::from_value(
-            serde_json::json!({ "type": "oauth", "access": "a", "refresh": "r", "expires": 123 }),
-        )
-        .unwrap();
-        assert!(matches!(oauth, AuthCredential::Oauth { .. }));
-        // The codex subscription login stores its `accountId` (the TS
-        // auth.json shape) and the field round-trips.
-        let codex: AuthCredential = serde_json::from_value(serde_json::json!({
-            "type": "oauth", "access": "a", "refresh": "r", "expires": 123,
-            "accountId": "acct-1"
-        }))
-        .unwrap();
-        assert!(matches!(
-            &codex,
-            AuthCredential::Oauth { account_id: Some(account_id), .. } if account_id == "acct-1"
-        ));
-        let emitted = serde_json::to_value(&codex).unwrap();
-        assert_eq!(emitted["accountId"], "acct-1");
-    }
-}

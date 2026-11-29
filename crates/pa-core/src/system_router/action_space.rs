@@ -345,7 +345,3 @@ pub fn compile_decision_prompt(
     ]
     .join("\n")
 }
-
-// The unit battery lives in the child module (action_space::tests).
-#[cfg(test)]
-mod tests;

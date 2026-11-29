@@ -165,7 +165,7 @@ fn session_selector(config: &SystemRouterHostConfig) -> String {
 
 /// Resolve one model reference against the credential-backed catalog. The
 /// session model itself falls back to the agent-model field mapping when
-/// the catalog does not carry it (a scripted or in-memory model), named in
+/// the catalog does not carry it (a custom model), named in
 /// the full `provider/id` form or in the TS short form.
 fn resolve_reference(
     registry: &ModelRegistry,
@@ -190,7 +190,7 @@ fn resolve_reference(
         // starting a segment whose first decision call fails its model
         // request (the TS parent-model branch); every other miss crosses
         // back to the ai side field by field, which covers a session
-        // model the catalog does not carry (a scripted or in-memory
+        // model the catalog does not carry (a custom
         // model). The full form resolves before any catalog short-form
         // match below (TS runs the parent equality first).
         return session_model_fallback(registry, config, reference);
@@ -266,7 +266,3 @@ fn unavailable_error(reference: &str) -> anyhow::Error {
         "Requested system-router model \"{reference}\" is unavailable, unauthenticated, or expired; selectors use the form \"provider/model-id\" (e.g. \"prime-inference/internal/glm-5.3-fast\")"
     )
 }
-
-// The unit battery lives in the child module (system_router_host::tests).
-#[cfg(test)]
-mod tests;

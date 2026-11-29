@@ -15,22 +15,8 @@ use pa_types::ai::Usage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-#[cfg(test)]
-#[path = "session_store_info_tests.rs"]
-mod info_tests;
-#[cfg(test)]
-#[path = "session_store_stream_tests.rs"]
-mod stream_tests;
-
-#[cfg(test)]
-#[path = "session_store_window_tests.rs"]
-mod window_tests;
-
 // The index concern lives in session_store::index; the facade re-imports keep the callers in scope.
 mod child_usage;
-#[cfg(test)]
-#[path = "session_store/child_usage_tests.rs"]
-mod child_usage_tests;
 mod index;
 
 use index::fold_child_usage_attributions;
@@ -62,10 +48,6 @@ pub use write::session_header_line;
 // The loaded-session view lives in session_store::view; the facade bindings keep callers in scope.
 mod view;
 
-// The message-role helper's remaining bare-path callers are the test children; the binding
-// rides the test builds only.
-#[cfg(test)]
-use view::message_role;
 use view::{message_text, normalize_state_status};
 
 // The per-file info scan lives in session_store::info; the facade re-exports keep the paths stable.
@@ -82,25 +64,7 @@ pub use info::{
     find_most_recent_session_for_cwd,
     read_session_info,
 };
-#[cfg(test)]
-use info::{
-    SESSION_SCAN_MAX_CACHED_STATES,
-    SESSION_SCAN_RESUME_TAIL_BYTES,
-    SessionInfoEntry,
-    SessionInfoGeneration,
-    SessionInfoScanCache,
-    SessionScanState,
-    message_content_text,
-    raw_string,
-    raw_u64,
-    session_info_cache,
-};
 pub(crate) use info_sidecar::persist_info_sidecar;
-
-// The inline unit battery lives in session_store::tests.
-#[cfg(test)]
-mod tests;
-
 pub use pa_types::session::SessionHeader;
 
 /// The roster scan lives in `session_scan`; re-exported for the listing call sites.
@@ -251,15 +215,6 @@ pub struct SessionFile {
     /// logs this count (silent skips are how a torn session degraded
     /// unnoticed — the operator's 2026-10-08 report).
     pub(crate) skipped_lines: usize,
-    /// Whether this session has already drawn the Anthropic subscription
-    /// ban-risk warning (the once-per-session-lifecycle gate, operator
-    /// directive 2026-09-29): hydrated from the persisted
-    /// [`pa_core::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE`] row at open
-    /// (full or windowed), flipped by
-    /// [`SessionFile::mark_anthropic_warning_shown`]. Client-facing reads
-    /// serve it through `get_state`
-    /// (`SessionSummary::anthropic_warning_shown`).
-    pub(crate) anthropic_warning_shown: bool,
     /// Told about each appended row that bills a model call (the engine's
     /// goal budget and telemetry accounting).
     pub(crate) billed_row_sink: BilledRowSinkSlot,

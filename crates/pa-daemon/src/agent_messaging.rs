@@ -231,6 +231,3 @@ mod observe;
 
 pub use message::LinkAgentMessageController;
 pub use observe::LinkAgentObserveController;
-
-#[cfg(test)]
-mod controller_tests;

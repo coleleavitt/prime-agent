@@ -20,13 +20,7 @@ mod segment;
 mod stdio_environment;
 mod types;
 
-// The unit batteries live in per-module `tests.rs` children; the shared test
-// doubles live in `test_support`.
-#[cfg(test)]
-pub(crate) mod test_support;
-
 // The host bridge consumes the module through these three names only; the
-// rest of the subsystem stays on its internal module paths (the unit
-// batteries reach it through their parent modules' own imports).
+// rest of the subsystem stays on its internal module paths.
 pub use segment::{RouterSegmentOptions, run_router_segment};
 pub use types::parse_system_router_run_spec;

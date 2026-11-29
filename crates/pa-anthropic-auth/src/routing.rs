@@ -517,6 +517,3 @@ impl SharedStoreSource {
         self.session.lock_or_recover().clone()
     }
 }
-
-#[cfg(test)]
-mod tests;

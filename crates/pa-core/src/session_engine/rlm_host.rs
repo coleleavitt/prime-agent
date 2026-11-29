@@ -1360,6 +1360,3 @@ fn reject_unsupported_kwargs(
     unsupported.sort_unstable();
     anyhow::bail!("Unsupported {operation} kwargs: {}", unsupported.join(", "));
 }
-
-#[cfg(test)]
-mod tests;

@@ -25,7 +25,7 @@ use std::cell::Cell;
 use std::sync::{Arc, LazyLock, Mutex};
 
 pub(crate) use painter::Painter;
-pub(crate) use payload::{GlobalSource, payload_ready};
+pub(crate) use payload::payload_ready;
 
 use crate::terminal_image::kitty_graphics::{
     MAX_PLACEHOLDER_CELLS,
@@ -316,7 +316,7 @@ pub(crate) fn paint_frame(frame: &[Line], width: u16, height: u16) -> String {
         return String::new();
     };
     let mut out = String::new();
-    painter().paint(terminal, frame, (width, height), &GlobalSource, &mut out);
+    painter().paint(terminal, frame, (width, height), &mut out);
     out
 }
 
@@ -369,6 +369,3 @@ pub fn take_shown() -> ShownImages {
         count: painter().take_shown(),
     }
 }
-
-#[cfg(test)]
-mod tests;

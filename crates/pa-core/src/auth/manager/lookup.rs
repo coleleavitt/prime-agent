@@ -13,6 +13,7 @@ use super::{
     OAuthRefreshError,
     OAuthRefreshFailure,
     PRIME_INFERENCE_PROVIDER_ID,
+    ProcessEnvCredentials,
     REVOKED_REFRESH_REASON,
     now_epoch_ms,
     parse_storage_data,
@@ -108,7 +109,7 @@ impl AuthStorage {
             }
         }
 
-        let env_key = self.env_credentials.api_key(provider_id);
+        let env_key = ProcessEnvCredentials::api_key(provider_id);
         let env_candidate = self.environment_candidate(provider_id);
 
         // 2. Prime-inference: environment before stored.
@@ -315,7 +316,7 @@ impl AuthStorage {
     ///
     /// 1. LOAD: the document through the read arm (no document lock).
     /// 2. CLAIM: [`refresh_flight`]'s in-process gate, then the store's cross-process
-    ///    claim ([`crate::auth::AuthStorageBackend::claim_refresh`]). Both stay held through WRITE:
+    ///    claim ([`crate::auth::FileAuthStorageBackend::claim_refresh`]). Both stay held through WRITE:
     ///    a waiter admitted before the new credential is written would re-check, still
     ///    read the expired one, and spend the single-use refresh token a second time.
     /// 3. FETCH: the expiry re-checked under the claim (a released holder wrote a fresh

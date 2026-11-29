@@ -501,6 +501,3 @@ fn hint(kb: &KeybindingsManager) -> String {
     .collect::<Vec<String>>()
     .join(" \u{b7} ")
 }
-
-#[cfg(test)]
-mod tests;

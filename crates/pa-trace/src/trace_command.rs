@@ -540,6 +540,3 @@ pub fn run_trace_command(args: &[String], default_log: &Path) -> CommandOutcome 
     let tree = build_trace_tree(&options.trace_id, &lines);
     CommandOutcome::success(vec![format_trace_tree(&tree, &files)])
 }
-
-#[cfg(test)]
-mod tests;

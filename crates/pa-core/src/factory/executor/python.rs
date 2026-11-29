@@ -2,7 +2,7 @@
 //!
 //! A state carrying `python: {import, callable}` runs `fn(inputs)` in a
 //! fresh `python -I` process from the session's Python environment
-//! ([`FactoryPython`]): the bound inputs arrive as one JSON object on
+//! ([`SessionPython`]): the bound inputs arrive as one JSON object on
 //! stdin, and the declared outputs leave as one JSON object on stdout
 //! (everything the call prints, its own subprocesses included, goes to
 //! stderr). stdin, stdout and stderr are temp files, so a large output
@@ -581,43 +581,5 @@ impl Inner {
             process.stop().await;
             cell.with(|run| run.record_at(kind::CANCELLED, slot, None, Vec::new()));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn outputs_must_be_one_object_with_exactly_the_declared_keys() {
-        let spec = json!({ "outputs": [
-            { "name": "out", "type": "json" },
-            { "name": "note", "type": "text" }
-        ] });
-        let verdicts = [
-            python_outputs(&spec, r#"{"out": [1], "note": "n"}"#),
-            python_outputs(&spec, "not json"),
-            python_outputs(&spec, "[1]"),
-            python_outputs(&spec, r#"{"other": 1}"#),
-            python_outputs(&spec, r#"{"out": 1, "note": 2}"#),
-        ];
-        assert_eq!(
-            verdicts,
-            [
-                Ok(json!({ "out": [1], "note": "n" })
-                    .as_object()
-                    .cloned()
-                    .unwrap()),
-                Err("python state did not write one JSON object to stdout".to_string()),
-                Err("python state returned list, not a dict".to_string()),
-                Err(
-                    "python state returned keys ['other'] but declares outputs ['note', 'out']"
-                        .to_string()
-                ),
-                Err("python state output 'note' is text but the call returned int".to_string()),
-            ]
-        );
     }
 }

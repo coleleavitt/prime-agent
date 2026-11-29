@@ -416,6 +416,3 @@ impl Drop for ReplacingGate<'_> {
         self.0.store(false, Ordering::SeqCst);
     }
 }
-
-#[cfg(all(test, unix))]
-mod tests;

@@ -154,7 +154,7 @@ paints in synchronized output (mode 2026), and the terminal the bench
 presents as (ghostty) shows such a frame only at its end. The agents view
 paints unbracketed, so its needles see bytes as they arrive.
 
-Mechanics (the repo's pty-e2e discipline): the TUI child runs in its own
+Mechanics (pty discipline): the TUI child runs in its own
 session with NO controlling tty (`setsid` pre-exec; vendored crossterm
 falls back to the stdio pty), 120x36, kitty probe answered identically every
 run, `PRIME_AGENT_CODING_AGENT_DIR` + `--daemon-socket` isolate it, and the

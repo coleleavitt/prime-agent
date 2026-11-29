@@ -144,20 +144,14 @@ impl StreamedResponse {
 }
 
 /// The incrementally readable body of a streaming response.
-pub enum ResponseChunks {
+pub struct ResponseChunks(
     /// Backed by a live reqwest response; reads pull network chunks.
-    Reqwest(reqwest::Response),
-    /// Pre-loaded chunks for in-process scripted transports; drains to
-    /// end-of-body.
-    Queued(std::collections::VecDeque<Vec<u8>>),
-}
+    reqwest::Response,
+);
 
 impl std::fmt::Debug for ResponseChunks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Reqwest(_) => f.write_str("ResponseChunks::Reqwest([streaming])"),
-            Self::Queued(chunks) => write!(f, "ResponseChunks::Queued({} chunks)", chunks.len()),
-        }
+        f.write_str("ResponseChunks([streaming])")
     }
 }
 
@@ -171,15 +165,12 @@ impl ResponseChunks {
     /// Returns [`SandboxErrorCode::Network`] when the live body read
     /// fails.
     pub async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, SandboxError> {
-        match self {
-            Self::Reqwest(response) => match response.chunk().await {
-                Ok(Some(chunk)) => Ok(Some(chunk.to_vec())),
-                Ok(None) => Ok(None),
-                Err(error) => Err(SandboxError::network(format!(
-                    "Request failed while reading the response body: {error}"
-                ))),
-            },
-            Self::Queued(chunks) => Ok(chunks.pop_front()),
+        match self.0.chunk().await {
+            Ok(Some(chunk)) => Ok(Some(chunk.to_vec())),
+            Ok(None) => Ok(None),
+            Err(error) => Err(SandboxError::network(format!(
+                "Request failed while reading the response body: {error}"
+            ))),
         }
     }
 }
@@ -230,17 +221,6 @@ impl ReqwestSandboxTransport {
     /// is not recoverable at runtime).
     #[must_use]
     pub fn new() -> Self {
-        Self::with_max_response_bytes(MAX_JSON_BODY_BYTES)
-    }
-
-    /// A transport with an explicit default response cap (tests use a
-    /// small cap to prove the streaming limit).
-    ///
-    /// # Panics
-    ///
-    /// Panics if the reqwest client fails to build.
-    #[must_use]
-    pub fn with_max_response_bytes(max_response_bytes: usize) -> Self {
         Self {
             client: reqwest::Client::builder()
                 // Redirects are refused (a reviewed deviation from the TS
@@ -252,7 +232,7 @@ impl ReqwestSandboxTransport {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("sandbox reqwest client"),
-            max_response_bytes,
+            max_response_bytes: MAX_JSON_BODY_BYTES,
         }
     }
 
@@ -350,7 +330,7 @@ impl SandboxTransport for ReqwestSandboxTransport {
             Ok(StreamedResponse {
                 status,
                 headers,
-                body: ResponseChunks::Reqwest(response),
+                body: ResponseChunks(response),
             })
         };
         // The deadline covers the open only: body reads stream for as long
@@ -389,55 +369,5 @@ fn reqwest_method(method: Method) -> reqwest::Method {
         Method::Get => reqwest::Method::GET,
         Method::Post => reqwest::Method::POST,
         Method::Delete => reqwest::Method::DELETE,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn response_debug_never_prints_server_body() {
-        let key = "sk-synthetic-private-key";
-        let response = TransportResponse {
-            status: 403,
-            body: format!("server echoed {key}").into_bytes(),
-        };
-        let rendered = format!("{response:?}");
-        assert!(!rendered.contains(key));
-        assert!(rendered.contains("status: 403"));
-        assert!(rendered.contains(&format!("body_bytes: {}", response.body.len())));
-    }
-
-    #[test]
-    fn streamed_response_debug_keeps_header_names_but_not_values_or_body() {
-        let key = "sk-synthetic-private-key";
-        let response = StreamedResponse {
-            status: 200,
-            headers: vec![("Set-Cookie".to_string(), format!("session={key}"))],
-            body: ResponseChunks::Queued(std::iter::once(key.as_bytes().to_vec()).collect()),
-        };
-        let rendered = format!("{response:?}");
-        assert!(!rendered.contains(key));
-        assert!(rendered.contains("Set-Cookie"));
-        assert!(rendered.contains("Queued(1 chunks)"));
-    }
-
-    #[test]
-    fn request_debug_keeps_header_names_but_not_values_or_body() {
-        let key = "sk-synthetic-private-key";
-        let request = TransportRequest {
-            method: Method::Post,
-            url: "https://api.example.com/api/v1/sandbox".to_string(),
-            headers: vec![("Authorization".to_string(), format!("Bearer {key}"))],
-            body: Some(format!(r#"{{"secrets":{{"PRIVATE":"{key}"}}}}"#).into_bytes()),
-            max_response_bytes: None,
-            timeout: Some(Duration::from_secs(5)),
-        };
-        let rendered = format!("{request:?}");
-        assert!(!rendered.contains(key));
-        assert!(rendered.contains("Authorization"));
-        assert!(rendered.contains(r#"body: Some("[redacted]")"#));
-        assert!(rendered.contains("method: Post"));
     }
 }

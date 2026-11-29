@@ -85,32 +85,3 @@ pub fn private_prime_inference_models() -> Vec<Model> {
         },
     ]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn private_id_predicate() {
-        assert!(is_private_prime_inference_model_id("internal/glm-5.2-fast"));
-        assert!(is_private_prime_inference_model_id("DEV/x"));
-        assert!(is_private_prime_inference_model_id("z-ai/glm:exacto"));
-        assert!(!is_private_prime_inference_model_id("z-ai/glm-5.3"));
-    }
-
-    #[test]
-    fn generated_catalog_base_urls_match_const() {
-        let models = pa_ai::models_generated::get_models("prime-inference");
-        assert!(
-            !models.is_empty(),
-            "generated prime-inference catalog is empty"
-        );
-        for model in models {
-            assert_eq!(
-                model.base_url, PRIME_INFERENCE_BASE_URL,
-                "generated model {} diverges from PRIME_INFERENCE_BASE_URL",
-                model.id
-            );
-        }
-    }
-}

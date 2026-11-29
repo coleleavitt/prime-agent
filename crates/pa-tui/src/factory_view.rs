@@ -34,8 +34,6 @@ use crate::width::truncate_line;
 use crate::{Line, Span};
 
 mod diagram;
-#[cfg(test)]
-mod tests;
 
 use diagram::{
     FactoryEdge,

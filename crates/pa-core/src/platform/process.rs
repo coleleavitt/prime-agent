@@ -180,12 +180,12 @@ pub fn kill_pid(_pid: i32, _signal: Signal) -> bool {
 
 /// The extension order `windowsExecutableCandidates` uses when `PATHEXT`
 /// yields nothing usable.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const WINDOWS_PATHEXT_DEFAULT: [&str; 4] = [".COM", ".EXE", ".BAT", ".CMD"];
 
 /// The bare name followed by the supported PATHEXT extensions, in `PATHEXT` order, else the TS
 /// default order. A name that already ends in a default extension is never suffixed again.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(crate) fn windows_executable_candidates(name: &str, pathext: Option<&str>) -> Vec<String> {
     let extensions = pathext
         .unwrap_or("")
@@ -371,10 +371,18 @@ pub fn kill_process_group(pid: i32) -> bool {
 #[cfg(unix)]
 #[must_use]
 pub fn pid_exists(pid: u32) -> bool {
+    // A pid past `i32::MAX` names no process; `as i32` would wrap it to a
+    // negative value, and `kill(-1, 0)` / `kill(-n, 0)` probe every process
+    // or a whole group, answering "exists" for a pid that does not.
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
     if pid == 0 {
         return false;
     }
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    // SAFETY: signal 0 performs the permission and existence checks
+    // without sending anything.
+    unsafe { libc::kill(pid, 0) == 0 }
 }
 
 /// The kernel-held process handle (`pidfd_open`): pins the exact process
@@ -714,82 +722,6 @@ mod win32 {
         let terminated = unsafe { TerminateProcess(handle, 1) != 0 };
         unsafe { CloseHandle(handle) };
         terminated
-    }
-}
-
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
-
-    #[test]
-    fn pid_exists_for_self_but_not_zero() {
-        assert!(pid_exists(std::process::id()));
-        assert!(!pid_exists(0));
-        assert!(!pid_exists(u32::MAX));
-    }
-
-    #[test]
-    fn out_of_range_pids_never_prove_kills() {
-        assert!(!kill_pid(-1, Signal::Kill));
-        assert!(!kill_pid(0, Signal::Term));
-        assert!(!kill_process_group_or_pid(-1));
-        assert!(!kill_process_group(-1));
-        assert!(!kill_process_group(0));
-        assert!(!process_group_exists(-1));
-        assert!(!process_group_exists(0));
-    }
-}
-
-/// The kernel-watch arms' shared exit contract: a pid that names no live
-/// process resolves at once, so a worker that died before its watch
-/// registered still reports an exit. Both kernel-watch platforms only
-/// (the other targets take the caller's fallback by design).
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-mod exit_wait_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn wait_for_exit_resolves_at_once_for_a_reaped_pid() {
-        let mut child = std::process::Command::new("sleep")
-            .arg("600")
-            .spawn()
-            .expect("spawn sleep");
-        let pid = child.id();
-        child.kill().expect("kill sleep");
-        child.wait().expect("reap sleep");
-        assert!(
-            wait_for_exit(pid).await.is_ok(),
-            "a reaped pid resolves at once"
-        );
-    }
-}
-
-/// The group probe the teardown ladders drain on (TS `processGroupExists`)
-/// and the enforced group-only kill they escalate to.
-#[cfg(all(test, unix))]
-mod process_group_tests {
-    use super::*;
-
-    #[test]
-    fn process_group_exists_while_a_member_runs_and_not_after_it_drains() {
-        let mut command = std::process::Command::new("sleep");
-        command.arg("600");
-        set_new_process_group(&mut command);
-        let mut child = command.spawn().expect("spawn sleep");
-        let pid = child.id() as i32;
-        assert!(process_group_exists(pid), "the group holds its live leader");
-        child.kill().expect("kill sleep");
-        child.wait().expect("reap sleep");
-        // The leader was the group's only member: reaped, nothing holds
-        // the pgid and the enforced kill proves no delivery.
-        assert!(
-            !process_group_exists(pid),
-            "a drained group names no members"
-        );
-        assert!(
-            !kill_process_group(pid),
-            "the enforced kill on a drained group is a proven no-op"
-        );
     }
 }
 

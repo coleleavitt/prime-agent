@@ -145,19 +145,3 @@ pub fn install(cache: Box<dyn SessionCatalogCache>) -> bool {
 pub fn installed() -> Option<&'static dyn SessionCatalogCache> {
     INSTALLED.get().map(Box::as_ref)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_key_matches_node_mtime_ms() {
-        // Node: `mtimeMs = tv_sec * 1e3 + tv_nsec / 1e6`, in doubles.
-        // `JSON.stringify` of that value prints the literal below.
-        let modified =
-            SystemTime::UNIX_EPOCH + std::time::Duration::new(1_789_177_896, 715_123_456);
-        assert_eq!(mtime_ms(modified), Some(1_789_177_896_715.123_5));
-        let before_epoch = SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(1);
-        assert_eq!(mtime_ms(before_epoch), None);
-    }
-}

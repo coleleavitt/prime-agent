@@ -39,14 +39,6 @@ pub fn catalog_for(models_json_path: Option<&Path>) -> Arc<ModelCatalog> {
     )
 }
 
-/// Install `catalog` as the process-shared catalog for `models_json_path`
-/// (hermetic tests: a catalog whose fetch URLs point at a local server).
-pub fn install_catalog(models_json_path: &Path, catalog: Arc<ModelCatalog>) {
-    shared()
-        .lock_or_recover()
-        .insert(Some(models_dir(models_json_path)), catalog);
-}
-
 /// The Prime Inference credentials from the auth stored under `agent_dir`.
 /// Callers re-read auth from disk before each use, so a login or logout is
 /// picked up by the next refresh (the scope-keyed caches discard the

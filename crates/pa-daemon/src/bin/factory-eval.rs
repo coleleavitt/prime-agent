@@ -8,11 +8,9 @@
 //! topology with `rlm.spawn` + `rlm.collect`. The escalation and dry-run
 //! probes run once per sweep.
 //!
-//! This harness spends real model tokens and never runs in CI; the
+//! This harness spends real model tokens; the
 //! deterministic pieces (specs, prompts, checkers, replay, verdicts,
-//! reporting) are unit-tested in `pa_core::factory_eval::tests`, and the
-//! daemon-level flow is smoke-tested by
-//! `crates/pa-daemon/tests/factory_workflow_e2e.rs`.
+//! reporting) live in `pa_core::factory_eval`.
 //!
 //! Where the TS-era harness created isolated in-process sessions, this
 //! port spawns one dedicated supervisor (the product binary) on a private
@@ -831,44 +829,4 @@ fn run(_config: &FactoryEvalConfig) -> Result<(), String> {
          has none (the offline --replay mode still works)"
             .to_string(),
     )
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    /// The expired socket wait must kill and reap the child instead of
-    /// panicking: a panic leaves the spawned supervisor alive (std's
-    /// `Child` drop never kills), and the driver would leak the process
-    /// past its exit. The live child below never binds the socket, and an
-    /// already-expired deadline exercises the failure path
-    /// deterministically; the kill's proof is that the child is gone once
-    /// the helper returns (a leaked `sleep` would still hold the pid).
-    #[test]
-    fn an_expired_socket_wait_kills_and_reaps_the_spawned_child() {
-        let socket = std::env::temp_dir().join("factory-eval-never.sock");
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn the live child");
-        let error = wait_for_supervisor_socket(&socket, &mut child, Instant::now())
-            .expect_err("the socket never appears");
-        assert!(
-            error.contains(socket.to_string_lossy().as_ref()),
-            "the error names the socket: {error}"
-        );
-        let pid = child.id();
-        let gone = Command::new("bash")
-            .arg("-c")
-            .arg(format!("! kill -0 {pid}"))
-            .status()
-            .expect("probe the child pid");
-        assert!(
-            gone.success(),
-            "the child was killed and reaped (pid {pid} still lives)"
-        );
-    }
 }

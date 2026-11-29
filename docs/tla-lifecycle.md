@@ -99,9 +99,7 @@ its own `owner` file before the directory. A dead owner's lock is now reclaimed 
 (`owner_exited`) instead of after 5 s. For pid reuse, `LockDir::new_owner` adds the process start
 identity as a third field (`{pid} {token} {start}`), and `owner_dead` treats a live pid with
 another start identity as gone. Older readers see the field as part of the token, and older
-records without it fall back to the pid check. Tests: `socket::tests::a_paused_live_holder_keeps_its_lease_past_the_stale_window`
-(before the fix the successor acquired the lease), `socket::tests::a_dead_holders_lease_is_reclaimed`,
-`platform::lock_dir::tests::a_recycled_owner_pid_does_not_keep_the_lock`. Not changed:
+records without it fall back to the pid check. Not changed:
 `lease_is_live` (the client's default-socket resolution) still reads the lock's mtime, so it treats
 a paused supervisor's socket as a leftover. That is a resolution heuristic and does not unlink
 anything. The lock directory now holds an `owner` file, so a TS-era proper-lockfile reader that
@@ -139,9 +137,7 @@ when its token is not the one the caller judged, renames it back and reports fai
 callers pass the token they read (`acquire_runtime_session_lease`, `SessionLease::release`,
 `reclaim_dead_owner_leases`). `with_lease_guard` pins its guard with an open descriptor
 (`HeldGuard`, unix) and removes only that inode; the open descriptor keeps the inode from being
-reused. Tests: `lease::tests::a_stale_reclaim_never_removes_a_lease_it_did_not_judge` and
-`lease::tests::a_guard_holder_never_removes_a_guard_it_does_not_hold` (both failed before the
-fix), plus `lease::tests::a_stale_reclaim_removes_the_lease_it_judged`. The guard steal rule
+reused. The guard steal rule
 itself (keyed on the lease owner, `Ok(None) => true`) is unchanged.
 
 That fix left a window: between `reclaim_stale`'s rename aside and its rename back the lease
@@ -159,9 +155,7 @@ is hard-linked back (never overwriting a record already there). A directory with
 `owner.json` is hollow: a live reclaimer's is left alone (the acquire refuses or retries), a dead
 reclaimer's record is linked back so the next judgement sees the real owner. Only a directory
 with no owner record and no aside record falls back to the old move-aside reclaim (nothing this
-code writes looks like that). Tests: `lease::tests::a_reclaim_never_frees_the_path_under_a_live_lease`
-(before the fix the third acquirer's rename succeeded: `left: Some(true)`, `right: Some(false)`)
-and `lease::tests::a_hollow_lease_is_repaired_only_when_its_reclaimer_is_dead`. Model:
+code writes looks like that). Model:
 `SessionLease_stall_fixed` (`Occupied`, four workers) passes `SingleLiveOwner` and
 `OwnerRecorded`, where `OwnerRecorded` also accepts a record that a reclaim holds aside inside the
 occupied directory. Compatibility: `owner.json` is unchanged and the lease directory may briefly
@@ -204,7 +198,7 @@ crashes.
   confirm that the process answering the probe is its own child (compare the pid in the auth
   handshake).
 
-Correction from the regression test: `connected` turns true once the relaunch's auth handshake
+Correction: `connected` turns true once the relaunch's auth handshake
 answers, not at the end of `relaunch_worker`. A `retry` that lands during the create replay
 therefore did not relaunch. It answered success and marked the resident `Ready` while the replay
 was still pending. A `retry` during the spawn, probe or handshake started a second relaunch, as
@@ -216,10 +210,7 @@ the trace says.
 wait for it). The crash watch claims it after its backoff and re-checks `superseded` under it.
 `retry_worker` takes it with `try_claim_relaunch` before resetting anything. While a relaunch runs,
 retry is refused with "Session worker is recovering; retry after it finishes" and keeps the claim
-through its own relaunch (`relaunch_supervised_claimed`). Test:
-`supervisor::handshake_tests::a_retry_during_a_crash_relaunch_is_refused_instead_of_relaunching_twice`.
-It holds a real relaunch at the worker-auth handshake through a fake worker socket. Before the fix
-the retry spawned a second worker and failed with "session worker w-race did not come up in time".
+through its own relaunch (`relaunch_supervised_claimed`).
 Not done: the post-relaunch `superseded` re-check (a registration re-arm of the relaunched worker
 legitimately bumps the epoch, and the existing exit-time check already handles that case), and the
 pid comparison in the auth handshake (a wire change to `worker_auth`).
@@ -240,7 +231,7 @@ does not cover it.
 `reserve_spawn_name` does for explicit names. A concurrent request then waits for the first
 admission and answers its handle.
 
-Correction from the regression test: the second caller usually got neither the handle nor the name
+Correction: the second caller usually got neither the handle nor the name
 error. The first admission creates the child dir (`child_session_dir`) before its `create`
 request, so a second caller that checks after that answers "admission unknown" (and a workflow
 pauses for the user). The configuration `ChildAdoption_concurrent_unknown` records it
@@ -251,9 +242,6 @@ before the registry and dir checks and held until the admission settles (the rec
 first). A concurrent spawn of that id waits on the reservation's watch channel, then checks again:
 it adopts the registered child, or admits the id itself when the first failed. Because the second
 caller never admits concurrently, its failure can no longer remove the first child's temp dir.
-Test: `rlm_children::spawn_name_reservation_tests::a_concurrent_same_id_spawn_answers_the_first_spawns_handle`.
-Before the fix it failed with "rlm.spawn: admission unknown: child wf-agent-1 may have been
-admitted before a restart".
 
 ### F5. A folded steer parked by an abort is dropped by idle passivation
 
@@ -273,8 +261,7 @@ Trace (`SteerFold_passivate`):
 5. The client is detached and the idle threshold passes. Passivation stops the worker, and m1 is
    gone.
 
-The model takes "unattached" as given. The crash variant (`SteerFold_crash`) is the gap the worker
-test `a_folded_unread_steer_survives_a_graceful_daemon_shutdown` already documents.
+The model takes "unattached" as given. The crash variant (`SteerFold_crash`) is the gap.
 
 **Proposed fix:** count the agent's parked user rows as queued work in both passivation gates. As
 an alternative, run `take_unread_user_steers` for every graceful shutdown, not only daemon-wide.
@@ -282,16 +269,13 @@ an alternative, run `take_unread_user_steers` for every graceful shutdown, not o
 **Fixed:** `SessionEngine::holds_parked_input` (default `false`). `AgentSessionEngine` answers it
 from the built agent's `has_queued_messages`; at idle those are the rows an abort parked. The
 window (`idle_passivation_window`), the fire's fence and its post-await recheck
-(`maybe_request_idle_passivation`) all refuse while it is true. Test:
-`worker::turn_stream_tests::park::idle_passivation_refuses_while_the_agent_holds_a_parked_steer`
-(before the fix the window armed).
+(`maybe_request_idle_passivation`) all refuse while it is true.
 
 **Fixed (stop):** every graceful `shutdown`, not only a daemon-wide one, runs
 `take_unread_user_steers` (`worker/lifecycle.rs` `handle_shutdown`): the agent's unread user
 steers return to the steering lane (behind a continuation, if any), the lane is journaled, and
 the attached clients get a `session_action_update` with them queued before the stop's frame
-flush. Test: `worker::tests::folded_steer_tests::a_per_session_stop_hands_a_parked_steer_back_to_the_queue`
-(before the fix the lane stayed empty: `left: []`). Model: `SteerFold_stop` (pre-fix) violates
+flush. Model: `SteerFold_stop` (pre-fix) violates
 `NoGracefulLoss`, `SteerFold_stop_fixed` passes. Not changed: a per-session stop still retires
 the worker's recovery journal (`retire_worker_after_stop(_, false)`), the same as for any
 steer queued in the lane, so after the stop the steer survives in the client's queue, not on
@@ -305,10 +289,7 @@ carries the expanded text, and the worker journals it before the model call can 
 row when expansion changed it. A relaunched worker's `create` re-queues, at the lane's front,
 each folded record whose user row the transcript does not hold after that entry
 (`worker/folded_steers.rs` `unconsumed_after_restart`, one row per record in fold order), so the
-transcript row is the commit and a crash neither drops nor repeats the steer. Test:
-`worker::tests::folded_steer_tests::a_folded_steer_survives_a_worker_crash_exactly_once` (two
-folded steers, the first read with an expanded row; before the fix the relaunch's lane was
-`[]`, after it is exactly `["unread steer"]`), plus `worker::folded_steers::tests`. Model:
+transcript row is the commit and a crash neither drops nor repeats the steer. Model:
 `SteerFold_crash_fixed` (two crashes) passes `NoCrashLoss` and `AtMostOnce`. Compatibility:
 `folded` is omitted when empty (older snapshot records and checkpoint-transaction digests stay
 byte-identical) and an older binary ignores it, losing a folded steer on a crash as before.

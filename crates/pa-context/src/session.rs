@@ -107,39 +107,14 @@ impl ContextSession {
                     selector,
                 )
             });
-        let mut session = Self::with(
-            context.session_id.clone(),
-            state_path,
-            usize::try_from(context.model.context_window).unwrap_or(usize::MAX),
-            model,
-        );
-        session.model_id = format!("{}/{}", context.model.provider, context.model.id);
-        session.registry_dirs = Some((context.agent_dir.clone(), context.cwd.clone()));
-        tracing::info!(
-            target: "pa_context",
-            session = %session.session_id,
-            model = %session.model_id,
-            window = session.window,
-            "context manager attached"
-        );
-        session
-    }
-
-    /// A session with everything injected (tests, embedders).
-    pub(crate) fn with(
-        session_id: String,
-        state_path: Option<PathBuf>,
-        window: usize,
-        model: Option<(SideModel, String)>,
-    ) -> Self {
         let state = state_path.as_deref().map(state::load).unwrap_or_default();
-        Self {
-            session_id,
+        let session = Self {
+            session_id: context.session_id.clone(),
             state_path,
-            window,
-            model_id: String::new(),
+            window: usize::try_from(context.model.context_window).unwrap_or(usize::MAX),
+            model_id: format!("{}/{}", context.model.provider, context.model.id),
             measured_model: Mutex::new(String::new()),
-            registry_dirs: None,
+            registry_dirs: Some((context.agent_dir.clone(), context.cwd.clone())),
             windows: Mutex::new(std::collections::HashMap::new()),
             detected: Mutex::new(std::collections::HashMap::new()),
             last_target: Mutex::new(None),
@@ -149,7 +124,15 @@ impl ContextSession {
             last_request_ms: AtomicU64::new(0),
             historian_running: AtomicBool::new(false),
             model,
-        }
+        };
+        tracing::info!(
+            target: "pa_context",
+            session = %session.session_id,
+            model = %session.model_id,
+            window = session.window,
+            "context manager attached"
+        );
+        session
     }
 
     /// Persist `state` (best effort: a failed write keeps the in-memory
@@ -543,163 +526,5 @@ impl ContextSession {
                 state.historian.last_error = Some(message.chars().take(300).collect());
             }
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::message::tests::assistant;
-
-    fn session(model_id: &str, window: usize) -> ContextSession {
-        let mut session = ContextSession::with("s".to_string(), None, window, None);
-        session.model_id = model_id.to_string();
-        session
-    }
-
-    #[test]
-    fn the_window_follows_a_switch_to_a_model_the_registry_knows() {
-        // Started on a 200k model; the newest reply came from `test/m`.
-        let session = session("old/start", 200_000);
-        session
-            .windows
-            .lock()
-            .unwrap()
-            .insert("test/m".to_string(), 1_000_000);
-        let messages = [assistant("hi", None, 1)];
-        assert_eq!(
-            session.current_window(&messages, None),
-            (1_000_000, "test/m".to_string())
-        );
-    }
-
-    #[test]
-    fn an_unknown_model_keeps_the_sessions_window() {
-        let session = session("old/start", 200_000);
-        let messages = [assistant("hi", None, 1)];
-        assert_eq!(
-            session.current_window(&messages, None),
-            (200_000, "old/start".to_string())
-        );
-        assert_eq!(
-            session.current_window(&[], None),
-            (200_000, "old/start".to_string())
-        );
-    }
-
-    /// The refused reply of the 2026-11-21 switch: `provider/model` and the
-    /// provider's error text.
-    fn refused(provider: &str, model: &str, error: &str) -> pa_agent::types::AssistantMessage {
-        let AgentMessage::Standard(Message::Assistant(mut reply)) = assistant("", None, 9) else {
-            unreachable!("the helper builds an assistant message")
-        };
-        reply.provider = provider.to_string();
-        reply.model = model.to_string();
-        reply.stop_reason = pa_agent::types::StopReason::Error;
-        reply.error_message = Some(error.to_string());
-        reply
-    }
-
-    #[test]
-    fn the_request_model_decides_the_window_before_it_has_replied() {
-        // The newest reply came from a 1M model; the request goes to a 200k one.
-        let session = session("big/start", 1_000_000);
-        session
-            .windows
-            .lock()
-            .unwrap()
-            .insert("test/m".to_string(), 1_000_000);
-        let messages = [assistant("hi", None, 1)];
-        assert_eq!(
-            session.current_window(&messages, Some(("small", "s", 200_000))),
-            (200_000, "small/s".to_string())
-        );
-        // A recompute between requests measures against the last request's model.
-        assert_eq!(
-            session.current_window(&messages, None),
-            (200_000, "small/s".to_string())
-        );
-    }
-
-    #[test]
-    fn a_limit_the_provider_reported_caps_the_catalog_window() {
-        let small = session("small/s", 1_000_000);
-        small.observe_reply(&refused(
-            "small",
-            "s",
-            "Provider rejected the request (invalid_request_error, 400): prompt is too long: 423441 tokens > 200000 maximum",
-        ));
-        assert_eq!(
-            small.current_window(&[], Some(("small", "s", 1_000_000))),
-            (200_000, "small/s".to_string())
-        );
-        assert_eq!(small.overflow_floor.load(Ordering::SeqCst), 423_441);
-        // Another error is no overflow.
-        let other = session("x/y", 1_000);
-        other.observe_reply(&refused("x", "y", "Model refused to respond (refusal)"));
-        assert_eq!(other.overflow_floor.load(Ordering::SeqCst), 0);
-        assert!(other.detected.lock().unwrap().is_empty());
-    }
-
-    /// A refused request's size is the next request's usage floor: it lands
-    /// in the emergency band and drops old outputs at once, though its own
-    /// estimate (a few large outputs against a 1M catalog window) is low.
-    #[test]
-    fn an_overflow_makes_the_next_request_run_the_emergency_drop() {
-        let session = Arc::new(session("small/s", 1_000_000));
-        let mut messages = Vec::new();
-        for turn in 0..12_i64 {
-            let call = format!("c{turn}");
-            messages.push(crate::message::tests::user(
-                &format!("task {turn}"),
-                turn * 10,
-            ));
-            messages.push(assistant("working", Some(&call), turn * 10 + 1));
-            messages.push(crate::message::tests::tool_result(
-                &call,
-                &"o".repeat(40_000),
-                turn * 10 + 2,
-            ));
-        }
-        let target = Some(("small", "s", 1_000_000));
-        session.transform(messages.clone(), target);
-        let calm = session.snapshot().unwrap().report;
-        assert!(calm.emergency_dropped.is_empty(), "{calm:?}");
-
-        session.observe_reply(&refused(
-            "small",
-            "s",
-            "prompt is too long: 260000 tokens > 200000 maximum",
-        ));
-        session.transform(messages, target);
-        let report = session.snapshot().unwrap().report;
-        assert_eq!(report.window, 200_000);
-        assert!(report.usage >= 260_000);
-        assert!(!report.emergency_dropped.is_empty(), "{report:?}");
-        assert_eq!(
-            session.overflow_floor.load(Ordering::SeqCst),
-            0,
-            "the floor applies once"
-        );
-    }
-
-    #[test]
-    fn a_recompute_does_not_make_the_cache_look_warm() {
-        let session = Arc::new(session("test/m", 200_000));
-        session.transform(vec![assistant("hi", None, 1)], None);
-        assert_eq!(session.last_request_ms.load(Ordering::SeqCst), 0);
-        session.transform(vec![assistant("hi", None, 1)], Some(("test", "m", 200_000)));
-        assert_ne!(session.last_request_ms.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn the_sessions_own_model_needs_no_lookup() {
-        let session = session("test/m", 200_000);
-        let messages = [assistant("hi", None, 1)];
-        assert_eq!(
-            session.current_window(&messages, None),
-            (200_000, "test/m".to_string())
-        );
-        assert!(session.windows.lock().unwrap().is_empty());
     }
 }

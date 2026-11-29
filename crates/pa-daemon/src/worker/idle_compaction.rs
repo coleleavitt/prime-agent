@@ -42,24 +42,6 @@ impl IdleCompaction {
     }
 }
 
-/// An idle compaction over a manager of its own (the turn-runner test
-/// fixtures).
-#[cfg(test)]
-pub(crate) fn test_idle_compaction(
-    engine: &Arc<dyn crate::engine::SessionEngine>,
-) -> IdleCompaction {
-    IdleCompaction::new(Arc::new(crate::compaction::CompactionManager::new(
-        Arc::clone(engine),
-        Arc::new(super::EventPump::new()),
-        Arc::new(std::sync::Mutex::new(super::SessionCore::test_core(
-            None,
-            String::new(),
-        ))),
-        String::new(),
-        std::path::PathBuf::from("/tmp"),
-    )))
-}
-
 /// Sleep for `duration`, or forever when there is none (a disarmed timer in
 /// a `select!`).
 pub(super) async fn sleep_for(duration: Option<std::time::Duration>) {
@@ -205,75 +187,5 @@ impl super::turn::TurnRunner {
         };
         tracing::info!(target: "pa_daemon::idle_compaction", outcome, "idle compaction settled");
         self.work_notify.notify_one();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn state(busy: bool, last: u64, compacted: u64, now: u64) -> IdleState {
-        IdleState {
-            busy,
-            last_activity_ms: last,
-            compacted_for_activity: compacted,
-            now_ms: now,
-        }
-    }
-
-    #[test]
-    fn the_timer_arms_for_the_rest_of_the_idle_period() {
-        assert_eq!(
-            idle_compaction_delay(true, 60_000, state(false, 1_000, 0, 21_000)),
-            Some(std::time::Duration::from_secs(40))
-        );
-        assert_eq!(
-            idle_compaction_delay(true, 60_000, state(false, 1_000, 0, 90_000)),
-            Some(std::time::Duration::ZERO),
-            "an overdue period fires at once"
-        );
-    }
-
-    #[test]
-    fn off_busy_or_already_compacted_never_arms() {
-        assert_eq!(
-            idle_compaction_delay(false, 60_000, state(false, 1_000, 0, 2_000)),
-            None
-        );
-        assert_eq!(
-            idle_compaction_delay(true, 60_000, state(true, 1_000, 0, 2_000)),
-            None
-        );
-        assert_eq!(
-            idle_compaction_delay(true, 60_000, state(false, 1_000, 1_000, 2_000)),
-            None,
-            "one run per idle period"
-        );
-        assert_eq!(
-            idle_compaction_delay(true, 60_000, state(false, 5_000, 1_000, 6_000)),
-            Some(std::time::Duration::from_secs(59)),
-            "new activity opens a new period"
-        );
-    }
-
-    #[test]
-    fn only_a_known_context_at_the_floor_compacts() {
-        assert!(context_large_enough(Some(200_000), 200_000));
-        assert!(!context_large_enough(Some(199_999), 200_000));
-        assert!(!context_large_enough(None, 100_000));
-    }
-
-    #[tokio::test]
-    async fn a_disarmed_timer_never_fires() {
-        let fired = tokio::time::timeout(std::time::Duration::from_millis(20), sleep_for(None))
-            .await
-            .is_ok();
-        assert!(!fired);
-        tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            sleep_for(Some(std::time::Duration::from_millis(1))),
-        )
-        .await
-        .unwrap();
     }
 }

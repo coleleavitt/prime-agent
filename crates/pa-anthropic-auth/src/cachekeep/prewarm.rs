@@ -62,13 +62,6 @@ pub(crate) fn prewarm_headers(
     headers
 }
 
-/// Whether `url` points at this machine (a loopback-only configuration
-/// sends nowhere else).
-fn is_loopback(url: &str) -> bool {
-    reqwest::Url::parse(url)
-        .is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
-}
-
 impl SharedStoreSource {
     /// Keep `request`'s cache warm when the settings ask for it (pi's
     /// `track` before each send). Prompt: in memory; the registry is
@@ -205,9 +198,6 @@ impl SharedStoreSource {
             Ok(body_text) => body_text,
             Err(reason) => return Outcome::Skipped(reason),
         };
-        if self.config.require_loopback && !is_loopback(&target.url) {
-            return Outcome::Failed(None);
-        }
         let Some((token, identity)) = self.prewarm_login(&target.account_id) else {
             tracing::warn!("the store has no token for a kept cache's login");
             return Outcome::Failed(None);

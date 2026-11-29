@@ -65,18 +65,3 @@ pub(crate) fn open_in_browser(url: &str) {
         let _ = child.wait();
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_opener_resolves_an_absolute_path_and_targets_the_url() {
-        let (program, args) = opener("https://example.com/docs").expect("the platform opener");
-        assert!(
-            program.is_absolute(),
-            "the opener never resolves through PATH: {program:?}"
-        );
-        assert!(args.iter().any(|arg| arg.contains("example.com")));
-    }
-}

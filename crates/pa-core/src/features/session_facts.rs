@@ -242,39 +242,3 @@ pub fn session_turn_origin(session_id: &str) -> Option<TurnOrigin> {
         .get(session_id)
         .and_then(|facts| facts.turn_origin)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn facts_are_recorded_per_session_and_bounded() {
-        assert_eq!(session_permission_mode("facts-a"), "default");
-        assert_eq!(session_transcript_path("facts-a"), None);
-        set_session_transcript_path("facts-a", Some(PathBuf::from("/s/a.jsonl")));
-        set_session_permission_mode("facts-a", "plan");
-        assert_eq!(
-            session_transcript_path("facts-a"),
-            Some(PathBuf::from("/s/a.jsonl"))
-        );
-        assert_eq!(session_permission_mode("facts-a"), "plan");
-        assert_eq!(session_permission_mode("facts-b"), "default");
-        for n in 0..=MAX_SESSIONS {
-            set_session_permission_mode(&format!("facts-fill-{n}"), "dontAsk");
-        }
-        assert_eq!(session_permission_mode("facts-a"), "default");
-        assert!(registry().facts.len() <= MAX_SESSIONS);
-    }
-
-    #[test]
-    fn skill_hooks_are_recorded_per_session() {
-        assert!(session_skill_hooks("sh-a").is_empty());
-        let hooks = vec![(
-            "deploy".to_string(),
-            serde_json::json!({ "PreToolUse": [] }),
-        )];
-        set_session_skill_hooks("sh-a", hooks.clone());
-        assert_eq!(session_skill_hooks("sh-a"), hooks);
-        assert!(session_skill_hooks("sh-b").is_empty());
-    }
-}

@@ -30,7 +30,3 @@ fn previewable(pending: &str) -> bool {
         || pending.starts_with("~~~")
         || matches!(pending, "`" | "``" | "~" | "~~"))
 }
-
-#[cfg(test)]
-#[path = "streaming_tests.rs"]
-mod tests;

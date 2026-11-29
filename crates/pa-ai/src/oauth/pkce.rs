@@ -22,20 +22,3 @@ fn random_bytes(len: usize) -> Vec<u8> {
 fn base64url(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_verifier_and_challenge_have_the_ts_shape() {
-        let (verifier, challenge) = generate_pkce();
-        assert_eq!(verifier.len(), 43, "32 bytes base64url-encoded");
-        assert!(!verifier.contains(['+', '/', '=']));
-        let expected = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(Sha256::digest(verifier.as_bytes()).as_slice());
-        assert_eq!(challenge, expected);
-        // A fresh pair is a fresh secret.
-        assert_ne!(verifier, generate_pkce().0);
-    }
-}

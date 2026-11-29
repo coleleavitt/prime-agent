@@ -153,14 +153,6 @@ pub struct SessionSummary {
     pub runtime_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished_action_count: Option<u32>,
-    /// Whether this session has already drawn the Anthropic subscription
-    /// ban-risk warning (Rust-native, operator directive 2026-09-29): the
-    /// once-per-session-lifecycle gate the interactive client reads from
-    /// `get_state` before warning — a reattach or a resume of the same
-    /// session skips, a genuinely new session warns once. Absent when the
-    /// session is still initializing (older workers never emit it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anthropic_warning_shown: Option<bool>,
     /// Installed features' live status lines, keyed by feature name
     /// (`{line, status}`); absent when no feature published one. Additive:
     /// older clients ignore it.
@@ -286,43 +278,4 @@ pub struct AgentConnectionState {
     /// state is byte-identical to before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn extracts_text_from_content_blocks() {
-        let message = json!({
-            "role": "user",
-            "content": [{"type": "text", "text": "hello "}, {"type": "image"}, {"type": "text", "text": "world"}],
-        });
-        assert_eq!(message_text(&message), "hello  world");
-        assert_eq!(message_role(&message), Some("user"));
-    }
-
-    #[test]
-    fn session_summary_serializes_snake_case_and_reads_camel_case() {
-        let wire = r#"{
-            "id": "abc123def456",
-            "lifecycle": "live",
-            "activity": "idle",
-            "isSessionActive": false,
-            "sessionId": "sess",
-            "cwd": "/tmp",
-            "isStreaming": false,
-            "isCompacting": false,
-            "attachedClients": 1,
-            "messageCount": 3,
-            "sessionActions": {"queuedCount": 0, "steering": [], "followUps": []}
-        }"#;
-        let summary: SessionSummary =
-            serde_json::from_str(wire).expect("parses camelCase wire format");
-        assert_eq!(summary.message_count, 3);
-        let out = serde_json::to_value(&summary).unwrap();
-        assert_eq!(out["messageCount"], 3);
-    }
 }

@@ -5,7 +5,7 @@
 //!
 //! The shipped-content policy mirrors the release packer
 //! (`scripts/package_release.py`, `scripts/release/assemble_artifacts.py`):
-//! development caches never ship, nor do the runtime's tests and lockfile.
+//! development caches never ship, nor does the runtime's lockfile.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

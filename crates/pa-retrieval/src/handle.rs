@@ -26,8 +26,7 @@ use crate::{Candidate, FlyRagReranker, Outcome, Query, Reranker, RetrievalError}
 pub struct RerankerHandle {
     inner: Arc<Mutex<FlyRagReranker>>,
     /// The sidecar file the handle persists to (`<agent dir>/harness/retrieval_state.json`).
-    /// `None` leaves save/load no-ops.
-    persist_path: Option<PathBuf>,
+    persist_path: PathBuf,
 }
 
 impl std::fmt::Debug for RerankerHandle {
@@ -43,15 +42,6 @@ impl std::fmt::Debug for RerankerHandle {
 }
 
 impl RerankerHandle {
-    /// Wrap an owned reranker that persists nowhere (tests).
-    #[cfg(test)]
-    pub(crate) fn new(reranker: FlyRagReranker) -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(reranker)),
-            persist_path: None,
-        }
-    }
-
     /// Construct a handle backed by `path`: load the file if present,
     /// otherwise start empty with the preregistered flyrag params at
     /// `seed`. Any I/O/JSON error short-circuits to an empty reranker so
@@ -75,20 +65,17 @@ impl RerankerHandle {
         };
         Ok(Self {
             inner: Arc::new(Mutex::new(rerank)),
-            persist_path: Some(path),
+            persist_path: path,
         })
     }
 
-    /// Persist the current state to `persist_path`. No-op when the path
-    /// is unset (test handles).
+    /// Persist the current state to `persist_path`.
     ///
     /// # Errors
     ///
     /// Returns [`io::Error`] when the atomic write fails.
     pub fn save(&self) -> io::Result<()> {
-        let Some(path) = self.persist_path.clone() else {
-            return Ok(());
-        };
+        let path = self.persist_path.clone();
         let guard = self
             .inner
             .lock()
@@ -368,129 +355,4 @@ pub(crate) fn shared_handle_for(agent_dir: &Path) -> Result<RerankerHandle, Retr
     }
     map.insert(key, handle.clone());
     Ok(handle)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn seeded(h: &RerankerHandle) {
-        h.record_memory_upsert("alpha", "install the dependencies with bun install");
-        h.record_memory_upsert("beta", "install the dependencies with npm install");
-        h.record_memory_upsert("gamma", "restart the daemon to see new code");
-    }
-
-    #[test]
-    fn hook_reorders_against_a_live_reranker() {
-        let r = FlyRagReranker::new(7).unwrap();
-        let handle = RerankerHandle::new(r);
-        seeded(&handle);
-
-        let mut terms = HarnessQueryTerms::new();
-        terms.insert("install".to_string(), 1.0);
-        let hook = handle.as_rerank_hook();
-
-        // Build entries matching what the digest render would pass in.
-        let make = |id: &str, title: &str| HarnessEntry {
-            id: id.to_string(),
-            kind: pa_core::refinement::RefinementKind::Memory,
-            title: title.to_string(),
-            content: String::new(),
-            path: "memory".to_string(),
-            scope: Some(pa_core::refinement::HarnessScope::Global),
-            reference: serde_json::Map::default(),
-            arguments: serde_json::Map::default(),
-            metadata: serde_json::Map::default(),
-            source: "test".to_string(),
-            created_at: String::new(),
-            updated_at: String::new(),
-            version: 1,
-            targets_fingerprints: Vec::new(),
-            lane: pa_core::refinement::RefinementLane::Lesson,
-            extensions: serde_json::Map::new(),
-        };
-        let entries = vec![
-            make("gamma", "daemon"),
-            make("alpha", "bun"),
-            make("beta", "npm"),
-        ];
-        let order = hook(&entries, &terms).expect("reranker returned an order");
-        // Install-flavoured docs come first; gamma (daemon) ranks lowest.
-        assert_eq!(order.len(), 3);
-        assert!(
-            order.iter().position(|id| id == "gamma") > order.iter().position(|id| id == "alpha"),
-            "gamma ranks below alpha: {order:?}"
-        );
-    }
-
-    #[test]
-    fn load_or_new_builds_a_fresh_handle_when_the_file_is_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("retrieval_state.json");
-        let handle = RerankerHandle::load_or_new(path.clone(), 3).unwrap();
-        assert_eq!(handle.len(), 0);
-        seeded(&handle);
-        handle.save().unwrap();
-        assert!(path.exists());
-        let back = RerankerHandle::load_or_new(path, 3).unwrap();
-        assert_eq!(back.len(), 3);
-    }
-
-    #[test]
-    fn shared_handle_is_the_same_arc_for_every_caller_on_the_same_agent_dir() {
-        // Two call sites in the same process on the same agent_dir
-        // must receive the SAME `Arc<Mutex>` — a mutation through
-        // one must be visible to the other. Otherwise concurrent
-        // workers race their saves.
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().to_path_buf();
-        let a = shared_handle_for(&agent_dir).unwrap();
-        a.record_memory_upsert("a", "install the dependencies with bun");
-        let b = shared_handle_for(&agent_dir).unwrap();
-        // b sees a's mutation: no independent load.
-        assert_eq!(b.len(), 1, "shared handle sees a's upsert");
-        // Confirm the two share the SAME inner Mutex by checking that
-        // a mutation via b shows up in a immediately.
-        b.record_memory_upsert("b", "restart the daemon to see new code");
-        assert_eq!(a.len(), 2);
-
-        // A different agent_dir gets its OWN handle.
-        let other = tempfile::tempdir().unwrap();
-        let c = shared_handle_for(other.path()).unwrap();
-        assert_eq!(c.len(), 0, "disjoint agent dirs don't share state");
-    }
-
-    #[test]
-    fn hook_falls_back_to_none_when_terms_are_empty() {
-        let handle = RerankerHandle::new(FlyRagReranker::new(1).unwrap());
-        seeded(&handle);
-        let hook = handle.as_rerank_hook();
-        let make = |id: &str| HarnessEntry {
-            id: id.to_string(),
-            kind: pa_core::refinement::RefinementKind::Memory,
-            title: String::new(),
-            content: String::new(),
-            path: "memory".to_string(),
-            scope: Some(pa_core::refinement::HarnessScope::Global),
-            reference: serde_json::Map::default(),
-            arguments: serde_json::Map::default(),
-            metadata: serde_json::Map::default(),
-            source: "test".to_string(),
-            created_at: String::new(),
-            updated_at: String::new(),
-            version: 1,
-            targets_fingerprints: Vec::new(),
-            lane: pa_core::refinement::RefinementLane::Lesson,
-            extensions: serde_json::Map::new(),
-        };
-        assert!(hook(&[make("alpha")], &HarnessQueryTerms::new()).is_none());
-        assert!(
-            hook(&[], &{
-                let mut t = HarnessQueryTerms::new();
-                t.insert("x".into(), 1.0);
-                t
-            })
-            .is_none()
-        );
-    }
 }

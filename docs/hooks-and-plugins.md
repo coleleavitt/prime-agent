@@ -223,9 +223,7 @@ plugin's `call` export answers with JSON.
 **Writing one in Rust** (`examples/plugins/command-guard`): a `cdylib` crate with `wit-bindgen`'s `generate!` over
 `crates/pa-plugins/wit`, an `impl Guest`, and `export!`. Build with
 `cargo build --release --target wasm32-wasip2` (needs `rustup target add wasm32-wasip2`; the target links the
-component directly) and copy the `.wasm` into `~/.prime/agent/plugins/`. The example's `check.sh` builds it and runs
-the host test that loads it (`crates/pa-plugins/tests/example_plugin.rs`).
-
+component directly) and copy the `.wasm` into `~/.prime/agent/plugins/`.
 ## Status panel (`pa-tui`)
 
 The daemon already keeps each feature status on the session's roster summary (`featureStatus.<feature>`) and pushes a

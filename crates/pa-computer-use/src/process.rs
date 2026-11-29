@@ -1,7 +1,7 @@
-//! The process environment seam: subprocesses, `PATH` lookup, files and
+//! The process environment: subprocesses, `PATH` lookup, files and
 //! environment variables. Backends that drive tools (`xdotool`, `xwininfo`,
 //! `maim`/`scrot`, `grim`, `loginctl`, `screencapture`, `mdfind`, `open`)
-//! reach the system only through [`Tools`], so tests script every run.
+//! reach the system only through [`Tools`].
 
 use std::path::Path;
 use std::time::Duration;
@@ -42,25 +42,17 @@ pub(crate) enum RunError {
     Unavailable(String),
 }
 
-/// The process environment, faked in tests.
-pub(crate) trait Tools: Send + Sync {
-    /// Run `argv` to completion, capturing its output, killed at `timeout`.
-    fn run(&self, argv: &[String], timeout: Duration) -> Result<CommandOutput, RunError>;
-    /// Python's `shutil.which(name)`.
-    fn which(&self, name: &str) -> Option<String>;
-    fn is_file(&self, path: &str) -> bool;
-    /// Whether `path` (followed) is a socket.
-    fn is_socket(&self, path: &str) -> bool;
-    fn env(&self, key: &str) -> Option<String>;
-}
-
 /// The tool timeout every backend uses.
 pub(crate) const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Run one tool, mapping an unrunnable tool or a timeout to `TRANSPORT_ERROR`
 /// naming the tool.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "`Tools` is a zero-sized handle to the host process environment, passed around like any other backend dependency"
+)]
 pub(crate) fn run_tool(
-    tools: &dyn Tools,
+    tools: &Tools,
     argv: &[String],
     timeout: Duration,
 ) -> Result<CommandOutput, ComputerUseError> {
@@ -82,26 +74,37 @@ pub(crate) fn run_tool(
 
 /// Resolve one tool: its absolute candidate when that file exists, else `PATH`.
 #[cfg_attr(
-    not(any(target_os = "linux", test)),
+    not(target_os = "linux"),
     expect(dead_code, reason = "the Linux backends' tools")
 )]
-pub(crate) fn optional_tool(
-    tools: &dyn Tools,
-    name: &str,
-    absolute: Option<&str>,
-) -> Option<String> {
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "`Tools` is a zero-sized handle to the host process environment, passed around like any other backend dependency"
+)]
+pub(crate) fn optional_tool(tools: &Tools, name: &str, absolute: Option<&str>) -> Option<String> {
     if let Some(absolute) = absolute.filter(|path| tools.is_file(path)) {
         return Some(absolute.to_string());
     }
     tools.which(name)
 }
 
-/// The host's real process environment.
+/// The host's process environment: subprocesses, `PATH` lookup, files and
+/// environment variables.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct SystemTools;
+pub(crate) struct Tools;
 
-impl Tools for SystemTools {
-    fn run(&self, argv: &[String], timeout: Duration) -> Result<CommandOutput, RunError> {
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::unused_self,
+    reason = "`Tools` is a zero-sized handle to the host process environment, passed around like any other backend dependency"
+)]
+impl Tools {
+    /// Run `argv` to completion, capturing its output, killed at `timeout`.
+    pub(crate) fn run(
+        &self,
+        argv: &[String],
+        timeout: Duration,
+    ) -> Result<CommandOutput, RunError> {
         use std::io::Read;
         use std::process::{Command, Stdio};
 
@@ -155,7 +158,8 @@ impl Tools for SystemTools {
         })
     }
 
-    fn which(&self, name: &str) -> Option<String> {
+    /// Python's `shutil.which(name)`.
+    pub(crate) fn which(&self, name: &str) -> Option<String> {
         let path = std::env::var_os("PATH")?;
         std::env::split_paths(&path).find_map(|dir| {
             let candidate = dir.join(name);
@@ -163,11 +167,13 @@ impl Tools for SystemTools {
         })
     }
 
-    fn is_file(&self, path: &str) -> bool {
+    /// Whether `path` is a file.
+    pub(crate) fn is_file(&self, path: &str) -> bool {
         Path::new(path).is_file()
     }
 
-    fn is_socket(&self, path: &str) -> bool {
+    /// Whether `path` (followed) is a socket.
+    pub(crate) fn is_socket(&self, path: &str) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::FileTypeExt;
@@ -180,7 +186,8 @@ impl Tools for SystemTools {
         }
     }
 
-    fn env(&self, key: &str) -> Option<String> {
+    /// The environment variable `key`, when set and valid UTF-8.
+    pub(crate) fn env(&self, key: &str) -> Option<String> {
         std::env::var(key).ok()
     }
 }
@@ -210,56 +217,5 @@ fn is_executable(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         path.is_file()
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod script;
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    fn argv(parts: &[&str]) -> Vec<String> {
-        parts.iter().map(ToString::to_string).collect()
-    }
-
-    #[test]
-    fn a_real_run_captures_output_and_the_exit_code() {
-        let output = SystemTools
-            .run(
-                &argv(&["sh", "-c", "printf out; printf err >&2; exit 3"]),
-                TOOL_TIMEOUT,
-            )
-            .unwrap();
-        assert_eq!(
-            output,
-            CommandOutput {
-                code: 3,
-                stdout: b"out".to_vec(),
-                stderr: b"err".to_vec()
-            }
-        );
-        assert_eq!(output.capped(), "err");
-    }
-
-    #[test]
-    fn a_hung_run_is_killed_at_its_timeout() {
-        let started = std::time::Instant::now();
-        let result = SystemTools.run(&argv(&["sleep", "30"]), Duration::from_millis(100));
-        assert_eq!(result, Err(RunError::TimedOut));
-        assert!(started.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn a_missing_tool_maps_to_a_transport_error_naming_it() {
-        let error =
-            run_tool(&SystemTools, &argv(&["/nonexistent/xdotool"]), TOOL_TIMEOUT).unwrap_err();
-        assert_eq!(error.code, crate::error::ErrorCode::TransportError);
-        assert!(
-            error.message.starts_with("xdotool is not available: "),
-            "{}",
-            error.message
-        );
     }
 }

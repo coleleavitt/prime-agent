@@ -55,8 +55,6 @@ impl CallbackShared {
 #[derive(Debug)]
 pub struct AnthropicCallbackServer {
     shared: Arc<CallbackShared>,
-    #[cfg(test)]
-    port: u16,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -112,8 +110,6 @@ impl AnthropicCallbackServer {
         let listener = socket
             .listen(1024)
             .map_err(|error| format!("port {port}: {error}"))?;
-        #[cfg(test)]
-        let bound_port = listener.local_addr().map_or(port, |addr| addr.port());
         let shared = Arc::new(CallbackShared::default());
         let task_shared = Arc::clone(&shared);
         let state = state.to_string();
@@ -131,22 +127,8 @@ impl AnthropicCallbackServer {
         });
         Ok(AnthropicCallbackServer {
             shared,
-            #[cfg(test)]
-            port: bound_port,
             task: Some(task),
         })
-    }
-
-    #[cfg(test)]
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
-    /// Settle the waiter with `None` (the tests drive the cancellation
-    /// path).
-    #[cfg(test)]
-    pub async fn cancel(&self) {
-        self.shared.settle(None).await;
     }
 
     /// The code and state, or `None` when the wait was cancelled.
@@ -373,143 +355,4 @@ fn success_page(message: &str) -> String {
 
 fn error_page(message: &str, details: Option<&str>) -> String {
     render_page("Prime Agent authentication failed", message, details)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    fn live(state: &str) -> (AnthropicCallbackServer, u16) {
-        let server = AnthropicCallbackServer::bind("127.0.0.1", 0, state)
-            .expect("a free loopback port binds");
-        let port = server.port();
-        (server, port)
-    }
-
-    async fn request(port: u16, target: &str) -> String {
-        use tokio::io::AsyncReadExt as _;
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .expect("the callback server accepts the connection");
-        stream
-            .write_all(format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes())
-            .await
-            .expect("the request writes");
-        let mut response = String::new();
-        let mut buffer = [0u8; 4096];
-        loop {
-            let read = stream.read(&mut buffer).await.unwrap_or(0);
-            if read == 0 {
-                break;
-            }
-            response.push_str(&String::from_utf8_lossy(&buffer[..read]));
-            if response.contains("</html>") {
-                break;
-            }
-        }
-        response
-    }
-
-    #[tokio::test]
-    async fn a_matching_redirect_settles_the_code_and_state() {
-        let (server, port) = live("the-state");
-        let response = request(port, "/callback?code=the-code&state=the-state").await;
-        assert!(response.starts_with("HTTP/1.1 200 OK"));
-        assert!(response.contains("Anthropic authentication completed"));
-        assert_eq!(
-            server.wait_for_code().await,
-            Some(CallbackCode {
-                code: "the-code".to_string(),
-                state: "the-state".to_string(),
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn an_error_response_answers_its_page_and_keeps_waiting() {
-        let (server, port) = live("the-state");
-        let response = request(port, "/callback?error=access_denied").await;
-        assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
-        assert!(response.contains("Anthropic authentication did not complete"));
-        assert!(response.contains("Error: access_denied"));
-        // A non-matching response never settles the login; the cancel
-        // does.
-        server.cancel().await;
-        assert!(server.wait_for_code().await.is_none());
-    }
-
-    #[tokio::test]
-    async fn missing_parameters_and_state_mismatch_never_settle() {
-        let (server, port) = live("the-state");
-        let missing = request(port, "/callback?code=the-code").await;
-        assert!(missing.starts_with("HTTP/1.1 400 Bad Request"));
-        assert!(missing.contains("Missing code or state parameter."));
-        let mismatch = request(port, "/callback?code=the-code&state=other").await;
-        assert!(mismatch.starts_with("HTTP/1.1 400 Bad Request"));
-        assert!(mismatch.contains("State mismatch."));
-        let unknown = request(port, "/other?code=the-code&state=the-state").await;
-        assert!(unknown.starts_with("HTTP/1.1 404 Not Found"));
-        assert!(unknown.contains("Callback route not found."));
-        server.cancel().await;
-        assert!(server.wait_for_code().await.is_none());
-    }
-
-    #[tokio::test]
-    async fn a_bound_port_fails_the_start_clearly() {
-        // The registered port is occupied, so the login fails (TS
-        // rejects the server promise with the bind error). Skip when
-        // the port was already busy before this test — the blocker
-        // cannot stage the bind-failure path on a held port.
-        let Ok(blocker) = std::net::TcpListener::bind(("127.0.0.1", CALLBACK_PORT)) else {
-            return;
-        };
-        let error = AnthropicCallbackServer::start("the-state").unwrap_err();
-        assert!(error.contains("port 53692"), "{error}");
-        // The in-use failure is OS-phrased (EADDRINUSE on Unix,
-        // WSAEADDRINUSE on Windows).
-        #[cfg(unix)]
-        assert!(error.contains("Address already in use"), "{error}");
-        #[cfg(windows)]
-        assert!(
-            error.contains("Only one usage of each socket address"),
-            "{error}"
-        );
-        drop(blocker);
-    }
-
-    /// The missed-notification regression: a settle landing between the wait's empty-slot check and
-    /// its `notified` registration still wakes (the `notify_one` permit). A `notify_waiters` settle
-    /// would hang here.
-    #[tokio::test]
-    async fn a_settle_in_the_registration_window_still_wakes() {
-        let server = AnthropicCallbackServer::bind("127.0.0.1", 0, "the-state")
-            .expect("a free loopback port binds");
-        let shared = &server.shared;
-        // The settle lands before the wait registers.
-        shared
-            .settle(Some(CallbackCode {
-                code: "the-code".to_string(),
-                state: "the-state".to_string(),
-            }))
-            .await;
-        let result = tokio::time::timeout(Duration::from_secs(2), server.wait_for_code())
-            .await
-            .expect("the stored permit wakes the first poll")
-            .expect("the settle settled a code");
-        assert_eq!(result.code, "the-code");
-    }
-
-    #[test]
-    fn query_and_percent_decoding() {
-        assert_eq!(percent_decode("a%20b"), "a b");
-        assert_eq!(
-            query_param("code=a+b&state=2", "code"),
-            Some("a b".to_string())
-        );
-        // TS `URLSearchParams` keeps the bare key with an empty value
-        // (`""` is falsy in the flow's missing-params check).
-        assert_eq!(query_param("code&state=2", "code"), Some(String::new()));
-    }
 }

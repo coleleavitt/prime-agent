@@ -23,7 +23,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use super::payload::{KittyFormat, KittyPayload, KittyPayloadState, PayloadSource};
+use super::payload::{GlobalSource, KittyFormat, KittyPayload, KittyPayloadState};
 use super::plan::{Visible, markers, plan};
 use crate::Line;
 use crate::terminal_image::kitty_graphics::{
@@ -94,14 +94,13 @@ impl Painter {
         terminal: ImageTerminal,
         frame: &[Line],
         size: (u16, u16),
-        source: &dyn PayloadSource,
         out: &mut String,
     ) {
         if terminal.placeholders() {
             // tmux owns the cells (a resize redraws them); only the stored
             // images and their virtual placements are the painter's.
             self.size = size;
-            self.paint_placeholders(frame, source, out);
+            self.paint_placeholders(frame, out);
             return;
         }
         let protocol = terminal.protocol;
@@ -122,19 +121,13 @@ impl Painter {
         let wanted = plan(frame);
         match terminal.transport {
             ImageTransport::Direct if protocol == ImageProtocol::Kitty => {
-                self.paint_kitty(&wanted, source, out);
+                self.paint_kitty(&wanted, out);
             }
-            ImageTransport::Direct => self.paint_iterm2(&wanted, frame, source, None, out),
+            ImageTransport::Direct => self.paint_iterm2(&wanted, frame, None, out),
             ImageTransport::Tmux {
                 origin_row,
                 origin_column,
-            } => self.paint_iterm2(
-                &wanted,
-                frame,
-                source,
-                Some((origin_row, origin_column)),
-                out,
-            ),
+            } => self.paint_iterm2(&wanted, frame, Some((origin_row, origin_column)), out),
         }
     }
 
@@ -143,9 +136,9 @@ impl Painter {
     /// through the tmux passthrough); a resized block re-creates the virtual
     /// placement over the stored data. Images leaving the frame stay stored
     /// (their cells are tmux's text now); the surface's release frees them.
-    fn paint_placeholders(&mut self, frame: &[Line], source: &dyn PayloadSource, out: &mut String) {
+    fn paint_placeholders(&mut self, frame: &[Line], out: &mut String) {
         for tag in markers(frame) {
-            let KittyPayloadState::Ready(payload) = source.kitty(tag.key) else {
+            let KittyPayloadState::Ready(payload) = GlobalSource::kitty(tag.key) else {
                 continue;
             };
             let image = self.kitty.entry(tag.key).or_insert_with(|| KittyImage {
@@ -190,7 +183,7 @@ impl Painter {
         }
     }
 
-    fn paint_kitty(&mut self, wanted: &[Visible], source: &dyn PayloadSource, out: &mut String) {
+    fn paint_kitty(&mut self, wanted: &[Visible], out: &mut String) {
         let (kept, gone): (Vec<Placed>, Vec<Placed>) = std::mem::take(&mut self.placed)
             .into_iter()
             .partition(|placed| wanted.contains(&placed.band));
@@ -200,7 +193,7 @@ impl Painter {
             if self.placed.iter().any(|placed| placed.band == *band) {
                 continue;
             }
-            let KittyPayloadState::Ready(payload) = source.kitty(band.key) else {
+            let KittyPayloadState::Ready(payload) = GlobalSource::kitty(band.key) else {
                 continue;
             };
             let image = self.kitty.entry(band.key).or_insert_with(|| KittyImage {
@@ -258,7 +251,6 @@ impl Painter {
         &mut self,
         wanted: &[Visible],
         frame: &[Line],
-        source: &dyn PayloadSource,
         tmux_origin: Option<(u16, u16)>,
         out: &mut String,
     ) {
@@ -308,7 +300,7 @@ impl Painter {
             if self.placed.contains(&placement) {
                 continue;
             }
-            let Some(data) = source.file(placement.band.key) else {
+            let Some(data) = GlobalSource::file(placement.band.key) else {
                 continue;
             };
             // TS `renderImage`'s iTerm2 form: the width in cells, the height

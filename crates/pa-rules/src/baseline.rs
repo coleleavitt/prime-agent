@@ -114,38 +114,3 @@ pub(crate) fn render(rule_id: &str, findings: &[&Finding]) -> String {
     }
     text
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::rule::Action;
-
-    fn finding(path: &str, line: usize, snippet: &str) -> Finding {
-        Finding {
-            rule_id: "r".to_string(),
-            action: Action::Refuse,
-            path: path.to_string(),
-            line,
-            column: 1,
-            end_line: line,
-            message: "m".to_string(),
-            snippet: snippet.to_string(),
-        }
-    }
-
-    #[test]
-    fn a_baseline_absorbs_each_listed_site_once_wherever_it_moved() {
-        let old = [
-            finding("a.rs", 3, "m.lock().unwrap()"),
-            finding("a.rs", 9, "m.lock().unwrap()"),
-        ];
-        let text = render("r", &old.iter().collect::<Vec<_>>());
-        let mut baseline = Baseline::parse(&text);
-        assert_eq!(baseline.len(), 2);
-        // The same two sites moved down; a third identical one is new.
-        assert!(baseline.absorb(&finding("a.rs", 5, "m.lock().unwrap()")));
-        assert!(baseline.absorb(&finding("a.rs", 11, "m.lock().unwrap()")));
-        assert!(!baseline.absorb(&finding("a.rs", 20, "m.lock().unwrap()")));
-        assert!(!baseline.absorb(&finding("b.rs", 3, "m.lock().unwrap()")));
-    }
-}

@@ -415,7 +415,6 @@ impl SessionUi {
             socket_path: self.client.socket_path().to_path_buf(),
             cwd: self.cwd.clone(),
             session_dir: self.session_dir.clone(),
-            script_path: self.script_path.clone(),
             model_selection: self.model_selection.clone(),
             models: self.models.clone(),
             model_catalog: self.model_catalog.clone(),

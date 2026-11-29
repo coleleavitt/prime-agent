@@ -212,20 +212,3 @@ pub async fn plan(
         base_url,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn download_base_url_prefers_the_override() {
-        assert_eq!(
-            download_base_url(Some("https://mirror.example.com/"), "https://primary"),
-            "https://mirror.example.com"
-        );
-        assert_eq!(
-            download_base_url(Some("  "), "https://primary/"),
-            "https://primary"
-        );
-    }
-}

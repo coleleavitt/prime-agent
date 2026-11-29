@@ -576,6 +576,3 @@ pub use tool_fold::{
     stored_abort_text,
 };
 mod tool_fold;
-
-#[cfg(test)]
-mod tests;

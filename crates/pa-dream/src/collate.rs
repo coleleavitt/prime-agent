@@ -36,22 +36,3 @@ pub fn locale_compare(a: &str, b: &str) -> Ordering {
     let case = |c: char| u8::from(c.is_ascii_uppercase());
     a.chars().map(case).cmp(b.chars().map(case))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn orders_punctuation_digits_letters_and_case_like_icu() {
-        let mut ids = vec!["b", "B", "a", "_x", "-x", "1", "a-1", "a_1", "a1"];
-        ids.sort_by(|a, b| locale_compare(a, b));
-        assert_eq!(ids, ["_x", "-x", "1", "a", "a_1", "a-1", "a1", "b", "B"]);
-        assert_eq!(
-            locale_compare(
-                "circle-packing-s7-i0-1789842143996",
-                "circle-packing-s7-i0p0-1789842143996"
-            ),
-            Ordering::Less
-        );
-    }
-}

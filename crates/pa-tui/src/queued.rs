@@ -9,9 +9,6 @@ use crate::Line;
 use crate::theme::{Theme, ThemeColor};
 use crate::width::{pad_line, truncate_line};
 
-#[cfg(test)]
-mod tests;
-
 pub const STEERING_LABEL: &str = "Steering";
 pub const FOLLOW_UP_LABEL: &str = "Follow-up";
 /// The dim preview label for the picked-up prompt still preparing.

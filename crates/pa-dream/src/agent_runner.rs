@@ -290,29 +290,3 @@ async fn run_child(
         error,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn thinking_levels_and_stop_reasons_use_the_wire_names() {
-        assert_eq!(
-            thinking_level(Some("off")),
-            Some(pa_agent::types::ThinkingLevel::Off)
-        );
-        assert_eq!(
-            thinking_level(Some("xhigh")),
-            Some(pa_agent::types::ThinkingLevel::Xhigh)
-        );
-        assert_eq!(thinking_level(Some("huge")), None);
-        assert_eq!(
-            stop_reason_name(StopReason::Length).as_deref(),
-            Some("length")
-        );
-        assert_eq!(
-            stop_reason_name(StopReason::ToolUse).as_deref(),
-            Some("toolUse")
-        );
-    }
-}

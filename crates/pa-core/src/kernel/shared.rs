@@ -20,12 +20,8 @@ pub const SNAPSHOT_EXECUTION_TIMEOUT_MS: u64 = 5_000;
 pub const RESTORE_EXECUTION_TIMEOUT_MS: u64 = 30_000;
 /// The provisioner's runtime bootstrap imports the runtime and skills in one
 /// cell: bounded like the restore step, so a lost bootstrap frame fails the
-/// boot loudly instead of parking it forever. Shrunk in test builds so the
-/// regression test does not wait out the production bound.
-#[cfg(not(test))]
+/// boot loudly instead of parking it forever.
 pub const BOOTSTRAP_EXECUTION_TIMEOUT_MS: u64 = 30_000;
-#[cfg(test)]
-pub const BOOTSTRAP_EXECUTION_TIMEOUT_MS: u64 = 500;
 pub const KERNEL_ABORT_GRACE_MS: u64 = 1_000;
 pub const KERNEL_BUSY_REUSE_WAIT_MS: u64 = 5_000;
 pub const KERNEL_BUSY_INTERRUPT_INTERVAL_MS: u64 = 500;
@@ -560,7 +556,7 @@ pub fn host_request_cancellation() -> Option<tokio_util::sync::CancellationToken
 
 /// Poll `future` with `token` as its [`host_request_cancellation`]. The
 /// kernel manager wraps every host-request handler in it; embeddings that
-/// dispatch handlers themselves (and tests) use it the same way.
+/// dispatch handlers themselves use it the same way.
 pub fn with_host_request_cancellation<F: Future>(
     token: tokio_util::sync::CancellationToken,
     future: F,

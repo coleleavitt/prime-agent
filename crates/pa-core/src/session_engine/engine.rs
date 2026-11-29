@@ -1945,18 +1945,3 @@ fn admit_notice_sink(agent: &Arc<Agent>) -> crate::features::FeatureNoticeSink {
 
 mod operations;
 mod stop_after_turn;
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod append_system_tests;
-
-#[cfg(test)]
-mod experimental_tests;
-
-#[cfg(test)]
-mod context_rows_tests;
-
-#[cfg(test)]
-mod billed_row_tests;

@@ -103,9 +103,7 @@ impl AuthStorage {
     /// The stored team selection, or [`StoredPrimeTeam::NotSelected`] when `PRIME_TEAM_ID`. Fleet
     /// divergence (P5): the stored primeTeam survives overrides.
     pub fn get_prime_inference_team_selection(&self) -> StoredPrimeTeam {
-        if self
-            .env_credentials
-            .prime_team_id()
+        if ProcessEnvCredentials::prime_team_id()
             .and_then(|value| {
                 let trimmed = value.trim().to_string();
                 (!trimmed.is_empty()).then_some(trimmed)
@@ -166,15 +164,16 @@ impl AuthStorage {
         &self,
     ) -> &Result<Option<crate::auth::PrimeDirectorySelection>, String> {
         self.directory_selection.get_or_init(|| {
-            let (Some(cwd), Some(home)) =
-                (self.project_dir.as_deref(), self.env_credentials.home_dir())
-            else {
+            let (Some(cwd), Some(home)) = (
+                self.project_dir.as_deref(),
+                ProcessEnvCredentials::home_dir(),
+            ) else {
                 return Ok(None);
             };
             let resolved = crate::auth::prime_directory::resolve_directory_selection(
                 cwd,
                 &home,
-                self.env_credentials.prime_context().as_deref(),
+                ProcessEnvCredentials::prime_context().as_deref(),
             );
             if let Err(error) = &resolved {
                 tracing::warn!(%error, "invalid Prime directory context; using the stored login");
@@ -239,9 +238,7 @@ impl AuthStorage {
         if provider_id != PRIME_INFERENCE_PROVIDER_ID {
             return None;
         }
-        let env_team = self
-            .env_credentials
-            .prime_team_id()
+        let env_team = ProcessEnvCredentials::prime_team_id()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
         let team_id = match env_team {

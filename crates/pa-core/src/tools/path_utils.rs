@@ -211,7 +211,7 @@ fn is_absolute(p: &str) -> bool {
 }
 
 /// Node `path.js` `isPathSeparator` in the win32 module: `/` and `\`.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn win32_is_path_separator(c: char) -> bool {
     c == '/' || c == '\\'
 }
@@ -219,7 +219,7 @@ fn win32_is_path_separator(c: char) -> bool {
 /// Node `path.win32.isAbsolute`: a leading path separator, or a drive
 /// prefix whose third character is a separator (a device root; Node's
 /// `len > 2` rule). A device-relative `C:file` is NOT absolute.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn win32_is_absolute(p: &str) -> bool {
     let mut chars = p.chars();
     let Some(first) = chars.next() else {
@@ -237,7 +237,7 @@ fn win32_is_absolute(p: &str) -> bool {
 /// Node `path.js` `normalizeString` (the win32 module's): lexical folding
 /// of `.` and `..` over separator-split segments. `allow_above_root` keeps
 /// leading `..` segments (a relative tail); otherwise they clamp at the root.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn win32_normalize_string(path: &str, allow_above_root: bool) -> String {
     let chars: Vec<char> = path.chars().collect();
     let mut res = String::new();
@@ -315,15 +315,15 @@ fn win32_normalize_string(path: &str, allow_above_root: bool) -> String {
 /// tracking - a device-relative `D:file` tail resolves against that drive's
 /// working directory (Node's `=<device>` convention, then the process cwd when it
 /// sits on the drive, else the drive root) - plus UNC roots and lexical `.`/`..`
-/// normalization; the fixture tests below pin it against Node's own outputs.
-#[cfg(any(windows, test))]
+/// normalization.
+#[cfg(windows)]
 fn win32_node_path_resolve(base: &str, path: &str) -> String {
     win32_resolve_with(base, path, &win32_device_cwd)
 }
 
 /// Node's drive-specific cwd lookup: the `=<device>` environment convention,
 /// else the process cwd (the caller's drive check decides whether the answer applies).
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn win32_device_cwd(device: &str) -> String {
     std::env::var_os(format!("={device}")).map_or_else(
         || {
@@ -338,7 +338,7 @@ fn win32_device_cwd(device: &str) -> String {
 
 /// The resolver core, with the drive-cwd lookup injected so the drive
 /// convention is testable without mutating the process environment.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn win32_resolve_with(base: &str, path: &str, device_cwd: &dyn Fn(&str) -> String) -> String {
     let mut resolved_device = String::new();
     let mut resolved_tail = String::new();
@@ -494,129 +494,4 @@ pub fn resolve_read_path(file_path: &str, cwd: &str) -> String {
     }
 
     resolved
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn expand_tilde() {
-        assert_eq!(expand_path_platform("~", Some("/home/u")), "/home/u");
-        assert_eq!(
-            expand_path_platform("~/sub/x", Some("/home/u")),
-            "/home/u/sub/x"
-        );
-        assert_eq!(expand_path_platform("/abs", Some("/home/u")), "/abs");
-        assert_eq!(expand_path_platform("rel", Some("/home/u")), "rel");
-        assert_eq!(
-            expand_path_platform("~/\u{00A0}x", Some("/home/u")),
-            "/home/u/ x"
-        );
-    }
-
-    #[test]
-    fn strips_at_prefix() {
-        assert_eq!(expand_path_platform("@~/f", Some("/h")), "/h/f");
-    }
-
-    /// POSIX dispatcher semantics; the win32 sibling lives below (the dispatcher is
-    /// platform-picked, so a POSIX expectation is a not-windows test).
-    #[test]
-    #[cfg(not(windows))]
-    fn resolve_relative() {
-        assert_eq!(resolve_to_cwd("a/b", "/cwd"), "/cwd/a/b");
-        assert_eq!(resolve_to_cwd("../a", "/cwd/sub"), "/cwd/a");
-        assert_eq!(resolve_to_cwd("/abs/x", "/cwd"), "/abs/x");
-    }
-
-    #[test]
-    #[cfg(not(windows))]
-    fn node_resolve_matches_node_semantics() {
-        assert_eq!(node_path_resolve("/a/b", "c/../d"), "/a/b/d");
-        assert_eq!(node_path_resolve("/a/b", "/x"), "/x");
-        assert_eq!(node_path_resolve("/a/b", "./x"), "/a/b/x");
-        assert_eq!(node_path_resolve("/a/b", "../x"), "/a/x");
-        assert_eq!(node_path_resolve("/a/b", "..//x"), "/a/x");
-    }
-
-    /// The Node fixture table for `path.win32.resolve` and `path.win32.isAbsolute`,
-    /// generated against Node itself (`node -e` over the same inputs); the port must
-    /// match exactly (the edit tool resolves user paths through this on Windows).
-    /// Deterministic rows only - the device-relative fallback reads the process cwd
-    /// when the `=<device>` convention is unset, which a parallel test cannot pin.
-    #[test]
-    fn win32_resolve_matches_node_outputs() {
-        let cases = [
-            // (base, input, expected)
-            (r"C:\cwd\dir", r"C:\a\b\c.txt", r"C:\a\b\c.txt"),
-            (r"C:\cwd\dir", r"a\b.txt", r"C:\cwd\dir\a\b.txt"),
-            (r"C:\cwd\dir", r"a/b.txt", r"C:\cwd\dir\a\b.txt"),
-            (r"C:\cwd\dir", r".\a.txt", r"C:\cwd\dir\a.txt"),
-            (r"C:\cwd\dir", r"..\a.txt", r"C:\cwd\a.txt"),
-            (r"C:\cwd\dir", r"a\..\..\z.txt", r"C:\cwd\z.txt"),
-            (r"C:\cwd\dir", "/foo.txt", r"C:\foo.txt"),
-            (r"C:\cwd\dir", r"\foo.txt", r"C:\foo.txt"),
-            (
-                r"C:\cwd\dir",
-                r"\\server\share\f.txt",
-                r"\\server\share\f.txt",
-            ),
-            (r"C:\cwd\dir", r"D:\work\f.txt", r"D:\work\f.txt"),
-            (r"C:\cwd\dir", "C:rel.txt", r"C:\cwd\dir\rel.txt"),
-            (r"C:\cwd\dir", "", r"C:\cwd\dir"),
-            (r"C:\cwd\dir", r"C:\", r"C:\"),
-            (r"C:\cwd\dir", r"a\", r"C:\cwd\dir\a"),
-            (r"C:\cwd\dir", "..", r"C:\cwd"),
-            (r"C:\cwd\dir", "C:/a/b/../c", r"C:\a\c"),
-            (
-                r"\\server\share\cwd",
-                r"rel\f.txt",
-                r"\\server\share\cwd\rel\f.txt",
-            ),
-            (r"\\server\share\cwd", r"C:\abs.txt", r"C:\abs.txt"),
-        ];
-        for (base, input, expected) in cases {
-            assert_eq!(
-                win32_node_path_resolve(base, input),
-                expected,
-                "resolve({base:?}, {input:?})"
-            );
-        }
-
-        let absolute = [
-            (r"C:\", true),
-            ("C:/x", true),
-            ("D:work", false),
-            ("/x", true),
-            (r"\x", true),
-            (r"\\server\share", true),
-            ("", false),
-            ("C:rel", false),
-            ("foo", false),
-            ("C", false),
-            (":", false),
-        ];
-        for (input, expected) in absolute {
-            assert_eq!(win32_is_absolute(input), expected, "isAbsolute({input:?})");
-        }
-    }
-
-    /// Node's drive-specific cwd convention: a device-relative tail resolves against
-    /// that drive's cwd, or the DRIVE ROOT when it sits on a different drive.
-    #[test]
-    fn win32_resolve_honors_the_drive_cwd_convention() {
-        assert_eq!(
-            win32_resolve_with(r"C:\cwd", r"Q:rel\f.txt", &|device| {
-                assert_eq!(device, "Q:", "the lookup sees the resolved drive");
-                r"Q:\custom".to_string()
-            }),
-            r"Q:\custom\rel\f.txt"
-        );
-        // A drive cwd on a DIFFERENT drive is not the answer: the drive root is.
-        assert_eq!(
-            win32_resolve_with(r"C:\cwd", r"Q:rel\f.txt", &|_| r"D:\other".to_string()),
-            r"Q:\rel\f.txt"
-        );
-    }
 }

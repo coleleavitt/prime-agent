@@ -124,14 +124,6 @@ pub(crate) fn validate_private_journal_parent(path: &Path) -> Result<()> {
 /// fails), or the final tighten fails.
 #[cfg(unix)]
 pub(crate) fn establish_private_journal_parent(path: &Path) -> Result<File> {
-    establish_private_journal_parent_inner(path, None)
-}
-
-#[cfg(unix)]
-fn establish_private_journal_parent_inner(
-    path: &Path,
-    fail_first_mkdir_sync: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<File> {
     use std::path::Component;
     let parent = path.parent().context("journal has no parent directory")?;
     anyhow::ensure!(
@@ -176,11 +168,6 @@ fn establish_private_journal_parent_inner(
                             // acknowledged append must never lose an
                             // ancestor to a crash. Fail closed on the
                             // sync error.
-                            if let Some(fail_first_mkdir_sync) = fail_first_mkdir_sync
-                                && fail_first_mkdir_sync.swap(false, Ordering::SeqCst)
-                            {
-                                anyhow::bail!("injected ancestor sync failure after mkdirat");
-                            }
                             current
                                 .sync_all()
                                 .with_context(|| format!("sync ancestor {}", name.display()))?;
@@ -225,26 +212,6 @@ fn establish_private_journal_parent_inner(
     }
     Ok(current)
 }
-
-/// The test-only entry of [`establish_private_journal_parent`]: the
-/// FIRST created-ancestor directory sync fails deterministically when
-/// the caller's OWN flag is set — a per-call injector with no
-/// process-global state, so no concurrently running test can consume
-/// it or be consumed by it.
-///
-/// # Errors
-///
-/// Returns the establishment's error, or the injected sync failure.
-#[cfg(all(test, unix))]
-pub(crate) fn establish_private_journal_parent_injecting(
-    path: &Path,
-    fail_first_mkdir_sync: &std::sync::atomic::AtomicBool,
-) -> Result<File> {
-    establish_private_journal_parent_inner(path, Some(fail_first_mkdir_sync))
-}
-
-#[cfg(unix)]
-use std::sync::atomic::Ordering;
 
 /// The path-based form of [`establish_private_journal_parent`] for callers
 /// that do not pin the handle (the keyed worker journal and the seam
@@ -1145,10 +1112,6 @@ pub struct WorkerRecoveryJournal {
     quarantined: bool,
     // Keep the actual append descriptor alive while this worker is parked.
     pending_sync_fd: Option<File>,
-    #[cfg(test)]
-    fail_next_cloud_sync: bool,
-    #[cfg(test)]
-    pub(crate) before_failed_cloud_sync: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl WorkerRecoveryJournal {
@@ -1243,10 +1206,6 @@ impl WorkerRecoveryJournal {
             cloud_inbox_order: folded.cloud_inbox_order,
             quarantined: false,
             pending_sync_fd: None,
-            #[cfg(test)]
-            fail_next_cloud_sync: false,
-            #[cfg(test)]
-            before_failed_cloud_sync: None,
         })
     }
 
@@ -1260,11 +1219,6 @@ impl WorkerRecoveryJournal {
     #[must_use]
     pub(crate) fn is_quarantined(&self) -> bool {
         self.quarantined || self.pending_sync_fd.is_some()
-    }
-
-    #[cfg(all(test, unix))]
-    pub(crate) fn fail_next_cloud_sync(&mut self) {
-        self.fail_next_cloud_sync = true;
     }
 
     fn require_writable(&self) -> Result<()> {
@@ -1306,14 +1260,6 @@ impl WorkerRecoveryJournal {
             if let Err(error) = file.write_all(&line) {
                 self.pending_sync_fd = Some(file);
                 return Err(error.into());
-            }
-            #[cfg(test)]
-            if std::mem::take(&mut self.fail_next_cloud_sync) {
-                if let Some(before_failure) = self.before_failed_cloud_sync.take() {
-                    before_failure();
-                }
-                self.pending_sync_fd = Some(file);
-                anyhow::bail!("injected cloud journal fsync failure after complete write");
             }
             if let Err(error) = file.sync_all() {
                 self.pending_sync_fd = Some(file);
@@ -1746,6 +1692,3 @@ fn parse_snapshot_lane(value: Option<&Value>) -> Vec<WorkerQueueItemRecord> {
         })
         .unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests;

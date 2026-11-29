@@ -500,12 +500,6 @@ impl CacheKeep {
             .find(|target| target.id == session)
             .map(|target| target.account_id.clone())
     }
-
-    /// How many sessions are tracked.
-    #[cfg(test)]
-    pub(crate) fn tracked_count(&self) -> usize {
-        self.targets.lock_or_recover().len()
-    }
 }
 
 /// `pruneTargets`: other days' and expired sessions out, then the oldest
@@ -646,12 +640,6 @@ impl Registry {
             keep(session.clone());
         }
         sessions.into_values().collect()
-    }
-
-    /// The directory the records live in.
-    #[cfg(test)]
-    pub(crate) fn directory(&self) -> &Path {
-        &self.directory
     }
 }
 
@@ -955,6 +943,3 @@ pub(crate) fn run_command(
     };
     Ok(command_text(action, &status, offset))
 }
-
-#[cfg(test)]
-mod tests;

@@ -109,9 +109,8 @@ auto-grant; first-run guidance is printed from `get_state()` when grants are mis
 `skills/computer-use/` per the Python-backed skill contract: SKILL.md (routing + loop +
 discipline), references/ (this file, api.md, safety.md, permissions.md, app-instructions/),
 pyproject.toml (no platform bindings: every backend runs in the host), src/computer_use/
-(the thin client and `errors`), tests/ (stdlib unittest of the client over a fake host). The
-backends and their tests (test doubles below every OS seam) live in `crates/pa-computer-use`.
-No test needs a display or TCC grants.
+(the thin client and `errors`). The
+backends live in `crates/pa-computer-use`.
 
 ## 7. Follow-on lanes (stacked, not in this PR)
 

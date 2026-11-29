@@ -164,14 +164,6 @@ struct State {
     drained: bool,
 }
 
-/// Counters for diagnostics and tests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OtlpStats {
-    pub queued: usize,
-    pub dropped: u64,
-    pub export_errors: u64,
-}
-
 /// The exporter: a bounded queue plus a lazily started delivery worker.
 pub struct OtlpExporter {
     config: OtlpConfig,
@@ -215,15 +207,6 @@ impl OtlpExporter {
         });
         if state.queue.len() >= self.config.batch_size {
             self.wake.notify_all();
-        }
-    }
-
-    pub(crate) fn stats(&self) -> OtlpStats {
-        let state = self.lock();
-        OtlpStats {
-            queued: state.queue.len(),
-            dropped: state.dropped,
-            export_errors: state.export_errors,
         }
     }
 
@@ -537,6 +520,3 @@ fn millis_to_nanos(ms: f64) -> u128 {
     let nanos = (ms.max(0.0) * 1_000_000.0).round() as u128;
     nanos
 }
-
-#[cfg(test)]
-mod tests;

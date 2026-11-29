@@ -1003,14 +1003,9 @@ pub struct GuidanceInsights {
     pub tokens: u64,
 }
 
-/// An injected guidance writer (test-only, token-free).
-pub type InjectedInsights = Box<dyn FnMut(&GuidanceInput) -> GuidanceInsights + Send>;
-
-/// The semantic-guidance ablation: a guidance-writer child per iteration >= 1,
-/// or an injected writer in its place.
+/// The semantic-guidance ablation: a guidance-writer child per iteration >= 1.
 pub enum SemanticGuidance {
     Child,
-    Injected(InjectedInsights),
 }
 
 /// The first `max_chars` UTF-16 units of `json`, plus `...` when cut.
@@ -1129,7 +1124,6 @@ fn parse_insights(value: &Value) -> Result<String, String> {
 /// [`DreamStoreError::Aborted`] when the writer was cancelled.
 pub fn resolve_guidance(
     runner: &dyn RunAgent,
-    option: &mut SemanticGuidance,
     input: &GuidanceInput,
     scope: &ChildRuntimeScope,
     cancel: &CancellationToken,
@@ -1143,12 +1137,6 @@ pub fn resolve_guidance(
         dream.llm_fallback = Empty,
     );
     let _entered = span.enter();
-    if let SemanticGuidance::Injected(insights) = option {
-        let produced = insights(input);
-        span.record("dream.tokens", produced.tokens);
-        span.record("dream.llm_fallback", false);
-        return Ok(produced);
-    }
     let request = scope.request(build_guidance_prompt(input));
     let run_options = scope.options(cancel, token_budget);
     let mut spent = 0;

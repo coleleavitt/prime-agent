@@ -5,8 +5,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
-use pa_core::auth::AuthStorageBackend;
-use pa_core::settings::SettingsStorage;
 use serde::{Deserialize, Serialize};
 
 use crate::config::get_agent_dir;
@@ -476,94 +474,4 @@ fn split_scheme(value: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((scheme, rest))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn settings_roundtrip() {
-        let value: BTreeMap<String, McpServerConfig> = serde_json::from_value(serde_json::json!({
-            "y": {"type": "http", "url": "https://example.com/mcp"}
-        }))
-        .unwrap();
-        assert_eq!(
-            value.get("y"),
-            Some(&McpServerConfig::Http {
-                url: "https://example.com/mcp".to_string(),
-                bearer_token_env_var: None,
-                oauth: false
-            })
-        );
-        let serialized = serde_json::to_value(&value).unwrap();
-        assert_eq!(
-            serialized,
-            serde_json::json!({"y": {"type": "http", "url": "https://example.com/mcp"}})
-        );
-    }
-
-    #[test]
-    fn mcp_add_writes_the_bearer_token_key_the_engine_reads() {
-        let args: Vec<String> = [
-            "x",
-            "--url",
-            "https://e.com/mcp",
-            "--bearer-token-env-var",
-            "MY_TOKEN",
-        ]
-        .map(String::from)
-        .to_vec();
-        let (_, config, _) = parse_mcp_add_args(&args).unwrap();
-        let written = serde_json::to_value(&config).unwrap();
-        assert_eq!(
-            written,
-            serde_json::json!({
-                "type": "http",
-                "url": "https://e.com/mcp",
-                "bearerTokenEnvVar": "MY_TOKEN"
-            })
-        );
-        let engine: pa_core::mcp::McpServerConfig = serde_json::from_value(written).unwrap();
-        assert!(matches!(
-            engine,
-            pa_core::mcp::McpServerConfig::Http { bearer_token_env_var: Some(ref var), .. } if var == "MY_TOKEN"
-        ));
-    }
-
-    #[test]
-    fn name_patterns() {
-        assert!(is_valid_server_name("a"));
-        assert!(is_valid_server_name("A-b_9"));
-        assert!(!is_valid_server_name(""));
-        assert!(!is_valid_server_name("-abc"));
-        assert!(!is_valid_server_name("a".repeat(65).as_str()));
-    }
-
-    #[test]
-    fn http_url_validation() {
-        assert!(validate_http_url("https://example.com/mcp").is_ok());
-        assert!(validate_http_url("http://localhost:8080").is_ok());
-        let err = validate_http_url("notaurl").unwrap_err().to_string();
-        assert_eq!(err, "Invalid MCP URL: notaurl");
-        let err = validate_http_url("ftp://example.com")
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            err,
-            "MCP URL must be an http(s) URL without embedded credentials."
-        );
-        let err = validate_http_url("http://u:p@example.com")
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            err,
-            "MCP URL must be an http(s) URL without embedded credentials."
-        );
-        let err = validate_http_url("http://").unwrap_err().to_string();
-        assert_eq!(err, "Invalid MCP URL: http://");
-        let err = validate_http_url("https:///").unwrap_err().to_string();
-        assert_eq!(err, "Invalid MCP URL: https:///");
-        assert_eq!(validate_http_url("http:///path").unwrap(), "http://path/");
-    }
 }

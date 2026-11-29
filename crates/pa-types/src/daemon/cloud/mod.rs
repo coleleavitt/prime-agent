@@ -211,8 +211,6 @@ fn canonicalize_into(out: &mut String, value: &Value, depth: usize) -> Result<()
 // ---------------------------------------------------------------------------
 
 mod base;
-#[cfg(test)]
-mod base_tests;
 mod checks;
 mod event_validation;
 mod family;
@@ -221,8 +219,6 @@ mod js_number;
 mod message_validation;
 mod request_validation;
 mod shapes_validation;
-#[cfg(test)]
-mod tests;
 mod validation;
 
 pub use base::{

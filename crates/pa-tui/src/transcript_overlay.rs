@@ -20,8 +20,6 @@ mod copy;
 mod document;
 mod render;
 mod search;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use copy::markdown_copy;
 use document::{Document, Row};

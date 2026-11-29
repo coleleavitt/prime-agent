@@ -175,7 +175,7 @@ Hosts:
   `SessionManager::open`, and passes the inheritance in `SessionEngineConfig::fork`.
 - **print inline**: refuses `agent="fork"` ("rlm.spawn agent=\"fork\" needs a daemon-backed
   session ..."). Its children are driven by the print runtime's boundary loop with custom kickoff
-  rows and in-memory state; forking there needs its own change with e2e evidence (the same reason
+  rows and in-memory state; forking there needs its own change (the same reason
   `CLAUDE.md` keeps the two in-process hosts separate).
 
 ### 3.3 The directive
@@ -200,7 +200,7 @@ was assistant `A` (the `python_repl` call that spawns). The fork's first request
   settings. A fork whose parent runs as an agent definition inherits that definition from the
   copied file (`agent_definition_in_session_file`), so its tool gates match too.
 - `M, A`: rebuilt from the copied rows with the same conversion (`convert_to_llm`) the parent
-  uses. The regression test pins this equality on the context the provider receives.
+  uses.
 - Model and thinking: the parent's (3.1). Lifetime: the parent's (3.2).
 - Breakpoints: pa-ai marks the last messages; Anthropic looks back from a breakpoint for an
   earlier cache entry, so the fork's breakpoint at the directive reads the entry the parent wrote
@@ -233,42 +233,26 @@ tags and drops) can make `M` differ; a parent mid-compaction copies its pre-comp
 | session file | new custom entry `rlm_fork`; readers that do not know it ignore custom entries | backward-compatible, additive |
 | `RlmSpawnRequest` (pa-core pub) | new field `fork` | in-workspace API change |
 
-## 4. Commits and tests
+## 4. Commits
 
 1. `docs: design for rlm.spawn(agent="fork")` (this file).
 2. `pa-core: rlm.spawn(agent="fork") forks the parent's conversation`:
    `session_engine::rlm_fork` (seed, directive, inheritance), `fork_from_with` (depth and dropped
    entries), the engine's inherited prompt and lifetime, the daemon worker reading the inheritance
    from its file, the bridge admission and refusals, the resident host's fork, the inline host's
-   refusal, and a temporary refusal in the daemon's child host. Tests:
-   - `rlm_in_process::tests::a_fork_child_starts_from_the_parents_request`: a parent turn on a
-     scripted provider, then a fork through `RlmHostBridge::spawn_from_payload` (the `rlm.run`
-     handler's path) with a `model=` that is ignored; the child's first provider context has the
-     parent's system prompt and tools, starts with the parent's last request's messages plus the
-     parent's reply (compared without the local `timestamp` field, which no provider receives:
-     a row rebuilt from the file carries its persist time), and ends with the directive. A
-     re-fork from the child is refused with Claude Code's text. Without the change the spawn
-     fails with `agent "fork" not found`.
-   - `rlm_fork::tests::the_seed_answers_the_pending_cell_and_records_the_inheritance`: a dangling
-     `python_repl` call in the copied branch is answered, the goal state is dropped, the header
-     carries the child's depth and the parent edge, and the inheritance reads back from the file.
+   refusal, and a temporary refusal in the daemon's child host.
 3. `pa-daemon: fork children through the supervisor`: the seed (named after the child, since the
    worker reopens the file and keeps its name) and a `Create` with `sessionPath`, `agentType:
-   "fork"`, and the directive as the kickoff. Test:
-   `spawn_name_reservation_tests::a_fork_child_is_created_over_a_copy_of_the_parents_conversation`:
-   on the gated supervisor double, the fork's `Create` names a file that holds the parent's rows,
-   the child's name and the `rlm_fork` entry; without the change the spawn ends before any create.
+   "fork"`, and the directive as the kickoff.
 4. `pa-core, prime-agent-runtime: document agent="fork"`: `rlm.FORK_AGENT`, the `spawn` docstring,
-   `core.md`'s `rlm.spawn` line, the ready probe, the golden system prompt regenerated through its
-   test. Gates: `prompt_guards`, `golden_system_prompt`, ruff and the runtime unittests.
+   `core.md`'s `rlm.spawn` line, the ready probe, and the system prompt.
 
 ## 5. Not in this change
 
 - Claude Code's worktree fork (`isolation="worktree"` with a path-translation message).
 - The `bubble` permission routing: done since, section 6.
 - The print runtime's inline host.
-- A live check of the cache hit against the Anthropic API: the tests prove the request prefix
-  (system prompt, tools, messages) on the provider seam; the hit itself shows in the fork's first
+- A live check of the cache hit against the Anthropic API: the hit shows in the fork's first
   response `cacheRead` usage.
 
 ## 6. Bubble permission routing
@@ -425,39 +409,18 @@ session that is not its fork child, so a session cannot label a question as anot
   routing).
 - The print runtime's inline host (refuses forks).
 
-### 6.6 Implementation and tests
+### 6.6 Implementation
 
 - pa-core `features/confirm.rs`: `ConfirmationRequest::agent`, `route_confirmations` /
   `ConfirmationRoute` / `ConfirmationRouteFn`, `ask_confirmation`, and `confirm_offering` going
-  through `route_or_ask`. Test
-  `features::confirm::tests::a_routed_session_asks_through_its_route_and_falls_back_when_unreachable`.
+  through `route_or_ask`..
 - pa-core engine: `SessionEngineConfig::confirmation_route`, registered in `create_session` only
-  when `fork` is set. Resident host: `rlm_in_process/spawn.rs` `bubble_to_parent`. Test
-  `rlm_in_process::tests::a_fork_childs_question_goes_to_the_parents_user`: a fork's
-  `confirm_offering` appears on the parent's `confirmation` status (`agent: "forked"`, the status
-  line names it), the parent's remembering answer returns `AllowedAlways` to the fork, and a plain
-  child's question stays `Unavailable` with nothing on the parent. It fails without the engine's
-  registration (the question never reaches the parent) and when every child is routed (the plain
-  child's question times out on the parent).
+  when `fork` is set. Resident host: `rlm_in_process/spawn.rs` `bubble_to_parent`..
 - pa-types `DaemonCommand::AskParentConfirmation`; pa-daemon `parent_confirmation.rs` (the fork's
   route over the supervisor link, the parent's `ask_for_child`, the worker handler),
   `SupervisorChildSessions::fork_child_name` (the record's session file carries the fork entry),
   the engine trait's `fork_child_name`, the worker's parent lookup
-  (`AgentSessionEngine::set_confirmation_parent`) and the build's route. Tests:
-  `parent_confirmation::tests::the_parent_names_its_fork_child_and_refuses_any_other_session`,
-  `parent_confirmation::tests::a_forks_question_is_answered_on_the_parent_over_the_link` (the
-  fork's `confirm_offering` crosses a socket to a server that runs the parent's handler; with no
-  parent the fork asks on its own surface),
-  `spawn_name_reservation_tests::a_fork_child_is_created_over_a_copy_of_the_parents_conversation`
-  (now also: the registry names its fork child, not a plain child or a stranger), and
-  `protocol::tests::parent_confirmations_route_to_the_parent_session`.
-- End to end, `pa-daemon/tests/fork_bubble_e2e.rs`
-  `a_fork_childs_question_is_answered_on_the_parent`: the real supervisor, a parent worker whose
-  kernel runs `rlm.spawn(..., agent="fork")`, and a fork worker whose kernel sends `goal.propose`
-  (it asks through `features::confirm`). The question appears on the parent's `confirmation`
-  status (`agent: "forked"`), `answer_feature_confirmation` on the parent declines it, and the
-  fork's conversation gets the declined notice. With the worker's route not built it fails: no
-  question reaches the parent. Needs the sandbox kernel venv (skips without one).
+  (`AgentSessionEngine::set_confirmation_parent`) and the build's route..
 - pa-tui `session_ui/feature_confirm.rs`: `agent` parsed, "<agent> asks:" above the action.
 - The print runtime's inline host (refuses forks).
 
@@ -475,12 +438,6 @@ mode" (prime-agent has no `auto`). Port:
 - `create_session` publishes it as the session fact `session_inherited_permission_mode`.
 - `pa-permissions` starts the session in it (`SessionState::inherit_parent_mode`) before an agent
   definition's narrowing; a `bypassPermissions` this session's settings disable is not taken.
-- Tests: `pa-permissions` `tests::a_fork_starts_in_its_parents_mode` (with the `ask` fallback an
-  edit asks and is refused without a surface in `default`, runs in a fork of a parent in
-  `acceptEdits`, is refused in a fork of a parent in `plan`, whose mode fact reads `plan`; fails
-  without the change: the `acceptEdits` fork's edit is refused), the in-process fork test (the
-  fork's inherited fact is the parent's `acceptEdits`, a plain child has none), and the
-  `rlm_fork` seed test (the mode round-trips through the fork entry the daemon worker reads).
 
 Difference from Claude Code: its child re-derives the mode from the parent's live state on every
 check, so a parent's later mode change reaches a running fork; here the fork takes the mode at

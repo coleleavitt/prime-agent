@@ -32,8 +32,7 @@ program. Determinism flows through one injected `SeededRng` and one injected
 clock: every rng fork is labelled by seed, iteration, round, parent seq and
 child slot, never by an id, so a seed fixes every score and shape while the
 clock reaches only the on-disk ids, and a recorded tree replays
-byte-identically. The local path writes the same bytes as the fork's TS product
-(`crates/pa-dream/tests/golden.rs`).
+byte-identically. The local path writes the same bytes as the fork's TS product.
 
 Only the `--llm-proposer` / `--llm-dreamer` (kernel: `llm_proposer` /
 `llm_dreamer`) paths spend tokens by driving a tool-less child agent

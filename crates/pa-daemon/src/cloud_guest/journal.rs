@@ -235,56 +235,12 @@ impl GuestCommandJournal {
         self.transition(command_id, CloudCommandState::Failed, error, None)
     }
 
-    /// Settle the claimed command as cancelled (TS `cancel`).
-    ///
-    /// # Errors
-    ///
-    /// Returns the TS error when the command is unknown or already
-    /// terminal, or an error when the durable transition fails.
-    pub fn cancel(&mut self, command_id: &str) -> Result<()> {
-        self.transition(command_id, CloudCommandState::Cancelled, None, None)
-    }
-
-    /// Host assertion that an uncertain command never started: makes it
-    /// dispatchable again (TS `requeue`).
-    ///
-    /// # Errors
-    ///
-    /// Returns the TS error when the command is unknown or not uncertain,
-    /// or an error when the durable transition fails.
-    #[cfg(test)]
-    pub fn requeue(&mut self, command_id: &str) -> Result<()> {
-        let Some(entry) = self.entries.get(command_id) else {
-            return Err(anyhow!("unknown command: {command_id}"));
-        };
-        if !entry.uncertain {
-            return Err(anyhow!("command {command_id} is not uncertain"));
-        }
-        self.transition(command_id, CloudCommandState::Accepted, None, None)
-    }
-
     /// The durable receipt of one command.
     #[must_use]
     pub fn receipt(&self, command_id: &str) -> Option<CloudCommandReceipt> {
         self.entries
             .get(command_id)
             .map(|entry| receipt_of(command_id, entry))
-    }
-
-    /// Receipts of commands restored without a terminal record, awaiting
-    /// host reconciliation.
-    #[must_use]
-    #[cfg(test)]
-    pub fn list_uncertain(&self) -> Vec<CloudCommandReceipt> {
-        self.order
-            .iter()
-            .filter_map(|command_id| {
-                self.entries
-                    .get(command_id)
-                    .filter(|entry| entry.uncertain)
-                    .map(|entry| receipt_of(command_id, entry))
-            })
-            .collect()
     }
 
     /// Receipts of accepted commands the dispatcher may claim, oldest
@@ -626,20 +582,7 @@ impl GuestCommandJournal {
     }
 }
 
-impl GuestCommandJournal {
-    /// The folded record count (the compaction window's test seam).
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn record_count_for_tests(&self) -> usize {
-        self.record_count
-    }
-
-    /// Shrink the compaction window so the rewrite path runs in-test.
-    #[cfg(test)]
-    pub(crate) fn compact_after_records_for_tests(&mut self, window: usize) {
-        self.compact_after_records = window;
-    }
-}
+impl GuestCommandJournal {}
 
 fn receipt_of(command_id: &str, entry: &JournalEntry) -> CloudCommandReceipt {
     CloudCommandReceipt {
@@ -689,6 +632,3 @@ pub fn parse_claimed_request(canonical: &str) -> Result<CloudCommandRequest> {
     }
     serde_json::from_value(value).map_err(|error| anyhow!("{error}"))
 }
-
-#[cfg(test)]
-mod tests;

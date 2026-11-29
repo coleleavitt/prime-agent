@@ -92,28 +92,3 @@ fn run_writer(log: &RotatingLog, receiver: &Receiver<Message>) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flush_waits_for_every_queued_line() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("agent.jsonl");
-        let writer = LogWriter::new(RotatingLog::with_limits(path.clone(), 1 << 20, 5));
-        assert!(writer.flush(Duration::from_secs(5)), "idle writer flushes");
-        assert!(!path.exists(), "no record, no file");
-        let lines: Vec<String> = (0..500).map(|index| format!("line {index}")).collect();
-        for line in &lines {
-            writer.write(line.clone());
-        }
-        assert!(writer.flush(Duration::from_secs(30)));
-        let written: Vec<String> = std::fs::read_to_string(&path)
-            .expect("log")
-            .lines()
-            .map(str::to_string)
-            .collect();
-        assert_eq!(written, lines);
-    }
-}

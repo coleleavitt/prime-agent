@@ -33,14 +33,7 @@ impl Worker {
         if let Err(response) = self.require_created("get_mcp_connections") {
             return response;
         }
-        let Some(manager) = self.engine.acp_mcp_manager() else {
-            return response_failure(
-                None,
-                "get_mcp_connections",
-                "MCP connections are not available in this session",
-                None,
-            );
-        };
+        let manager = self.engine.acp_mcp_manager();
         let roster_manager = std::sync::Arc::clone(&manager);
         let (roster, services, credentials, diagnostics, (declared, config_issues)) =
             match tokio::task::spawn_blocking(move || {
@@ -121,14 +114,7 @@ impl Worker {
                 None,
             );
         };
-        let Some(manager) = self.engine.acp_mcp_manager() else {
-            return response_failure(
-                None,
-                "set_mcp_static_token",
-                "MCP connections are not available in this session",
-                None,
-            );
-        };
+        let manager = self.engine.acp_mcp_manager();
         // Gather under a short manager lock; the install (credential store +
         // handshake probe) awaits without holding it.
         let inputs = {
@@ -173,14 +159,7 @@ impl Worker {
                 None,
             );
         };
-        let Some(manager) = self.engine.acp_mcp_manager() else {
-            return response_failure(
-                None,
-                "remove_mcp_connection",
-                "MCP connections are not available in this session",
-                None,
-            );
-        };
+        let manager = self.engine.acp_mcp_manager();
         let handles = {
             let manager = manager.lock_or_recover();
             manager.connection_handles()

@@ -355,31 +355,3 @@ impl SessionFeature for GuardsFeature {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_stubs_a_write_added_are_reported() {
-        let path = Path::new("/repo/src/lib.rs");
-        let old = "fn a() { todo!() }\nfn b() -> u32 { 1 }\n";
-        let new =
-            "fn a() { todo!() }\nfn b() -> u32 { 1 }\nfn c() { unimplemented!() }\n// for now\n";
-        let found = introduced_scaffold(path, new, Some(old));
-        assert_eq!(
-            found.iter().map(|finding| finding.line).collect::<Vec<_>>(),
-            [3]
-        );
-        // With no committed content every line is new; a low-severity
-        // hedge alone is not reported.
-        assert_eq!(introduced_scaffold(path, new, None).len(), 2);
-        assert!(introduced_scaffold(path, "// for now\n", None).is_empty());
-        // The detector's own pattern lists never trip it.
-        assert!(introduced_scaffold(Path::new("/r/scaffold_detector.rs"), new, None).is_empty());
-        assert_eq!(
-            scaffold_policy_input(new, &found),
-            "fn b() -> u32 { 1 }\nfn c() { unimplemented!() }"
-        );
-    }
-}

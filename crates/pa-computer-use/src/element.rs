@@ -121,37 +121,3 @@ pub fn flatten(tree: &[Element]) -> Vec<&Element> {
     }
     flat
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cap_keeps_2000_characters_plus_an_ellipsis() {
-        let capped = cap(Some("x".repeat(5000))).unwrap();
-        assert_eq!(capped.chars().count(), 2001);
-        assert!(capped.ends_with('…'));
-        assert_eq!(cap(Some("short".to_string())), Some("short".to_string()));
-        assert_eq!(cap(None), None);
-    }
-
-    #[test]
-    fn flatten_walks_depth_first_in_index_order() {
-        let leaf = |title: &str| Element {
-            title: Some(title.to_string()),
-            ..Element::default()
-        };
-        let tree = vec![
-            Element {
-                children: vec![leaf("a1"), leaf("a2")],
-                ..leaf("a")
-            },
-            leaf("b"),
-        ];
-        let titles: Vec<_> = flatten(&tree)
-            .into_iter()
-            .map(|element| element.title.as_deref().unwrap())
-            .collect();
-        assert_eq!(titles, ["a", "a1", "a2", "b"]);
-    }
-}

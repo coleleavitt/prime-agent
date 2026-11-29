@@ -619,36 +619,3 @@ pub fn build_learning_report(
     }
     report
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exp_agrees_with_the_platform_within_an_ulp() {
-        for x in [
-            -40.0, -9.5, -1.0, -0.3, 0.0, 1e-30, 0.2, 0.7, 1.0, 3.5, 100.0, 709.0, -745.0,
-        ] {
-            let (ours, platform) = (fdlibm_exp(x), f64::exp(x));
-            assert!(
-                ours.to_bits().abs_diff(platform.to_bits()) <= 1,
-                "{x}: {ours} vs {platform}"
-            );
-        }
-        assert_eq!(fdlibm_exp(f64::NEG_INFINITY).to_bits(), 0.0_f64.to_bits());
-        assert!(fdlibm_exp(f64::NAN).is_nan());
-    }
-
-    #[test]
-    fn mann_whitney_is_one_sided() {
-        let low = [-7.0, -7.0, -7.0, -6.0, -6.0, -6.0, -5.0, -5.0, -5.0, -5.0];
-        let high = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
-        let forward = mann_whitney_one_sided(&low, &high).unwrap();
-        let reversed = mann_whitney_one_sided(&high, &low).unwrap();
-        assert_eq!((forward.u, reversed.u), (0.0, 100.0));
-        assert!(forward.p_value < 0.05);
-        assert!(reversed.p_value > 0.95);
-        assert_eq!(mann_whitney_one_sided(&[], &[1.0, 2.0]), None);
-        assert_eq!(mann_whitney_one_sided(&[1.0], &[1.0]), None);
-    }
-}

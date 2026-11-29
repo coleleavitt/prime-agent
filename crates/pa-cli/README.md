@@ -31,10 +31,9 @@ changed) from a detached thread, so the launch never waits on delivery.
 The headless print/json modes (`print_runtime.rs`) are wiring over
 pa-core's daemonless print runtime (`pa_core::session_engine::headless`,
 `pa_core::session_engine::rlm_in_process` inline host): this crate selects and
-leases the session, assembles every engine (`build_engine`, the root's and, through
+leases the session, assembles every engine (`build_headless_engine_with`, the root's and, through
 the `InlineChildEngineBuilder` seam, each inline child's: provider target, settings,
-MCP manager, telemetry, over pa-core's headless model selection and image routing; `print_runtime/faux.rs` is the
-`PRIME_AGENT_FAUX_SCRIPT` verification build), converts the autonomous CLI flags,
+MCP manager, telemetry, over pa-core's headless model selection and image routing), converts the autonomous CLI flags,
 prints the session header, the json event stream (the `EventSink` it hands pa-core is
 stdout) and the auth notices, and renders the terminal selection to
 stdout/stderr/exit code (mirroring modes/print-mode.ts). pa-core's `PrintRun` owns the
@@ -49,8 +48,7 @@ the slim `assistantMessageEvent` (the daemon wire drops the nested
 the first-turn boundary, the compaction `compaction_start`/`compaction_end`
 pairs with their durable outcome rows, the `goal_update`/`session_action_update`
 frames of the goal loop, and the refinement rows with
-`refine_complete`/`refine_failed`. Verifiers: the `print_runtime_e2e`,
-`print_inline_subagents_e2e` and `eval_composition_e2e` rows.
+`refine_complete`/`refine_failed`.
 
 ## Daemon client
 The daemon-backed public commands (`list`, `stop`, `rename`, `send`, `schedule`) talk to the
@@ -66,7 +64,7 @@ the compiled-in version as the fallback), `prime-agent-runtime/` (the kernel
 sidecar), `skills/`, and `docs/`. `scripts/package_release.py` (`make package`)
 assembles, validates, version-pins, hashes, and tars it; the hidden
 `--prime-agent-bootstrap` flag is the installer handoff that pre-bootstraps the
-kernel venv. Verifier: `tests/packaged_layout_e2e.rs`.
+kernel venv.
 
 A binary without that layout (`cargo install`, `cargo run`) carries the
 runtime and skills it was built from: `pa-core`'s `build.rs` embeds
@@ -82,12 +80,9 @@ overrides.
 The discovery commands (`status`, `doctor [--fix]`, `shutdown [--force]`, TS
 `cli/daemon-ps.ts`) live in the crate-private `daemon_discovery` module: an OS census of
 listening unix sockets owned by product processes, a socket-dir sweep, probing/classifying
-each discovered daemon, and the reap/shutdown planners and executors. Containment is part of
-the contract: every scan, probe, and stop is scoped to an explicit `DaemonStateRoot`
-(the env-resolved current root for the CLI); under a test harness a never-touch list also
-refuses this machine's live daemon dirs, while the shipped binary always manages its own
-default socket dir. All e2e daemons live in
-test-created fixture directories only.
+each discovered daemon, and the reap/shutdown planners and executors. Every scan, probe, and stop is scoped to an explicit `DaemonStateRoot`
+(the env-resolved current root for the CLI); the binary always manages its own
+default socket dir.
 
 ## Update flow (staged activation)
 

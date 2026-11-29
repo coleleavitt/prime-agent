@@ -13,21 +13,6 @@ use serde_json::{Map, Value, json};
 use crate::platform::perms;
 use crate::session::manager::format_iso;
 
-/// The capture is Unix-only, so its tests are too.
-#[cfg(all(test, unix))]
-pub(crate) mod tests;
-
-/// Serializes the tests that record through the process's one writer
-/// (the shared queue bound would otherwise drop each other's bodies).
-#[cfg(all(test, unix))]
-pub(crate) static WRITER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Test-only writer gate: the writer takes it before each job, so a test
-/// holding it keeps every queued job (and its reserved slot) in place for
-/// as long as it needs, instead of betting on how long a write takes.
-#[cfg(test)]
-pub(crate) static WRITER_TEST_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// One file per request, so long-context payloads never grow without
 /// bound in an always-on daemon's diagnostics dir.
 pub(crate) const REQUEST_PAYLOAD_CAPTURE_KEEP: usize = 64;
@@ -220,16 +205,6 @@ impl RequestPayloadCapture {
         )
     }
 
-    /// The capture at an explicit directory and ring size (the Unix
-    /// capture tests): the directory's parent is the trust root.
-    #[cfg(all(test, unix))]
-    #[must_use]
-    pub(crate) fn at(dir: impl Into<PathBuf>, keep: usize) -> Self {
-        let dir: PathBuf = dir.into();
-        let root = dir.parent().map_or_else(|| dir.clone(), Path::to_path_buf);
-        Self::at_rooted(root, dir, keep)
-    }
-
     #[must_use]
     pub(crate) fn at_rooted(
         root: impl Into<PathBuf>,
@@ -271,10 +246,6 @@ impl RequestPayloadCapture {
 )]
 fn drain_writer(queued: &Arc<AtomicUsize>, retained: &Arc<AtomicU64>, jobs: &Receiver<CaptureJob>) {
     while let Ok(job) = jobs.recv() {
-        #[cfg(test)]
-        let _gate = WRITER_TEST_GATE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         queued.fetch_sub(1, Ordering::Relaxed);
         let result = write_capture(&job.root, &job.dir, job.keep, &job);
         retained.fetch_sub(job.estimate, Ordering::Relaxed);

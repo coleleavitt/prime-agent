@@ -7,7 +7,7 @@
 //! capture (files older than 24 hours go, at most the 20 most recent stay),
 //! and every written PNG is read back through the verified descriptor.
 
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -45,21 +45,11 @@ pub fn capture_dir(agent_dir: &Path) -> PathBuf {
     agent_dir.join("tmp").join("computer-use")
 }
 
-/// The mode change (`fchmod`); a seam so tests can make it fail.
-type Chmod = fn(BorrowedFd<'_>, Mode) -> rustix::io::Result<()>;
-
-fn fchmod(fd: BorrowedFd<'_>, mode: Mode) -> rustix::io::Result<()> {
-    rustix::fs::fchmod(fd, mode)
-}
-
 /// Where captures go, and the home the no-follow chain starts from.
 #[derive(Debug, Clone)]
 pub(crate) struct CaptureDir {
     dir: PathBuf,
     home: PathBuf,
-    chmod: Chmod,
-    #[cfg(test)]
-    fixed_name: Option<String>,
 }
 
 impl CaptureDir {
@@ -72,33 +62,7 @@ impl CaptureDir {
     }
 
     pub(crate) fn new(dir: PathBuf, home: PathBuf) -> Self {
-        Self {
-            dir,
-            home,
-            chmod: fchmod,
-            #[cfg(test)]
-            fixed_name: None,
-        }
-    }
-
-    /// Replace the mode change (a failing one: privacy is best-effort).
-    #[cfg(test)]
-    pub(crate) fn with_chmod(mut self, chmod: Chmod) -> Self {
-        self.chmod = chmod;
-        self
-    }
-
-    /// Name the next capture `name` instead of a random one (tests plant
-    /// files at the exact target).
-    #[cfg(test)]
-    pub(crate) fn with_fixed_name(mut self, name: &str) -> Self {
-        self.fixed_name = Some(name.to_string());
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn path(&self) -> &Path {
-        &self.dir
+        Self { dir, home }
     }
 
     /// Refuse a directory that is, or below the home contains, a symlink;
@@ -145,14 +109,14 @@ impl CaptureDir {
                 ))
             })?;
             let fd = rustix::fs::open(&self.dir, directory, Mode::empty()).map_err(unavailable)?;
-            let _ = (self.chmod)(fd.as_fd(), Mode::from_raw_mode(0o700));
+            let _ = rustix::fs::fchmod(fd.as_fd(), Mode::from_raw_mode(0o700));
             return Ok(fd);
         };
         let mut fd = rustix::fs::open(&self.home, directory, Mode::empty()).map_err(unavailable)?;
         for component in below_home.components() {
             fd = open_component(&fd, component.as_os_str())?;
         }
-        let _ = (self.chmod)(fd.as_fd(), Mode::from_raw_mode(0o700));
+        let _ = rustix::fs::fchmod(fd.as_fd(), Mode::from_raw_mode(0o700));
         Ok(fd)
     }
 }
@@ -195,13 +159,6 @@ impl OpenCaptureDir<'_> {
     /// A fresh capture target: a random `<uuid>.png`, refused when something
     /// that is not a regular file already sits there.
     pub(crate) fn new_target(&self) -> Result<(String, PathBuf)> {
-        #[cfg(test)]
-        let name = self
-            .dir
-            .fixed_name
-            .clone()
-            .unwrap_or_else(|| format!("{}.png", uuid::Uuid::new_v4()));
-        #[cfg(not(test))]
         let name = format!("{}.png", uuid::Uuid::new_v4());
         match rustix::fs::statat(&self.fd, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Err(Errno::NOENT) => {}
@@ -225,7 +182,7 @@ impl OpenCaptureDir<'_> {
             let regular = rustix::fs::fstat(&file)
                 .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile);
             if regular {
-                let _ = (self.dir.chmod)(file.as_fd(), Mode::from_raw_mode(0o600));
+                let _ = rustix::fs::fchmod(file.as_fd(), Mode::from_raw_mode(0o600));
             }
         }
     }
@@ -317,6 +274,3 @@ impl OpenCaptureDir<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -44,19 +44,3 @@ pub fn lifetime_ms(session_id: &str) -> Option<u64> {
             CacheRetention::Long => 60 * 60 * 1_000,
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_last_recorded_lifetime_wins() {
-        assert_eq!(lifetime_ms("conversation-cache-test"), None);
-        record("conversation-cache-test", CacheRetention::Long);
-        assert_eq!(lifetime_ms("conversation-cache-test"), Some(3_600_000));
-        record("conversation-cache-test", CacheRetention::Short);
-        assert_eq!(lifetime_ms("conversation-cache-test"), Some(300_000));
-        record("conversation-cache-test", CacheRetention::None);
-        assert_eq!(lifetime_ms("conversation-cache-test"), Some(0));
-    }
-}

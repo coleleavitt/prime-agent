@@ -609,8 +609,7 @@ Sizes: S under 150 lines, M 150-500, L over 500. Each item keeps the kernel-as-t
    files, messages from agents are not user approval) plus the kernel surface the child needs, and
    drop root-only doctrine (goals, heartbeats, refinement, progress-update rules).
    - Files: `crates/pa-core/src/prompts/system_prompt.rs` (`system_prompt_breakdown`,
-     `session_role_section`), a new `prompts/layers/child.md`, the golden prompt test
-     (`tests/golden_system_prompt.rs`), `tests/prompt_guards.rs`.
+     `session_role_section`), a new `prompts/layers/child.md`.
    - Size: M. The largest quality gain per line. Measure the token drop with `/prompt`.
 2. **The final message is the result.** Make the settle's final answer the default delivery (it
    already rides `get_state includeSettlement`). Stop telling children to `agent_message.send` their
@@ -623,8 +622,7 @@ Sizes: S under 150 lines, M 150-500, L over 500. Each item keeps the kernel-as-t
    Agent description: when to use, when not, briefing a fresh agent, "never delegate
    understanding", don't peek or race, trust but verify, parallel spawns in one cell, the
    hypothesis-confirmation warning.
-   - Files: `crates/pa-core/src/prompts/layers/core.md` (Subagents), `usage.md:17,29-35`, golden
-     prompt.
+   - Files: `crates/pa-core/src/prompts/layers/core.md` (Subagents), `usage.md:17,29-35`.
    - Size: S (about 60 lines of prose).
 4. **Built-in agent types.** Ship `general-purpose`, `explore` (read-only by instruction: the policy gate
    cannot refuse writes made from Python, so the scope is advisory; it may run on a cheaper model

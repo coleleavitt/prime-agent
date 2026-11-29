@@ -338,9 +338,8 @@ pub fn parse_cloud_message(frame: &str) -> Result<CloudMessage, String> {
     // `JSON.parse`); an integral JS number above 2^64 - 2^11 has no `u64`
     // home, so the typed parse reports it there with the stable
     // `js_number` domain message (the corpus records the TS side
-    // accepting such frames under `divergentParses`, and the golden test
-    // pins the exact Rust rejection — the value is never saturated or
-    // wrapped).
+    // accepting such frames under `divergentParses`; the value is never
+    // saturated or wrapped).
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 

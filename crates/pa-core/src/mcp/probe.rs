@@ -20,19 +20,12 @@ pub type ProbeOutcome = Result<usize, &'static str>;
 /// The per-request timeout (TS default).
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 
-/// The verification probe seam: hosts inject a fake in tests; the product path uses
-/// [`ReqwestMcpProbe`]..
-pub trait McpEndpointProbeImpl: Send + Sync {
-    fn probe_dyn(
-        &self,
-        url: &str,
-        token: &str,
-    ) -> futures::future::BoxFuture<'static, ProbeOutcome>;
-}
-
-/// The dyn-compatible object form the manager holds.
+/// The verification probe: a real streamable-HTTP handshake.
 #[derive(Clone)]
-pub struct McpEndpointProbe(std::sync::Arc<dyn McpEndpointProbeImpl>);
+pub struct McpEndpointProbe {
+    client: reqwest::Client,
+    timeout: Duration,
+}
 
 impl std::fmt::Debug for McpEndpointProbe {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -40,25 +33,7 @@ impl std::fmt::Debug for McpEndpointProbe {
     }
 }
 
-impl McpEndpointProbe {
-    pub fn new(probe: std::sync::Arc<dyn McpEndpointProbeImpl>) -> Self {
-        Self(probe)
-    }
-
-    /// Verify one endpoint with the bearer `token` (empty = no Authorization header).
-    /// A completed initialize + tools/list returns the first page's tool count.
-    pub async fn probe(&self, url: &str, token: &str) -> ProbeOutcome {
-        self.0.probe_dyn(url, token).await
-    }
-}
-
-/// The real handshake probe.
-pub struct ReqwestMcpProbe {
-    client: reqwest::Client,
-    timeout: Duration,
-}
-
-impl Default for ReqwestMcpProbe {
+impl Default for McpEndpointProbe {
     fn default() -> Self {
         Self {
             client: pa_ai::utils::tls::http_client_builder()
@@ -71,17 +46,11 @@ impl Default for ReqwestMcpProbe {
     }
 }
 
-impl McpEndpointProbeImpl for ReqwestMcpProbe {
-    fn probe_dyn(
-        &self,
-        url: &str,
-        token: &str,
-    ) -> futures::future::BoxFuture<'static, ProbeOutcome> {
-        let client = self.client.clone();
-        let timeout = self.timeout;
-        let url = url.to_string();
-        let token = token.to_string();
-        Box::pin(async move { probe_endpoint(&client, &url, &token, timeout).await })
+impl McpEndpointProbe {
+    /// Verify one endpoint with the bearer `token` (empty = no Authorization header).
+    /// A completed initialize + tools/list returns the first page's tool count.
+    pub async fn probe(&self, url: &str, token: &str) -> ProbeOutcome {
+        probe_endpoint(&self.client, url, token, self.timeout).await
     }
 }
 

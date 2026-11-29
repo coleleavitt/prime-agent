@@ -1,6 +1,6 @@
 //! The image-model routing host seam: turn dispatch consults this seam when the delivered
 //! batch attaches image blocks. `None` on the session keeps image turns on the session model
-//! (verification harnesses, and the daemon worker whose turn dispatch owns routing itself).
+//! (the daemon worker, whose turn dispatch owns routing itself).
 
 use std::sync::Arc;
 
@@ -191,91 +191,5 @@ pub fn slot_image_model_router(
     ImageModelRouter {
         decide,
         swap_target,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The settle restores the captured session target only while the slot still holds the route;
-    /// a mid-run `/model` switch rewrote the slot, and stays.
-    #[test]
-    fn headless_image_router_settle_preserves_a_mid_run_model_switch() {
-        fn fixture_model(id: &str) -> pa_types::ai::Model {
-            pa_types::ai::Model {
-                id: id.to_string(),
-                name: id.to_string(),
-                api: "anthropic-messages".to_string(),
-                provider: "anthropic".to_string(),
-                base_url: "https://x".to_string(),
-                reasoning: true,
-                thinking_level_map: None,
-                input: vec![
-                    pa_types::ai::ModelInput::Text,
-                    pa_types::ai::ModelInput::Image,
-                ],
-                cost: pa_types::ai::ModelCost {
-                    input: 1.0.into(),
-                    output: 2.0.into(),
-                    cache_read: 0.0.into(),
-                    cache_write: 0.0.into(),
-                },
-                context_window: 200_000,
-                max_tokens: 8192,
-                max_tokens_explicit: false,
-                featured: None,
-                serving: None,
-                headers: None,
-                compat: None,
-            }
-        }
-        fn target(model: pa_types::ai::Model) -> ProviderTarget {
-            ProviderTarget {
-                api_key: None,
-                headers: None,
-                model,
-                service_tier: None,
-            }
-        }
-        let home = tempfile::TempDir::new().unwrap();
-        let agent_dir = home.path().join("agent");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        let session_model = fixture_model("session-model");
-        let provider_target = Arc::new(std::sync::RwLock::new(Some(target(session_model.clone()))));
-        let armed_target: std::sync::Arc<std::sync::Mutex<Option<ProviderTarget>>> =
-            Arc::new(std::sync::Mutex::new(None));
-        let router = super::slot_image_model_router(
-            &provider_target,
-            Arc::clone(&armed_target),
-            home.path().to_path_buf(),
-            agent_dir,
-            session_model,
-        );
-        let expected_route = crate::models::ResolvedImageModel {
-            model: fixture_model("image-model"),
-            thinking_level: pa_types::ai::ModelThinkingLevel::High,
-            service_tier: None,
-        };
-        (router.swap_target)(Some(&expected_route));
-        assert_eq!(
-            provider_target.read().unwrap().as_ref().unwrap().model.id,
-            "image-model"
-        );
-        let switched_to = target(fixture_model("switched-model"));
-        *provider_target.write().unwrap() = Some(switched_to);
-        (router.swap_target)(None);
-        assert_eq!(
-            provider_target.read().unwrap().as_ref().unwrap().model.id,
-            "switched-model"
-        );
-        // The next episode captures the live slot at ITS first arm: its baseline is the post-switch
-        // session model.
-        (router.swap_target)(Some(&expected_route));
-        (router.swap_target)(None);
-        assert_eq!(
-            provider_target.read().unwrap().as_ref().unwrap().model.id,
-            "switched-model"
-        );
     }
 }

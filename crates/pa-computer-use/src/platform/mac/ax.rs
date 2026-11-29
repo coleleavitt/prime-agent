@@ -1,15 +1,15 @@
-//! The macOS accessibility reads over the raw AX seam ([`Ax`]).
+//! The macOS accessibility reads over the raw AX calls ([`SysAx`]).
 //!
 //! Everything the skill's `ax.py` decided lives here, platform-independent:
 //! the bounded walk of the focused window, the per-element description with
 //! its secure-field rules, the fail-closed live focus and field reads, and
-//! the settle fingerprint. [`Ax`] is only the attribute transport, so the
-//! test doubles below it exercise every rule on any host.
+//! the settle fingerprint. [`SysAx`] is only the attribute transport.
 
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use super::sys::{AxNode, SysAx};
 use crate::element::{Element, MAX_ACTIONS, MAX_DEPTH, MAX_ELEMENTS, Observation, Pair, Rect, cap};
 use crate::error::{ComputerUseError, Result, head, unsupported};
 use crate::platform::Fingerprint;
@@ -93,44 +93,6 @@ impl<N> AxValue<N> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AxError(pub i32);
 
-/// The raw accessibility transport (`AXUIElement*` calls).
-pub(crate) trait Ax: Send + Sync {
-    /// One element reference.
-    type Node: Clone + Send + Sync + 'static;
-
-    /// The application element of `pid`; `None` for a pid the API cannot address.
-    fn application(&self, pid: i64) -> Option<Self::Node>;
-    /// Bound every call through `node` (the timeout is per reference).
-    fn set_timeout(&self, node: &Self::Node, timeout: Duration);
-    fn copy(
-        &self,
-        node: &Self::Node,
-        attribute: &str,
-    ) -> std::result::Result<AxValue<Self::Node>, AxError>;
-    fn action_names(&self, node: &Self::Node) -> std::result::Result<Vec<String>, AxError>;
-    fn perform(&self, node: &Self::Node, action: &str) -> std::result::Result<(), AxError>;
-    fn is_settable(&self, node: &Self::Node, attribute: &str)
-    -> std::result::Result<bool, AxError>;
-    fn set_string(
-        &self,
-        node: &Self::Node,
-        attribute: &str,
-        value: &str,
-    ) -> std::result::Result<(), AxError>;
-    /// Write a `CFRange` attribute.
-    fn set_range(
-        &self,
-        node: &Self::Node,
-        attribute: &str,
-        location: usize,
-        length: usize,
-    ) -> std::result::Result<(), AxError>;
-    /// The very same reference (Python's `is`).
-    fn identical(&self, left: &Self::Node, right: &Self::Node) -> bool;
-    /// The same element (`CFEqual`).
-    fn equal(&self, left: &Self::Node, right: &Self::Node) -> bool;
-}
-
 /// The time left before `deadline`, capped at the messaging timeout and
 /// floored at [`MIN_READ`].
 fn remaining(deadline: Instant) -> Duration {
@@ -139,20 +101,20 @@ fn remaining(deadline: Instant) -> Duration {
         .clamp(MIN_READ, MESSAGING_TIMEOUT)
 }
 
-/// The accessibility rules over one [`Ax`] transport.
-pub(crate) struct Accessibility<X: Ax> {
-    pub(crate) ax: X,
+/// The accessibility rules over the live AX API.
+pub(crate) struct Accessibility {
+    pub(crate) ax: SysAx,
 }
 
-impl<X: Ax> Accessibility<X> {
+impl Accessibility {
     /// Copy one attribute under the per-reference timeout; `None` on any
     /// AX error and for a null value.
     fn copy_value(
         &self,
-        node: &X::Node,
+        node: &AxNode,
         attribute: &str,
         timeout: Option<Duration>,
-    ) -> Option<AxValue<X::Node>> {
+    ) -> Option<AxValue<AxNode>> {
         self.ax
             .set_timeout(node, timeout.unwrap_or(MESSAGING_TIMEOUT));
         match self.ax.copy(node, attribute) {
@@ -163,7 +125,7 @@ impl<X: Ax> Accessibility<X> {
 
     fn copy_text(
         &self,
-        node: &X::Node,
+        node: &AxNode,
         attribute: &str,
         timeout: Option<Duration>,
     ) -> Option<String> {
@@ -175,7 +137,7 @@ impl<X: Ax> Accessibility<X> {
     /// read of no value: security-relevant reads fail closed on the former.
     fn read_attribute(
         &self,
-        node: &X::Node,
+        node: &AxNode,
         attribute: &str,
         timeout: Option<Duration>,
     ) -> (bool, Option<String>) {
@@ -196,7 +158,7 @@ impl<X: Ax> Accessibility<X> {
         &self,
         pid: i64,
         server_rect: impl Fn(i64) -> Option<Rect>,
-    ) -> Observation<X::Node> {
+    ) -> Observation<AxNode> {
         let Some(app) = self.ax.application(pid) else {
             return Observation::empty();
         };
@@ -244,10 +206,10 @@ impl<X: Ax> Accessibility<X> {
     /// the depth cap and the element cap each stop the walk as a truncation.
     fn walk(
         &self,
-        parent: &X::Node,
+        parent: &AxNode,
         depth: usize,
         siblings: &mut Vec<Element>,
-        walk: &mut Walk<X::Node>,
+        walk: &mut Walk<AxNode>,
     ) {
         if Instant::now() > walk.deadline {
             walk.stopped = true;
@@ -288,7 +250,7 @@ impl<X: Ax> Accessibility<X> {
     /// One element's contract attributes, each string capped. A text field
     /// whose subrole cannot be read is treated as secure and its value is
     /// never read: an unreadable secure state fails closed.
-    pub(crate) fn describe(&self, node: &X::Node, timeout: Option<Duration>) -> Element {
+    pub(crate) fn describe(&self, node: &AxNode, timeout: Option<Duration>) -> Element {
         let role = cap(self.copy_text(node, "AXRole", timeout));
         let (subrole_ok, subrole) = self.read_attribute(node, "AXSubrole", timeout);
         let mut subrole = cap(subrole);
@@ -319,7 +281,7 @@ impl<X: Ax> Accessibility<X> {
     }
 
     /// The element's first [`MAX_ACTIONS`] action names, capped; none on an AX error.
-    pub(crate) fn actions(&self, node: &X::Node, timeout: Option<Duration>) -> Vec<String> {
+    pub(crate) fn actions(&self, node: &AxNode, timeout: Option<Duration>) -> Vec<String> {
         self.ax
             .set_timeout(node, timeout.unwrap_or(MESSAGING_TIMEOUT));
         self.ax
@@ -334,7 +296,7 @@ impl<X: Ax> Accessibility<X> {
             .unwrap_or_default()
     }
 
-    fn window_rect(&self, window: &X::Node, timeout: Option<Duration>) -> Option<Rect> {
+    fn window_rect(&self, window: &AxNode, timeout: Option<Duration>) -> Option<Rect> {
         let (x, y) = self.copy_value(window, "AXPosition", timeout)?.pair()?;
         let (width, height) = self.copy_value(window, "AXSize", timeout)?.pair()?;
         Some(Rect::new(x, y, width, height))
@@ -342,8 +304,8 @@ impl<X: Ax> Accessibility<X> {
 
     fn focused_index(
         &self,
-        app: &X::Node,
-        refs: &[X::Node],
+        app: &AxNode,
+        refs: &[AxNode],
         timeout: Option<Duration>,
     ) -> Option<usize> {
         let Some(AxValue::Element(focused)) = self.copy_value(app, "AXFocusedUIElement", timeout)
@@ -356,7 +318,7 @@ impl<X: Ax> Accessibility<X> {
 
     /// The live role and subrole of `node` as a secure verdict; `None` when
     /// either read fails.
-    fn secure_by_role(&self, node: &X::Node, timeout: Option<Duration>) -> Option<bool> {
+    fn secure_by_role(&self, node: &AxNode, timeout: Option<Duration>) -> Option<bool> {
         let (role_ok, role) = self.read_attribute(node, "AXRole", timeout);
         let (subrole_ok, subrole) = self.read_attribute(node, "AXSubrole", timeout);
         (role_ok && subrole_ok).then(|| is_secure_field(role.as_deref(), subrole.as_deref()))
@@ -379,7 +341,7 @@ impl<X: Ax> Accessibility<X> {
     /// Whether one live element is a secure field now (an element that
     /// turned into a password field after the snapshot is still refused);
     /// `None` when its state cannot be read.
-    pub(crate) fn live_is_secure(&self, node: &X::Node) -> Option<bool> {
+    pub(crate) fn live_is_secure(&self, node: &AxNode) -> Option<bool> {
         self.secure_by_role(node, None)
     }
 
@@ -434,21 +396,21 @@ impl<X: Ax> Accessibility<X> {
     }
 
     /// One live element's current (role, title).
-    pub(crate) fn live_fingerprint(&self, node: &X::Node) -> (Option<String>, Option<String>) {
+    pub(crate) fn live_fingerprint(&self, node: &AxNode) -> (Option<String>, Option<String>) {
         (
             self.copy_text(node, "AXRole", None),
             self.copy_text(node, "AXTitle", None),
         )
     }
 
-    pub(crate) fn current_value(&self, node: &X::Node) -> Option<String> {
+    pub(crate) fn current_value(&self, node: &AxNode) -> Option<String> {
         self.copy_text(node, "AXValue", None)
     }
 
     /// # Errors
     ///
     /// `ACTION_UNSUPPORTED` naming the AX error.
-    pub(crate) fn perform(&self, node: &X::Node, action: &str) -> Result<()> {
+    pub(crate) fn perform(&self, node: &AxNode, action: &str) -> Result<()> {
         self.ax.set_timeout(node, MESSAGING_TIMEOUT);
         self.ax.perform(node, action).map_err(|AxError(code)| {
             unsupported(format!(
@@ -458,7 +420,7 @@ impl<X: Ax> Accessibility<X> {
         })
     }
 
-    pub(crate) fn is_settable(&self, node: &X::Node, attribute: &str) -> bool {
+    pub(crate) fn is_settable(&self, node: &AxNode, attribute: &str) -> bool {
         self.ax.set_timeout(node, MESSAGING_TIMEOUT);
         self.ax.is_settable(node, attribute).unwrap_or(false)
     }
@@ -466,7 +428,7 @@ impl<X: Ax> Accessibility<X> {
     /// # Errors
     ///
     /// `ACTION_UNSUPPORTED` naming the AX error.
-    pub(crate) fn set_value(&self, node: &X::Node, value: &str) -> Result<()> {
+    pub(crate) fn set_value(&self, node: &AxNode, value: &str) -> Result<()> {
         self.ax.set_timeout(node, MESSAGING_TIMEOUT);
         self.ax
             .set_string(node, "AXValue", value)
@@ -481,12 +443,7 @@ impl<X: Ax> Accessibility<X> {
     /// # Errors
     ///
     /// `ACTION_UNSUPPORTED` naming the AX error.
-    pub(crate) fn select_range(
-        &self,
-        node: &X::Node,
-        location: usize,
-        length: usize,
-    ) -> Result<()> {
+    pub(crate) fn select_range(&self, node: &AxNode, location: usize, length: usize) -> Result<()> {
         self.ax.set_timeout(node, MESSAGING_TIMEOUT);
         self.ax
             .set_range(node, "AXSelectedTextRange", location, length)
@@ -496,27 +453,6 @@ impl<X: Ax> Accessibility<X> {
                 ))
                 .with_details(json!({"location": location, "length": length}))
             })
-    }
-}
-
-#[cfg(test)]
-impl<X: Ax> Accessibility<X> {
-    /// Walk below `root` against `deadline`: the tree, the refs, and
-    /// whether a bound stopped the walk.
-    pub(crate) fn walk_until(
-        &self,
-        root: &X::Node,
-        deadline: Instant,
-    ) -> (Vec<Element>, Vec<X::Node>, bool) {
-        let mut walk = Walk {
-            refs: Vec::new(),
-            ancestors: Vec::new(),
-            deadline,
-            stopped: false,
-        };
-        let mut tree = Vec::new();
-        self.walk(root, 1, &mut tree, &mut walk);
-        (tree, walk.refs, walk.stopped)
     }
 }
 

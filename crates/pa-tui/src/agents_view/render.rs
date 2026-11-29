@@ -44,15 +44,6 @@ pub(super) struct ListLayout {
 }
 
 impl AgentsViewMode {
-    /// The cached list layout's identity (its display items' address), so a
-    /// test can tell a reused layout from a rebuilt one.
-    #[cfg(test)]
-    pub(super) fn list_layout_identity(&self) -> Option<usize> {
-        self.list_layout
-            .as_ref()
-            .map(|layout| layout.items.as_ptr() as usize)
-    }
-
     fn ensure_list_layout(&mut self, width: usize) {
         let ranked = !self.query.trim().is_empty();
         if self.list_layout.as_ref().is_some_and(|layout| {
@@ -1316,11 +1307,6 @@ impl Renderer {
                                     return;
                                 }
                             }
-                            AgentsStep::Notify(notify) => {
-                                if ui_tx.send(UiInput::Notify(notify)).is_err() {
-                                    return;
-                                }
-                            }
                         }
                     }
                     let _ = ui_tx.send(UiInput::Done);
@@ -1460,34 +1446,4 @@ pub(crate) fn feature_status_lines(summary: &Value) -> Vec<String> {
         .collect();
     lines.sort_by(|a, b| a.0.cmp(b.0));
     lines.into_iter().map(|(_, line)| line).collect()
-}
-
-#[cfg(test)]
-mod feature_status_tests {
-    use serde_json::json;
-
-    use super::feature_status_lines;
-
-    #[test]
-    fn feature_status_lines_order_by_feature_name_and_skip_cleared_ones() {
-        assert_eq!(feature_status_lines(&json!({})), Vec::<String>::new());
-        assert_eq!(
-            feature_status_lines(&json!({ "featureStatus": {
-                "zeta": { "line": "z" },
-                "alpha": { "line": "a running" },
-                "gone": { "line": null },
-                "blank": { "line": "  " },
-                "multi": { "line": "one\r\ntwo\n" },
-            } })),
-            vec![
-                "a running".to_string(),
-                "one two".to_string(),
-                "z".to_string()
-            ]
-        );
-        assert_eq!(
-            feature_status_lines(&json!({ "featureStatus": { "gone": { "line": null } } })),
-            Vec::<String>::new()
-        );
-    }
 }

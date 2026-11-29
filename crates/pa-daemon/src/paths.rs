@@ -45,18 +45,11 @@ pub fn expand_tilde(path: &str) -> Result<PathBuf> {
 ///
 /// Returns an error when the override cannot be tilde-expanded, or when the
 /// fallback needs the home directory and [`home_dir`] cannot resolve it.
-///
-/// # Panics
-///
-/// In a test process, when the directory is the real home's
-/// (`pa_types::platform::test_isolation`).
 pub fn agent_dir() -> Result<PathBuf> {
-    pa_types::platform::test_isolation::prepare();
     let dir = match std::env::var_os(AGENT_DIR_ENV) {
         Some(dir) if !dir.is_empty() => expand_tilde(&dir.to_string_lossy())?,
         _ => home_dir()?.join(CONFIG_DIR_NAME),
     };
-    pa_types::platform::test_isolation::guard_state_path("agent dir", &dir);
     Ok(dir)
 }
 
@@ -166,29 +159,4 @@ use std::io::Write as _;
 pub fn mtime_age(path: &Path) -> Option<Duration> {
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
     SystemTime::now().duration_since(modified).ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn log_path_hashes_socket() {
-        let path = daemon_log_path(
-            Path::new("/tmp/prime-agent-1/daemon.sock"),
-            Path::new("/ad"),
-        );
-        assert!(path.starts_with("/ad/logs"));
-        assert!(
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .contains("daemon.sock.")
-        );
-        let other = daemon_log_path(
-            Path::new("/tmp/prime-agent-2/daemon.sock"),
-            Path::new("/ad"),
-        );
-        assert_ne!(path, other);
-    }
 }

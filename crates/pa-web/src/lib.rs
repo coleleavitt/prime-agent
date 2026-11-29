@@ -65,17 +65,6 @@ pub const ANSWER_MAX_TOKENS: u64 = 4_096;
 /// serve. `Auto` always has the keyless Camoufox backend, so it never fails.
 pub const NO_BACKEND_MESSAGE: &str = "web_search has no backend: ensure camoufox is installed (pip install camoufox[geoip] && camoufox fetch), or log in to Anthropic (/login anthropic) / set ANTHROPIC_API_KEY.";
 
-/// Per-build overrides (tests, embedders): fixed backends and fetch
-/// options in place of the configured ones.
-#[derive(Clone, Default)]
-pub struct WebOverrides {
-    pub fetch: Option<FetchOptions>,
-    /// Serve every search with this backend.
-    pub search_backend: Option<Arc<dyn SearchBackend>>,
-    /// Answer every fetch prompt with this model.
-    pub answer_model: Option<ResolvedModel>,
-}
-
 /// The HTTP clients, built on the first request (loading TLS roots stays
 /// off process startup).
 struct Clients {
@@ -88,7 +77,6 @@ type LazyClients = Arc<OnceLock<Result<Clients, String>>>;
 /// client for every session of the process.
 #[derive(Default)]
 pub struct WebFeature {
-    overrides: WebOverrides,
     clients: LazyClients,
 }
 
@@ -99,24 +87,14 @@ impl std::fmt::Debug for WebFeature {
 }
 
 impl WebFeature {
-    /// The product's feature.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// A feature with `overrides`.
-    #[must_use]
-    pub fn with_overrides(overrides: WebOverrides) -> Self {
-        Self {
-            overrides,
-            clients: LazyClients::default(),
-        }
-    }
 }
 
-fn build_clients(overrides: &WebOverrides) -> Result<Clients, String> {
-    let fetcher = Fetcher::new(overrides.fetch.clone().unwrap_or_default())?;
+fn build_clients() -> Result<Clients, String> {
+    let fetcher = Fetcher::new(FetchOptions::default())?;
     Ok(Clients {
         fetcher: Arc::new(fetcher),
     })
@@ -139,7 +117,6 @@ impl SessionFeature for WebFeature {
             session_model: (context.model.provider.clone(), context.model.id.clone()),
             telemetry: context.telemetry.clone(),
             clients: Arc::clone(&self.clients),
-            overrides: self.overrides.clone(),
         });
         let searcher = Arc::clone(&session);
         handlers.register(
@@ -170,7 +147,6 @@ struct SessionWeb {
     session_model: (String, String),
     telemetry: Option<FeatureTelemetry>,
     clients: LazyClients,
-    overrides: WebOverrides,
 }
 
 /// Pick the backend `settings` select. Reads the model registry: call it
@@ -232,7 +208,7 @@ fn duration_ms(duration: Duration) -> Value {
 impl SessionWeb {
     fn clients(&self) -> Result<&Clients, String> {
         self.clients
-            .get_or_init(|| build_clients(&self.overrides))
+            .get_or_init(build_clients)
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -249,9 +225,6 @@ impl SessionWeb {
     }
 
     async fn backend(&self) -> Result<Arc<dyn SearchBackend>, String> {
-        if let Some(backend) = &self.overrides.search_backend {
-            return Ok(Arc::clone(backend));
-        }
         let agent_dir = self.agent_dir.clone();
         let cwd = self.cwd.clone();
         let session_model = self.session_model.clone();
@@ -370,9 +343,6 @@ impl SessionWeb {
     }
 
     async fn answer_model(&self) -> Option<ResolvedModel> {
-        if let Some(model) = &self.overrides.answer_model {
-            return Some(model.clone());
-        }
         let agent_dir = self.agent_dir.clone();
         let cwd = self.cwd.clone();
         tokio::task::spawn_blocking(move || {

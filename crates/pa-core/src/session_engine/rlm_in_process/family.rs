@@ -178,8 +178,7 @@ pub struct InProcessFamilyController {
 
 impl InProcessFamilyController {
     /// Build one session's controller over its host (the handler
-    /// registration is the kernel path; embeddings and tests may drive
-    /// the controller directly).
+    /// registration is the kernel path).
     #[must_use]
     pub fn new(host: Arc<InProcessRlmHost>, served: FamilySelf) -> Arc<Self> {
         Arc::new(Self { host, served })

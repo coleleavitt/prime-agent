@@ -21,9 +21,7 @@ command at all.
 The crate is a port of the fork's TS `core/dream` (branch `perf/session-catalog-resume`). The
 recorded runs quoted below (run 2, run 3, the pool sweeps) were measured on the TS implementation.
 They carry over unchanged because the port is byte-compatible on the local path: one seed and one
-clock give the same trees, blobs, dreams logs and `result.json` as the TS product, which
-`crates/pa-dream/tests/golden.rs` checks against goldens the TS code produced on Node. The pinned
-numbers the TS tests held are pinned again in `crates/pa-dream/tests/improve.rs`.
+clock give the same trees, blobs, dreams logs and `result.json` as the TS product,.
 
 ## The three stages
 
@@ -78,8 +76,7 @@ nothing but is **charged as a probe**, because online it would have been one. `R
 
 Replay detects an improvement with the same `IMPROVE_EPS` as the online driver, so the `patience`
 rule fires on the same round online and in replay and the incumbent policy replays its own tree
-exactly (`online_and_replay_stop_on_the_same_round_around_improve_eps` in
-`crates/pa-dream/tests/replay_rollout.rs`). That is a structural guarantee, not an observation:
+exactly. That is a structural guarantee, not an observation:
 before the shared constant, the TS replay used a strict `>` and a tree with two scores within 1e-12
 could have stopped on a different round. A recorded tree containing such a near-tie replays
 differently once, under the shared rule.
@@ -155,9 +152,7 @@ V            = (1 − beta3) · q  +  beta3 · anytime  −  beta1 · cost  +  b
   grid policies eligible on that one tree. Deployed online it probed once per rollout and scored
   the uniform baseline. Under this rule the candidate is charged the whole budget (39 probes, 13
   rounds) on that tree, V 0.95 against the incumbent's raw 1.0295, it loses and the lever gap is 0;
-  the tree is `crates/pa-dream/tests/fixtures/autocorrelation-s7-i0-1789923274195.jsonl`, and
-  `run_3_reproduces_under_raw_terms` / `run_3_earns_no_stop_early_credit_on_a_single_tree` pin the
-  collapse and the fix. With the run-2 tree `autocorrelation-s7-i0-1789858196752` beside it (same
+  the tree is `autocorrelation-s7-i0-1789923274195`. With the run-2 tree `autocorrelation-s7-i0-1789858196752` beside it (same
   W, k1 13), run 3's other dreamed candidate {patience, beta 2} stops after round 3 on the run-3
   tree (4 probes, best at probe 1) but is charged the 8 probes and 5 rounds it still needed on the
   run-2 tree, where it ran the full 6 rounds: mean charge 10.5 probes / 5.5 rounds against its mean
@@ -225,9 +220,9 @@ span), both arms grew every tree with the initial policy, and the headline read 
 calls". Under the new form V is strictly decreasing in S at every round count, so "the same best
 for fewer probes" is a strict win.
 
-**Break-even numbers under this V** (`crates/pa-dream/tests/improve.rs` pins them). On the
-recorded fixtures (`crates/pa-dream/tests/fixtures/circle-packing-s7-i0-1789842143996.jsonl` and
-`circle-packing-s7-i1-1789842143996.jsonl`, circle-packing seed 7 rounds 1-2, W = 4, k1 = 12,
+**Break-even numbers under this V**. On the
+recorded trees (`circle-packing-s7-i0-1789842143996` and
+`circle-packing-s7-i1-1789842143996`, circle-packing seed 7 rounds 1-2, W = 4, k1 = 12,
 k2 = 24, `DEFAULT_OBJECTIVE`):
 
 - the exploring policy `1be99d403b0405a3` scores V 0.797390 (q 0.878487, anytime 0.708267, cost
@@ -391,9 +386,7 @@ bar, and a probation rollout that clears it can still be worse in expectation (t
 were measured on 40 seeds, not one). What the probation guarantees is that the run-3 shape — a
 one-probe policy scoring the baseline every rollout — costs at most one rollout before the
 incumbent is back, and that a revoked policy cannot be re-adopted by the same pool.
-`an_adoption_below_the_floor_is_reverted_revoked_and_logged` (`tests/dream_loop.rs`) and
-`a_dreamed_winner_on_probation_is_reverted_and_the_next_dreamer_is_told` (`tests/llm_loop.rs`)
-script it end to end: two incumbent trees whose best is the first probe hand {fixed-rounds, beta 1}
+In the scripted case, two incumbent trees whose best is the first probe hand {fixed-rounds, beta 1}
 the win with one evidence tree, its rollout falls below the floor, it is reverted, and its next
 proposal is `revoked`.
 
@@ -406,8 +399,7 @@ order-independent. A mutation (`mutate_policy`) flips the selection or stop rule
 gaussian and re-clamps. It never returns the current policy's id: a mutation that clamps back onto
 it is retried on `rng.fork("retry:<attempt>")` up to 8 times, then the selection rule is advanced
 deterministically. Because the replay-dead fields left the mutable set, the local path's candidate
-ids differ from releases before that change; the recorded trees are unaffected, only the tests
-that pinned candidate ids changed.
+ids differ from releases before that change; the recorded trees are unaffected.
 
 #### The dreams log
 
@@ -629,8 +621,7 @@ rollout-granular headline the card prints the exact one when the result carries 
     dream: target at probe <n> -> <x.xx>x fewer calls|not comparable|target not reached
 ```
 
-`every_cli_transcript_matches_the_ts_command` (`tests/golden.rs`) replays recorded TS transcripts
-of every subcommand, exit codes and stderr included, against `run_dream_command`.
+Every subcommand matches the TS command's transcript, exit codes and stderr included.
 
 ### Why the LLM flags are rejected
 

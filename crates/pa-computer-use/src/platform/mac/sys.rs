@@ -1,4 +1,4 @@
-//! The macOS system calls behind the backend's seams, through objc2:
+//! The macOS system calls behind the backend, through objc2:
 //! `HIServices` (AX), `AppKit` (workspace, pasteboard), `CoreGraphics`
 //! (events, the window list, the session, the screen-capture preflight)
 //! and Vision.
@@ -7,7 +7,7 @@
 //! Apple framework whose contract objc2 cannot check (out-parameters,
 //! extern statics, generic reinterpretations of CF collections); each
 //! carries its `SAFETY:` invariant. No decision is made here: the rules
-//! live in the parent module and in [`super::ax`], tested on every host.
+//! live in the parent module and in [`super::ax`].
 #![expect(
     unsafe_code,
     reason = "the module is the macOS FFI boundary (AppKit, ApplicationServices, CoreGraphics, Vision); every unsafe block carries its SAFETY invariant"
@@ -63,10 +63,9 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSArray, NSBundle, NSData, NSDictionary, NSString, NSURL};
 use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest};
 
-use super::ax::{Ax, AxError as RawAxError, AxValue};
+use super::ax::{AxError as RawAxError, AxValue};
 use super::events::{MacEvent, MouseKind};
-use super::pasteboard::{Pasteboard, PasteboardClipboard};
-use super::{Desktop, PostError, WorkspaceApp};
+use super::{PostError, WorkspaceApp};
 use crate::element::Rect;
 use crate::keymap::Modifier;
 use crate::platform::{
@@ -97,7 +96,7 @@ fn description(value: &CFType) -> String {
     CFCopyDescription(Some(value)).map_or_else(String::new, |text| text.to_string())
 }
 
-/// Decode one copied attribute value into the seam's shape.
+/// Decode one copied attribute value into [`AxValue`].
 fn decode(value: CFRetained<CFType>) -> AxValue<AxNode> {
     if let Some(text) = value.downcast_ref::<CFString>() {
         return AxValue::Text(text.to_string());
@@ -166,26 +165,30 @@ fn checked(error: AXError) -> Result<(), RawAxError> {
     }
 }
 
-/// The live accessibility API.
+/// The live accessibility API: the raw `AXUIElement*` calls.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SysAx;
 
-impl Ax for SysAx {
-    type Node = AxNode;
-
-    fn application(&self, pid: i64) -> Option<AxNode> {
+impl SysAx {
+    /// The application element of `pid`; `None` for a pid the API cannot address.
+    pub(crate) fn application(&self, pid: i64) -> Option<AxNode> {
         let pid = i32::try_from(pid).ok()?;
         // SAFETY: AXUIElementCreateApplication accepts any pid; an element
         // for a pid that is not running fails its reads instead.
         Some(AxNode(unsafe { AXUIElement::new_application(pid) }))
     }
 
-    fn set_timeout(&self, node: &AxNode, timeout: Duration) {
+    /// Bound every call through `node` (the timeout is per reference).
+    pub(crate) fn set_timeout(&self, node: &AxNode, timeout: Duration) {
         // SAFETY: a plain call on a live element reference.
         let _ = unsafe { node.0.set_messaging_timeout(timeout.as_secs_f32()) };
     }
 
-    fn copy(&self, node: &AxNode, attribute: &str) -> Result<AxValue<AxNode>, RawAxError> {
+    pub(crate) fn copy(
+        &self,
+        node: &AxNode,
+        attribute: &str,
+    ) -> Result<AxValue<AxNode>, RawAxError> {
         let attribute = CFString::from_str(attribute);
         let mut value: *const CFType = std::ptr::null();
         // SAFETY: `value` is a valid out-pointer for the whole call; on
@@ -201,7 +204,7 @@ impl Ax for SysAx {
         Ok(decode(unsafe { CFRetained::from_raw(value) }))
     }
 
-    fn action_names(&self, node: &AxNode) -> Result<Vec<String>, RawAxError> {
+    pub(crate) fn action_names(&self, node: &AxNode) -> Result<Vec<String>, RawAxError> {
         let mut names: *const CFArray = std::ptr::null();
         // SAFETY: `names` is a valid out-pointer; success stores a +1 CFArray (or NULL).
         checked(unsafe { node.0.copy_action_names(NonNull::from(&mut names)) })?;
@@ -222,12 +225,12 @@ impl Ax for SysAx {
             .collect())
     }
 
-    fn perform(&self, node: &AxNode, action: &str) -> Result<(), RawAxError> {
+    pub(crate) fn perform(&self, node: &AxNode, action: &str) -> Result<(), RawAxError> {
         // SAFETY: a plain call on a live element with a live CFString.
         checked(unsafe { node.0.perform_action(&CFString::from_str(action)) })
     }
 
-    fn is_settable(&self, node: &AxNode, attribute: &str) -> Result<bool, RawAxError> {
+    pub(crate) fn is_settable(&self, node: &AxNode, attribute: &str) -> Result<bool, RawAxError> {
         // `Boolean` (an unsigned char) is private in objc2-core-foundation.
         let mut settable: u8 = 0;
         // SAFETY: `settable` is a valid out-pointer for the whole call.
@@ -238,7 +241,12 @@ impl Ax for SysAx {
         Ok(settable != 0)
     }
 
-    fn set_string(&self, node: &AxNode, attribute: &str, value: &str) -> Result<(), RawAxError> {
+    pub(crate) fn set_string(
+        &self,
+        node: &AxNode,
+        attribute: &str,
+        value: &str,
+    ) -> Result<(), RawAxError> {
         let value = CFString::from_str(value);
         // SAFETY: a plain call with a live element and live CF arguments.
         checked(unsafe {
@@ -247,7 +255,8 @@ impl Ax for SysAx {
         })
     }
 
-    fn set_range(
+    /// Write a `CFRange` attribute.
+    pub(crate) fn set_range(
         &self,
         node: &AxNode,
         attribute: &str,
@@ -269,15 +278,16 @@ impl Ax for SysAx {
         })
     }
 
-    fn identical(&self, left: &AxNode, right: &AxNode) -> bool {
+    /// The very same reference (Python's `is`).
+    pub(crate) fn identical(&self, left: &AxNode, right: &AxNode) -> bool {
         std::ptr::eq::<AXUIElement>(&raw const *left.0, &raw const *right.0)
     }
 
-    fn equal(&self, left: &AxNode, right: &AxNode) -> bool {
+    /// The same element (`CFEqual`).
+    pub(crate) fn equal(&self, left: &AxNode, right: &AxNode) -> bool {
         *left.0 == *right.0
     }
 }
-
 /// CF truthiness of a session-dictionary flag.
 fn truthy(value: &CFType) -> bool {
     if let Some(flag) = value.downcast_ref::<CFBoolean>() {
@@ -303,8 +313,8 @@ fn general_pasteboard() -> Retained<NSPasteboard> {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SysDesktop;
 
-impl Desktop for SysDesktop {
-    fn running_applications(&self) -> Vec<WorkspaceApp> {
+impl SysDesktop {
+    pub(crate) fn running_applications(&self) -> Vec<WorkspaceApp> {
         NSWorkspace::sharedWorkspace()
             .runningApplications()
             .iter()
@@ -321,13 +331,15 @@ impl Desktop for SysDesktop {
             .collect()
     }
 
-    fn frontmost_pid(&self) -> Option<i64> {
+    pub(crate) fn frontmost_pid(&self) -> Option<i64> {
         NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .map(|app| i64::from(app.processIdentifier()))
     }
 
-    fn activate(&self, pid: i64) -> bool {
+    /// Make the app with `pid` key (ignoring other apps); `false` when no
+    /// running app has the pid.
+    pub(crate) fn activate(&self, pid: i64) -> bool {
         let Some(app) = NSWorkspace::sharedWorkspace()
             .runningApplications()
             .iter()
@@ -343,7 +355,8 @@ impl Desktop for SysDesktop {
         true
     }
 
-    fn bundle_identifier(&self, bundle_dir: &Path) -> Option<String> {
+    /// The `CFBundleIdentifier` of the app bundle at `bundle_dir`.
+    pub(crate) fn bundle_identifier(&self, bundle_dir: &Path) -> Option<String> {
         let path = NSString::from_str(&bundle_dir.to_string_lossy());
         NSBundle::bundleWithPath(&path)?
             .bundleIdentifier()
@@ -351,7 +364,9 @@ impl Desktop for SysDesktop {
             .filter(|id| !id.is_empty())
     }
 
-    fn session_locked(&self) -> Option<bool> {
+    /// The session dictionary's `CGSSessionScreenIsLocked` flag; `None`
+    /// when there is no readable session dictionary.
+    pub(crate) fn session_locked(&self) -> Option<bool> {
         let session = CGSessionCopyCurrentDictionary()?;
         // SAFETY: the session dictionary maps CFString keys to CF values.
         let session: &CFDictionary<CFString, CFType> = unsafe { session.cast_unchecked() };
@@ -362,7 +377,8 @@ impl Desktop for SysDesktop {
         )
     }
 
-    fn accessibility_trusted(&self) -> Option<bool> {
+    /// The Accessibility grant, read without prompting.
+    pub(crate) fn accessibility_trusted(&self) -> Option<bool> {
         // SAFETY: an HIServices constant, initialized when the framework loads.
         let prompt = unsafe { kAXTrustedCheckOptionPrompt };
         let options =
@@ -372,11 +388,13 @@ impl Desktop for SysDesktop {
         Some(unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) })
     }
 
-    fn screen_capture_allowed(&self) -> Option<bool> {
+    /// The Screen Recording preflight (never the prompting request call).
+    pub(crate) fn screen_capture_allowed(&self) -> Option<bool> {
         Some(CGPreflightScreenCaptureAccess())
     }
 
-    fn on_screen_windows(&self) -> Option<Vec<(i64, Rect)>> {
+    /// The on-screen windows' `CGWindowID` and bounds, front to back.
+    pub(crate) fn on_screen_windows(&self) -> Option<Vec<(i64, Rect)>> {
         let options =
             CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
         let list = CGWindowListCopyWindowInfo(options, 0)?;
@@ -404,7 +422,12 @@ impl Desktop for SysDesktop {
         )
     }
 
-    fn post(&self, pid: i64, events: &[MacEvent]) -> Result<(), PostError> {
+    /// Post `events` to the process `pid`, in order.
+    ///
+    /// # Errors
+    ///
+    /// The first event that could not be created or posted.
+    pub(crate) fn post(&self, pid: i64, events: &[MacEvent]) -> Result<(), PostError> {
         let pid =
             i32::try_from(pid).map_err(|_| PostError(format!("pid {pid} is out of range")))?;
         for event in events {
@@ -415,7 +438,6 @@ impl Desktop for SysDesktop {
         Ok(())
     }
 }
-
 fn flags(modifiers: &std::collections::BTreeSet<Modifier>) -> CGEventFlags {
     modifiers
         .iter()
@@ -514,64 +536,70 @@ fn build(event: &MacEvent) -> Option<CFRetained<CGEvent>> {
     }
 }
 
-/// The general pasteboard's raw calls; the snapshot, write and restore
-/// rules are [`PasteboardClipboard`]'s.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct SysPasteboard;
+/// `NSPasteboardTypeString`.
+const STRING_TYPE: &str = "public.utf8-plain-text";
+/// `NSPasteboardTypeHTML`.
+const HTML_TYPE: &str = "public.html";
 
-impl Pasteboard for SysPasteboard {
-    fn types(&self) -> Option<Vec<String>> {
+fn pasteboard_data(kind: &str) -> Option<Vec<u8>> {
+    general_pasteboard()
+        .dataForType(&NSString::from_str(kind))
+        .map(|data| data.to_vec())
+}
+
+impl Clipboard for SysDesktop {
+    /// Every declared type's data (a type without data is skipped); an
+    /// empty pasteboard is an empty snapshot.
+    fn save(&self) -> Option<ClipboardSnapshot> {
+        let types: Vec<String> = general_pasteboard()
+            .types()
+            .map(|types| types.to_vec().iter().map(ToString::to_string).collect())
+            .unwrap_or_default();
         Some(
-            general_pasteboard()
-                .types()
-                .map(|types| types.to_vec().iter().map(ToString::to_string).collect())
-                .unwrap_or_default(),
+            types
+                .into_iter()
+                .filter_map(|kind| {
+                    let data = pasteboard_data(&kind)?;
+                    Some((kind, data))
+                })
+                .collect(),
         )
     }
 
-    fn data(&self, kind: &str) -> Option<Vec<u8>> {
-        general_pasteboard()
-            .dataForType(&NSString::from_str(kind))
-            .map(|data| data.to_vec())
+    /// Clear, then the HTML data (for `html`), then the plain string every
+    /// format carries. A refused write is not an error here: the paste's
+    /// `holds` check before cmd+v catches a payload that did not land.
+    fn write(&self, text: &str, format: PasteFormat) -> Result<(), String> {
+        let pasteboard = general_pasteboard();
+        pasteboard.clearContents();
+        if format == PasteFormat::Html {
+            let _ = pasteboard.setData_forType(
+                Some(&NSData::with_bytes(text.as_bytes())),
+                &NSString::from_str(HTML_TYPE),
+            );
+        }
+        let _ = pasteboard
+            .setString_forType(&NSString::from_str(text), &NSString::from_str(STRING_TYPE));
+        Ok(())
     }
 
-    fn clear(&self) {
-        general_pasteboard().clearContents();
-    }
-
-    fn set_data(&self, kind: &str, data: &[u8]) -> bool {
-        general_pasteboard()
-            .setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(kind))
-    }
-
-    fn set_string(&self, kind: &str, text: &str) -> bool {
-        general_pasteboard().setString_forType(&NSString::from_str(text), &NSString::from_str(kind))
+    fn holds(&self, text: &str) -> bool {
+        pasteboard_data(STRING_TYPE).is_some_and(|data| data == text.as_bytes())
     }
 
     fn change_count(&self) -> Option<i64> {
         i64::try_from(general_pasteboard().changeCount()).ok()
     }
-}
 
-impl Clipboard for SysDesktop {
-    fn save(&self) -> Option<ClipboardSnapshot> {
-        PasteboardClipboard(SysPasteboard).save()
-    }
-
-    fn write(&self, text: &str, format: PasteFormat) -> Result<(), String> {
-        PasteboardClipboard(SysPasteboard).write(text, format)
-    }
-
-    fn holds(&self, text: &str) -> bool {
-        PasteboardClipboard(SysPasteboard).holds(text)
-    }
-
-    fn change_count(&self) -> Option<i64> {
-        PasteboardClipboard(SysPasteboard).change_count()
-    }
-
+    /// Clear once, then set every saved type; one type the pasteboard
+    /// refuses never blocks the rest.
     fn restore(&self, snapshot: &ClipboardSnapshot) {
-        PasteboardClipboard(SysPasteboard).restore(snapshot);
+        let pasteboard = general_pasteboard();
+        pasteboard.clearContents();
+        for (kind, data) in snapshot {
+            let _ = pasteboard
+                .setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(kind));
+        }
     }
 }
 

@@ -607,6 +607,3 @@ fn fail(state: &Weak<Mutex<State>>, info: &PathWatchInfo, sink: &PathWatchSink, 
         }));
     }
 }
-
-#[cfg(test)]
-mod tests;

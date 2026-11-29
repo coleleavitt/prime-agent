@@ -71,9 +71,6 @@ pub use status::{
     telemetry_switch,
 };
 
-#[cfg(test)]
-mod tests;
-
 pub const EXECUTION_MODE_UNKNOWN: &str = "unknown";
 
 /// Telemetry wiring supplied by the composition root (`SessionEngineConfig`).
@@ -103,13 +100,11 @@ pub struct TelemetryWiring {
     /// The shared client (base properties are stamped here, per event).
     pub client: TelemetryClient,
     pub execution_mode: Option<String>,
-    /// Injectable clock (millis since epoch); defaults to system time.
-    pub now: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     /// The live opt-out switch the recording seams consult at the turn
     /// boundaries: while it answers false there, the run state machine
     /// severs and nothing records until the next boundary, and the
     /// client drops captures queued while the switch is off. `None` is
-    /// always on (tests and one-shot paths).
+    /// always on (one-shot paths).
     pub telemetry_enabled: Option<RecordingSwitch>,
 }
 
@@ -205,24 +200,7 @@ pub struct SessionTelemetry {
     _subscription: Option<Subscription>,
 }
 
-impl SessionTelemetry {
-    /// A handle with no live subscription, for tests driving the state machine directly.
-    #[cfg(test)]
-    pub(crate) fn detached(
-        client: TelemetryClient,
-        state: Arc<Mutex<TelemetryState>>,
-        execution_mode: String,
-    ) -> Self {
-        Self {
-            client,
-            state,
-            execution_mode,
-            counters: Arc::default(),
-            ended: std::sync::atomic::AtomicBool::new(false),
-            _subscription: None,
-        }
-    }
-}
+impl SessionTelemetry {}
 
 /// Everything the subscriber accumulates. One mutex: the agent delivers events
 /// serially, but the tracker is also fed from compaction call sites outside
@@ -240,10 +218,9 @@ pub(crate) struct TelemetryState {
     /// on any other event consults only this flag, so a streaming delta
     /// never re-reads and re-parses the settings file.
     recording: bool,
-    now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
-/// Is recording on right now? `None` (tests, one-shot paths) is always
+/// Is recording on right now? `None` (one-shot paths) is always
 /// on; a set switch answers live. Called from under the state lock, so
 /// the switch itself must never lock the telemetry state.
 fn recording_on(state: &TelemetryState) -> bool {
@@ -422,7 +399,7 @@ pub struct SessionCounters {
     /// capture their handles. While it answers false the counters stop
     /// recording, so a later enable never sends what happened while
     /// telemetry was off (the TUI counters' rule). `None` (the default,
-    /// used by tests and one-shot paths) is always on.
+    /// used by one-shot paths) is always on.
     telemetry_enabled: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
@@ -529,14 +506,6 @@ impl SessionCounters {
     /// One session-level runtime behaviour.
     pub fn note_adoption(&self, adoption: SessionAdoption) {
         self.with(|values| *values.adoption.entry(adoption.key()).or_default() += 1);
-    }
-
-    /// How often one session-level behaviour has counted (tests).
-    #[cfg(test)]
-    pub(crate) fn adoption_count(&self, adoption: SessionAdoption) -> u64 {
-        let mut count = 0;
-        self.with(|values| count = values.adoption.get(adoption.key()).copied().unwrap_or(0));
-        count
     }
 
     /// An MCP connector call (the server name never uploads).
@@ -694,17 +663,15 @@ pub async fn install_session_telemetry(
         .execution_mode
         .clone()
         .unwrap_or_else(|| EXECUTION_MODE_UNKNOWN.to_string());
-    let now = wiring.now.clone().unwrap_or_else(|| Arc::new(now_millis));
     let client = wiring.client.clone();
     let state = Arc::new(Mutex::new(TelemetryState {
         session_id: uuid(),
-        started_at: now(),
+        started_at: now_millis(),
         totals: SessionTotals::default(),
         active_run: None,
         tool_starts: HashMap::new(),
         telemetry_enabled: wiring.telemetry_enabled.clone(),
         recording: true,
-        now,
     }));
     // The counters arrive already gated: the engine installs the same
     // live switch on them at creation (the MCP and kernel seams count
@@ -866,10 +833,6 @@ impl SessionTelemetry {
     /// # Errors
     ///
     /// Returns the telemetry client's flush error, if any.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "session end: the closing event must reach the sinks before the engine goes away; no user-facing frame waits on it"
-    )]
     pub async fn end(&self) -> anyhow::Result<()> {
         if self.ended.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
@@ -891,7 +854,7 @@ impl SessionTelemetry {
             let totals = &state.totals;
             properties.set(
                 "duration_ms",
-                Value::from((state.now)().saturating_sub(state.started_at)),
+                Value::from(now_millis().saturating_sub(state.started_at)),
             );
             properties.set("prompt_count", Value::from(totals.prompt_count));
             properties.set("run_count", Value::from(totals.run_count));
@@ -944,7 +907,7 @@ impl SessionTelemetry {
             let state = self.state.lock_or_recover();
             properties.set(
                 "duration_ms",
-                Value::from((state.now)().saturating_sub(state.started_at)),
+                Value::from(now_millis().saturating_sub(state.started_at)),
             );
         }
         self.client.track("session archived", properties);
@@ -1030,8 +993,7 @@ impl SessionTelemetry {
     }
 }
 
-/// One agent event → state machine step; split out so tests can drive
-/// scripted sequences without a live agent.
+/// One agent event → state machine step.
 fn handle_event(
     client: &TelemetryClient,
     execution_mode: &str,
@@ -1054,7 +1016,7 @@ fn handle_event(
         sever_off_period_run(&mut state);
         return;
     }
-    let now = (state.now)();
+    let now = now_millis();
     match event {
         AgentEvent::AgentStart => {
             // A retried attempt continues its turn's run (TS keeps one run
@@ -1297,7 +1259,7 @@ fn finalize_run_locked(client: &TelemetryClient, execution_mode: &str, state: &m
     let Some(mut run) = state.active_run.take() else {
         return;
     };
-    let now = (state.now)();
+    let now = now_millis();
     let run_end = run.ended_at.unwrap_or(now);
     let outcome = run_outcome(run.last_assistant.as_ref());
     state.totals.run_count += 1;

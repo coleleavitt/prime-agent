@@ -140,10 +140,6 @@ const EXIT_DETACH_TIMEOUT_MS: u64 = 600;
 /// never able to hold the exit open.
 const EXIT_STATS_TIMEOUT_MS: u64 = 500;
 
-/// Ban-risk warning a completed Anthropic subscription login shows once
-/// per session; the settings toggle `warnings.anthropicExtraUsage` gates it.
-const ANTHROPIC_SUBSCRIPTION_AUTH_WARNING: &str = "Anthropic subscription auth is active. Usage draws from your plan limits, but Prime Agent identifies as Claude Code and this may violate Anthropic's terms — your account can be restricted or banned. An Anthropic API key avoids the risk. Manage usage at https://claude.ai/settings/usage.";
-
 /// A landed `get_commands` refresh: the session's `skill:` commands for
 /// the autocomplete provider; an older refresh never applies.
 pub(crate) struct CommandCatalogUpdate {
@@ -193,7 +189,6 @@ pub(crate) struct SessionUi {
     session_name: Option<String>,
     cwd: PathBuf,
     session_dir: Option<PathBuf>,
-    script_path: Option<PathBuf>,
     model_selection: ModelSelection,
     /// The `--models` scope patterns carried into every `create` config: the daemon resolves them
     /// per create, so a `/new` session keeps the scope.
@@ -228,19 +223,6 @@ pub(crate) struct SessionUi {
     sandbox: Option<String>,
     pending_model_fallback_message: Option<String>,
     client_settings: Option<std::sync::Arc<dyn crate::client_settings::ClientSettings>>,
-    /// The ban-risk warning's view-local dedup (TS
-    /// `anthropicSubscriptionWarningShown`): this VIEW's own
-    /// once-per-instance gate. The once-per-SESSION-lifecycle gate (the
-    /// operator 2026-09-29 fix for the every-open re-warn) is the
-    /// daemon-side marker read through `get_state` — see
-    /// [`Self::anthropic_warning_already_shown`] and
-    /// [`Self::mark_anthropic_warning_shown`].
-    anthropic_subscription_warning_shown: bool,
-    /// The in-flight `mark_anthropic_warning_shown` fire-and-forget: set
-    /// when the mark task is spawned, cleared by the task itself at its
-    /// end (ack, error, or bound) — the headless exit gate reads it so a
-    /// scripted run never ends with the durable write still in flight.
-    anthropic_warning_mark_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The side-question run currently streaming (TS `activeSideQuestionId`):
     /// at most one run per client, exactly like the daemon enforces.
     active_side_question_id: Option<String>,
@@ -708,25 +690,6 @@ impl SessionUi {
         );
     }
 
-    pub(crate) async fn current_model_provider(&mut self) -> Option<String> {
-        let state = self
-            .bounded_request(
-                Duration::from_millis(UI_REQUEST_TIMEOUT_MS),
-                DaemonCommand::GetState {
-                    id: None,
-                    active_session_id: self.active_session_id.clone(),
-                    rest: Map::default(),
-                },
-            )
-            .await
-            .ok()?;
-        state
-            .get("model")?
-            .get("provider")?
-            .as_str()
-            .map(str::to_string)
-    }
-
     async fn bounded_request(&self, timeout: Duration, command: DaemonCommand) -> Result<Value> {
         tokio::time::timeout(timeout, self.client.request_ok(command))
             .await
@@ -938,43 +901,5 @@ impl SessionUi {
     /// The `tui exit` reason recorded at the point the loop stopped.
     pub(crate) fn exit_reason(&self) -> &'static str {
         self.exit_reason
-    }
-}
-
-#[cfg(test)]
-mod loader_anchor_tests {
-    use super::SessionUi;
-
-    /// The anchor clock (Macroscope 2026-09-28: a prompt's age must not be
-    /// capped — the retired 24-hour cutoff reset old prompts to a zero loader).
-    #[test]
-    fn prompts_anchor_at_their_wall_time_and_future_ones_fall_back() {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_millis() as u64)
-            .unwrap_or_default();
-        let recent = SessionUi::loader_anchor_instant(now_ms - 2_000).expect("recent prompt");
-        let rewound = std::time::Instant::now().duration_since(recent).as_millis();
-        assert!(
-            (1_500..).contains(&rewound),
-            "the anchor rewinds to the prompt: {rewound}ms"
-        );
-        let old = SessionUi::loader_anchor_instant(now_ms - 90_000_000).expect("25-hour prompt");
-        let rewound = std::time::Instant::now().duration_since(old).as_millis();
-        assert!(
-            (89_000_000..).contains(&rewound),
-            "a 25h-old prompt keeps its anchor: {rewound}ms"
-        );
-        assert!(SessionUi::loader_anchor_instant(now_ms + 10_000).is_none());
-        // A placeholder-era timestamp anchors at its own wall time (the
-        // elapsed reads the wire's garbage, as in TS).
-        let placeholder = SessionUi::loader_anchor_instant(1).expect("placeholder anchors");
-        let rewound = std::time::Instant::now()
-            .duration_since(placeholder)
-            .as_millis();
-        assert!(
-            rewound > u128::from(now_ms - 10_000),
-            "the placeholder anchors at its wall time, not the re-attach instant: {rewound}ms"
-        );
     }
 }

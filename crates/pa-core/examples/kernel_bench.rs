@@ -4,8 +4,8 @@
     reason = "same bounded-boundary disposition as src/lib.rs: large_futures stack futures by design, too_many_lines is a style gate only, casts target 64-bit with narrowing at bounded OS/protocol boundaries"
 )]
 
-//! Kernel bootstrap / lifecycle benchmark harness (verifier tooling, not a
-//! test): measures cold and warm kernel bootstrap, per-execute overhead,
+//! Kernel bootstrap / lifecycle benchmark harness (verifier tooling):
+//! measures cold and warm kernel bootstrap, per-execute overhead,
 //! and snapshot/restore cost against a real `python -m rlm.repl` child.
 //! Modes: `ensure-python`, `boot`, `snapshot-restore`.
 

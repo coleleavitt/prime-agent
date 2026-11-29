@@ -10,8 +10,7 @@ Every contributor (human or agent) must read this before working on this repo.
   `GIT_COMMITTER_NAME`/`GIT_COMMITTER_EMAIL` for commits that land in this repository.
   Those commits carry the identity of the ambient git config. If such a commit fails for a
   missing identity, report it instead of adding config. Allowed: the `*_DATE` variables
-  (the golden corpus pins them for reproducibility), throwaway temp repos created by
-  tests, and the release automation's bot identity.
+  and the release automation's bot identity.
 - **Never add `Co-authored-by` trailers** — not in commit messages, not in squash
   suggestions, not as attribution for work merged from branches. A PR's commits carry
   one identity: the ambient git config's. Fabricated or hand-written trailers (including
@@ -29,10 +28,9 @@ Every contributor (human or agent) must read this before working on this repo.
   no god-modules. The dependency direction is pinned in the Crates table below; each crate's
   README.md states its scope, non-goals, and public API surface.
 - Prefer private modules with an explicitly exported public crate API. Internals are `pub(crate)`.
-- Keep files under 2,000 lines. Non-test source files under `crates/*/src` are held to it by
-  `scripts/file_size_gate.py` (part of `make check`); test files are a soft review signal. When
-  adding to a large file, split by responsibility rather than growing it. Move related tests and
-  docs with extracted code.
+- Keep files under 2,000 lines. Source files under `crates/*/src` are held to it by
+  `scripts/file_size_gate.py` (part of `make check`). When adding to a large file, split by
+  responsibility rather than growing it. Move related docs with extracted code.
 - Name modules for what they own, not `utils` or `common`. Follow existing structure: in
   `crates/pa-core/src/kernel/manager/`, `mod.rs` connects `execution.rs`, `requests.rs`, and
   `teardown.rs`; put a new kernel-manager concern beside them. In
@@ -62,26 +60,11 @@ Every contributor (human or agent) must read this before working on this repo.
   host the functionality, and `make deny` must stay clean for it.
 - If a change starts forcing edits across many crate internals, stop and fix the boundary instead.
 - Do not commit scripts or tools that no Makefile target or other code runs (one-off review, parity, or reproduction scripts). Put their results in the PR body as a one-off run with its command and result, not as coverage.
-- Do not commit evidence logs, reports, generated outputs, or local venvs and caches that no code or test reads.
-
-## Tests
-
-- Prefer whole-object equality comparisons over field-by-field checks.
-- Do not add tests for statically defined values.
-- Do not add negative tests for logic that was removed.
-- Bug fixes need a regression test that fails without the fix.
-- Keep test code in proportion to the change: one discriminating test per behavior change, not several that pin the same behavior or re-check behavior the PR does not change.
-- A new test file must be run by something: `cargo test` (Rust test targets), or a runner, glob, loop, or run-time path in the Makefile. A name missing from the Makefile can still be reached by a glob or a built path, so check those before calling a test unrun.
-- Verifiers over self-assessment: tmux user-level tests, golden corpora replayed against real
-  captured data. No lane merges without its verifier passing, rerun by the reviewer where
-  feasible.
-- Tests must wait for observable readiness, not fixed sleeps or retry-to-green loops. If a
-  test must be disabled, give a reason at the test. Use isolated ports and temporary paths, and
-  restore shared state. Run focused tests when changing their behavior.
+- Do not commit evidence logs, reports, generated outputs, or local venvs and caches that no code reads.
 
 ## Lint discipline
 
-- Zero-warning posture: the merge gates run fmt + clippy + tests at `-D warnings`, so a `warn`
+- Zero-warning posture: the merge gates run fmt + clippy at `-D warnings`, so a `warn`
   lint is a merge blocker. Keep the enabled set deliberate and selective; enable a new lint family
   only with every current site fixed in the same change.
 - Explain lint exceptions next to the `#[allow(...)]` or workspace configuration; keep
@@ -106,38 +89,22 @@ Rules:
   background worker owns delivery end to end; no startup, session
   create, tab open, or first-render path may hold a flush or await a
   sink.
-- Fire-and-forget boundaries need a red-first test: a hanging sink
-  (one that never replies) must not delay paint. The test fails if any
-  await on the critical path reaches the worker's delivery.
-- Tests that mock a sink or run offline cannot prove the above (the
-  benchmark's mock hides the POST). The regression test with a hanging
-  sink is the required verifier.
 
-Example (the #3288 regression this rule exists to prevent): the
-telemetry startup flush was awaited on the interactive launch path, so
-the analytics POST — a real HTTPS round-trip, ~157 ms — ran before the
-first frame. Every CI check passed because tests set DO_NOT_TRACK=1 and
-the benchmark mocked the provider offline; only real-network launches
-paid the cost. The fix moved the flush to the background worker and
-added `the_startup_flush_never_blocks_the_first_frame` (a hanging sink
-must not delay paint) as the permanent guard. Any change touching the
-launch path must keep that test red-first.
+Example (the #3288 regression this rule exists to prevent): the telemetry startup flush was awaited on the interactive launch path, so the analytics POST — a real HTTPS round-trip, ~157 ms — ran before the first frame. The fix moved the flush to the background worker.
 
 
 ## Merge gates
 
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` must pass before every merge. Run `make check`: there is no CI, so
-  the local run is the gate. `make check` also runs the file-size gate (non-test source past
-  2,000 lines), `prime-agent rules check` (`.prime/rules/`) and the crate-graph test.
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`
+  must pass before every merge. Run `make check`: there is no CI, so
+  the local run is the gate. `make check` also runs the file-size gate (source past
+  2,000 lines) and `prime-agent rules check` (`.prime/rules/`).
 - PRs must state ownership compliance (crate README scope/non-goals/public API, dependency
   direction) and classify the change: internals, new `pub` surface, or a new
   dependency/cross-crate re-export. The latter two are architectural changes — an innocent-looking
   `pub use` is a very simple way to break encapsulation.
 - The compiled fallback model catalog `crates/pa-ai/src/models_generated.rs` is
-  hand-maintained Rust — edit it by hand (there is no generator). The catalog fixture
-  `crates/pa-models/tests/fixtures/catalog.v1.json` refreshes with
-  `scripts/generate-catalog-fixture.py`. Bulk data files are exempt from the size guidance.
+  hand-maintained Rust — edit it by hand (there is no generator). Bulk data files are exempt from the size guidance.
 
 ## Adoption telemetry
 

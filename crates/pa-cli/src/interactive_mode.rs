@@ -30,15 +30,10 @@ pub use daemon::{ensure_daemon_running, ensure_daemon_running_with};
 mod onboarding;
 
 use onboarding::onboarding_task;
-#[cfg(test)]
-use onboarding::{SettingsOnboardingSink, StartupModelProbe};
 
 mod telemetry;
 
 use telemetry::CliInteractionTelemetry;
-
-#[cfg(test)]
-mod tests;
 
 /// Run the interactive TUI attached to the daemon. Returns the exit code.
 pub fn run_interactive_mode(options: &RunOptions) -> Result<i32> {
@@ -230,8 +225,8 @@ pub(super) fn flush_startup_telemetry(
 /// TS `main.ts`: a run closes into the agents view when the exit came through agents-back or
 /// `/resume` (`launchAgentsView` anchored on the session just left); every other exit
 /// (ctrl+c/ctrl+d, `/quit`) ends the process. The session and agents-view futures are large state
-/// machines: boxing them keeps this loop's own future small, so a caller on a small stack (a test
-/// thread) does not overflow.
+/// machines: boxing them keeps this loop's own future small, so a caller on a small stack does not
+/// overflow.
 async fn run_direct_session(mut base: InteractiveOptions) -> Result<DirectExit> {
     let mut outcome = Box::pin(pa_tui::interactive::run_interactive(
         base.clone(),
@@ -661,8 +656,6 @@ fn build_tui_options(
         eprintln!("Warning: could not migrate keybindings: {error:#}");
     }
     let keybindings = pa_tui::keybindings::KeybindingsManager::create(&config.agent_dir);
-    // Test seam: a scripted faux daemon session; never set by the product.
-    let script_path = std::env::var_os("PRIME_AGENT_FAUX_SCRIPT").map(PathBuf::from);
     // Flag order (fork -> resume -> create): the daemon opens the fork —
     // never the source — through the create `sessionPath`.
     let mut startup_search = None;
@@ -737,7 +730,6 @@ fn build_tui_options(
         socket_path,
         cwd: config.cwd.clone(),
         session_dir,
-        script_path,
         // Explicit CLI model flags ride every create request; the daemon
         // worker must treat them as authoritative.
         model_selection: ModelSelection {

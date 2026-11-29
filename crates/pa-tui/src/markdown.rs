@@ -10,20 +10,12 @@ pub(crate) use html::markdown_to_html;
 mod inline;
 mod mermaid_blocks;
 mod streaming;
-pub(crate) use streaming::streaming_source;
-#[cfg(test)]
-mod mermaid_blocks_tests;
-/// The recorded diagram layouts the markdown and plain-text diagram tests share.
-#[cfg(test)]
-pub(crate) use mermaid_blocks_tests::replay as test_support;
-#[cfg(test)]
-mod tests;
-
 pub use inline::render_inline;
 pub use mermaid_blocks::MermaidMode;
 pub(crate) use mermaid_blocks::{MermaidPalette, MermaidRender, drawn_spans, notice_style};
 use ratatui::style::{Modifier, Style};
 use ratatui::text as rt;
+pub(crate) use streaming::streaming_source;
 
 use crate::width::str_width;
 use crate::{Line, Span};

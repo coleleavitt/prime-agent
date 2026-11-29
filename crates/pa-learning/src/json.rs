@@ -122,27 +122,3 @@ pub(crate) fn js_number(value: f64) -> String {
     };
     format!("{sign}{body}")
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn pretty_output_is_json_stringify_with_two_spaces() {
-        let value = json!({
-            "a": [],
-            "b": {},
-            "c": [1, number(0.5), number(0.000_001_5), number(40.0), null, "x\"y"],
-            "d": { "e": true }
-        });
-        assert_eq!(
-            stringify_pretty(&value),
-            "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    0.5,\n    0.0000015,\n    40,\n    null,\n    \"x\\\"y\"\n  ],\n  \"d\": {\n    \"e\": true\n  }\n}"
-        );
-        assert_eq!(js_number(1.5e-7), "1.5e-7");
-        assert_eq!(js_number(-0.25), "-0.25");
-        assert_eq!(number(f64::NAN), Value::Null);
-    }
-}

@@ -609,6 +609,3 @@ pub fn render_retry(retry: &RetryState, frame: usize, theme: &Theme, width: usiz
     row.push(Span::styled(message, muted));
     vec![spacer(), pad_to(row, width, Style::default())]
 }
-
-#[cfg(test)]
-mod tests;

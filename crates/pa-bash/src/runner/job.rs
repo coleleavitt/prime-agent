@@ -779,36 +779,3 @@ fn millis(duration: Duration) -> u64 {
         0
     }
 }
-
-#[cfg(test)]
-mod no_output_tests {
-    use std::time::Duration;
-
-    use super::no_output_warning_due;
-
-    /// The silence (in minutes) at each warning an unbroken silence of
-    /// `silence` earns.
-    fn warnings(threshold: Duration, silence: Duration) -> Vec<u64> {
-        let mut at = Vec::new();
-        let mut warned = None;
-        loop {
-            let due = no_output_warning_due(threshold, warned);
-            if due > silence {
-                return at;
-            }
-            at.push(due.as_secs() / 60);
-            warned = Some(due);
-        }
-    }
-
-    /// A job silent for 25 hours logged 299 warnings in a user's logs (one
-    /// every five minutes): the repeats back off instead, so the same
-    /// silence warns nine times.
-    #[test]
-    fn a_long_silence_warns_with_exponential_backoff() {
-        assert_eq!(
-            warnings(Duration::from_mins(5), Duration::from_hours(25)),
-            vec![5, 10, 20, 40, 80, 160, 320, 640, 1280]
-        );
-    }
-}

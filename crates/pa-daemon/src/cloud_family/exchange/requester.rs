@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use pa_types::daemon::cloud::{
     CloudAgentMessageReceipt,
@@ -31,7 +30,6 @@ enum PendingKind {
 pub struct CloudFamilyRequester {
     log: Mutex<FamilyRequestLog>,
     pending: Mutex<HashMap<String, PendingKind>>,
-    request_timeout: Duration,
 }
 
 impl CloudFamilyRequester {
@@ -42,18 +40,6 @@ impl CloudFamilyRequester {
         Self {
             log: Mutex::new(log),
             pending: Mutex::new(HashMap::new()),
-            request_timeout: REMOTE_REQUEST_TIMEOUT,
-        }
-    }
-
-    /// Same as [`new`](Self::new) with an explicit pending window (the
-    /// tests drive short windows; production wiring uses the TS constant).
-    #[must_use]
-    pub fn with_request_timeout(log: FamilyRequestLog, request_timeout: Duration) -> Self {
-        Self {
-            log: Mutex::new(log),
-            pending: Mutex::new(HashMap::new()),
-            request_timeout,
         }
     }
 
@@ -205,7 +191,7 @@ impl CloudFamilyRequester {
         self.pending
             .lock_or_recover()
             .insert(request_id.clone(), register(sender));
-        let answer = tokio::time::timeout(self.request_timeout, receiver).await;
+        let answer = tokio::time::timeout(REMOTE_REQUEST_TIMEOUT, receiver).await;
         match answer {
             Ok(Ok(Ok(value))) => Ok(CloudFamilyRequestOutcome::Answered(value)),
             Ok(Ok(Err(error))) => Err(CloudFamilyRequestError::Rejected(error)),

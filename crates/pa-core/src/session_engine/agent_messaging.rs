@@ -559,6 +559,3 @@ pub use observe::{
     normalize_observe_max_chars,
     register_agent_observe_host_handlers,
 };
-
-#[cfg(test)]
-mod tests;

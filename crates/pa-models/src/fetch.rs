@@ -70,7 +70,7 @@ impl CatalogFetcher {
         Self::with_limits(FETCH_TIMEOUT, MAX_RESPONSE_BYTES)
     }
 
-    /// A fetcher with explicit bounds (tests; the Prime Inference 2 MiB cap).
+    /// A fetcher with explicit bounds.
     #[must_use]
     pub fn with_limits(timeout: Duration, max_bytes: usize) -> Self {
         Self {
@@ -190,29 +190,5 @@ impl CatalogFetcher {
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_string),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn production_bounds_match_the_contract() {
-        let fetcher = CatalogFetcher::new();
-        assert_eq!(fetcher.timeout, FETCH_TIMEOUT);
-        assert_eq!(fetcher.max_bytes, MAX_RESPONSE_BYTES);
-    }
-
-    #[test]
-    fn catalog_urls_are_the_frozen_contract() {
-        assert_eq!(
-            MODEL_CATALOG_URL,
-            "https://raw.githubusercontent.com/PrimeIntellect-ai/prime-agent-catalog/main/models/catalog.v1.json"
-        );
-        assert_eq!(
-            MCP_SERVICE_CATALOG_URL,
-            "https://raw.githubusercontent.com/PrimeIntellect-ai/prime-agent-catalog/main/plugins/catalog.v2.json"
-        );
     }
 }

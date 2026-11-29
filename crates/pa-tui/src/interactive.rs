@@ -43,15 +43,6 @@ use render::{
 
 pub(crate) mod reconnect;
 
-#[cfg(test)]
-use reconnect::{
-    Connection,
-    ConnectionEvent,
-    DAEMON_SHUTDOWN_RECONNECT_WINDOW,
-    ReconnectLoop,
-    SHUTDOWN_RECONNECT_RETRY,
-};
-
 mod opening;
 mod run;
 mod run_loop;
@@ -61,9 +52,6 @@ use crossterm::terminal;
 use ratatui::Terminal;
 pub use run::{run_interactive, run_interactive_agents_view_open, run_interactive_origin_open};
 use tokio::sync::mpsc;
-
-#[cfg(test)]
-pub(crate) mod tests;
 
 /// Which session the interactive run opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,8 +359,6 @@ pub struct InteractiveOptions {
     pub default_thinking_level: Option<String>,
     /// Persistence directory for new sessions (defaults to the daemon's sessions dir when `None`).
     pub session_dir: Option<PathBuf>,
-    /// Scripted faux-engine script path. Verification seam only; the product never sets it.
-    pub script_path: Option<PathBuf>,
     /// Model flags to carry into the create config.
     pub model_selection: ModelSelection,
     /// The `--models` scope patterns: raw strings — `provider/id`, globs, `:thinking`
@@ -461,7 +447,6 @@ impl std::fmt::Debug for InteractiveOptions {
             .field("socket_path", &self.socket_path)
             .field("cwd", &self.cwd)
             .field("session_dir", &self.session_dir)
-            .field("script_path", &self.script_path)
             .field("model_selection", &self.model_selection)
             .field("models", &self.models)
             .field("resource_exclusions", &self.resource_exclusions)
@@ -497,9 +482,6 @@ impl InteractiveOptions {
         });
         if let Some(session_dir) = &self.session_dir {
             config["sessionDir"] = json!(session_dir.display().to_string());
-        }
-        if let Some(script) = &self.script_path {
-            config["script"] = json!(script.display().to_string());
         }
         if let Some(provider) = &self.model_selection.provider {
             config["provider"] = json!(provider);

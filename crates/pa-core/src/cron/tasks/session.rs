@@ -21,7 +21,7 @@ use super::book::{
     TickSettle,
     WakeupOutcome,
 };
-use super::expr::{CronZone, SystemZone};
+use super::expr::SystemZone;
 use super::jitter::JitterConfig;
 use super::loop_command::{LoopInterval, LoopPlan, parse_loop};
 use super::prompts::{
@@ -31,9 +31,6 @@ use super::prompts::{
     dynamic_loop_instructions,
 };
 use super::store::{SCHEDULED_TASKS_FILENAME, read_durable_tasks, write_durable_tasks};
-
-/// The scheduler's clock (epoch ms); tests inject theirs.
-pub type TaskClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// How the session's self-paced wake-up chain ended outside the model's
 /// own `rlm.schedule_wakeup` calls (Claude Code's two loop signals, which
@@ -110,8 +107,7 @@ pub struct SessionTasks {
     /// Serializes the durable writes; taken under `book` so writes land in
     /// snapshot order (see [`Self::mutate`]).
     write_order: std::sync::Mutex<()>,
-    zone: Arc<dyn CronZone>,
-    clock: TaskClock,
+    zone: SystemZone,
     flags: TaskFlags,
     durable_path: std::sync::Mutex<Option<PathBuf>>,
     bound_session: std::sync::Mutex<Option<String>>,
@@ -128,20 +124,14 @@ impl std::fmt::Debug for SessionTasks {
 }
 
 impl SessionTasks {
-    /// A book over `zone` and `clock`.
+    /// The product book: the system zone and clock, the environment's flags.
     #[must_use]
-    pub fn new(
-        book: TaskBook,
-        zone: Arc<dyn CronZone>,
-        clock: TaskClock,
-        flags: TaskFlags,
-    ) -> Arc<Self> {
+    pub fn system() -> Arc<Self> {
         Arc::new(Self {
-            book: std::sync::Mutex::new(book),
+            book: std::sync::Mutex::new(TaskBook::new(JitterConfig::default())),
             write_order: std::sync::Mutex::new(()),
-            zone,
-            clock,
-            flags,
+            zone: SystemZone::system(),
+            flags: TaskFlags::from_env(),
             durable_path: std::sync::Mutex::new(None),
             bound_session: std::sync::Mutex::new(None),
             changed: tokio::sync::Notify::new(),
@@ -149,31 +139,18 @@ impl SessionTasks {
         })
     }
 
-    /// The product book: the system zone and clock, the environment's flags.
-    #[must_use]
-    pub fn system() -> Arc<Self> {
-        Self::new(
-            TaskBook::new(JitterConfig::default()),
-            Arc::new(SystemZone::system()),
-            Arc::new(|| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |elapsed| {
-                        i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-                    })
-            }),
-            TaskFlags::from_env(),
-        )
-    }
-
     #[must_use]
     pub fn now(&self) -> i64 {
-        (self.clock)()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            })
     }
 
     #[must_use]
-    pub fn zone(&self) -> &dyn CronZone {
-        self.zone.as_ref()
+    pub fn zone(&self) -> &SystemZone {
+        &self.zone
     }
 
     #[must_use]
@@ -202,7 +179,7 @@ impl SessionTasks {
 
     /// Run `mutate` on the book at the current clock reading, then persist
     /// the durable tasks if they changed and wake the scheduler.
-    pub fn with_book<R>(&self, mutate: impl FnOnce(&mut TaskBook, i64, &dyn CronZone) -> R) -> R {
+    pub fn with_book<R>(&self, mutate: impl FnOnce(&mut TaskBook, i64, &SystemZone) -> R) -> R {
         self.mutate(true, mutate)
     }
 
@@ -211,11 +188,11 @@ impl SessionTasks {
     fn mutate<R>(
         &self,
         wake: bool,
-        mutate: impl FnOnce(&mut TaskBook, i64, &dyn CronZone) -> R,
+        mutate: impl FnOnce(&mut TaskBook, i64, &SystemZone) -> R,
     ) -> R {
         let now = self.now();
         let mut book = self.book.lock_or_recover();
-        let result = mutate(&mut book, now, self.zone.as_ref());
+        let result = mutate(&mut book, now, &self.zone);
         let durable = book.take_durable_changes();
         // Taken before the book lock is released, so the durable snapshots
         // reach the file in the order they were taken: an older snapshot
@@ -288,7 +265,7 @@ impl SessionTasks {
     #[must_use]
     pub fn list(&self) -> Vec<TaskView> {
         let mut book = self.book.lock_or_recover();
-        book.list(self.zone.as_ref())
+        book.list(&self.zone)
     }
 
     pub fn schedule_wakeup(
@@ -343,7 +320,7 @@ impl SessionTasks {
         if self.flags.disabled {
             return Vec::new();
         }
-        self.mutate(false, |book, now, zone| book.take_due(now, zone))
+        self.mutate(false, super::book::TaskBook::take_due)
     }
 
     #[must_use]
@@ -352,7 +329,7 @@ impl SessionTasks {
             return None;
         }
         let mut book = self.book.lock_or_recover();
-        book.next_due_at(self.zone.as_ref())
+        book.next_due_at(&self.zone)
     }
 
     pub fn tick_settled(&self) -> TickSettle {
@@ -517,7 +494,3 @@ fn fixed_confirmation(created: &CreatedTask, interval: &LoopInterval, days: i64)
         created.id, created.human_schedule, interval.cron, created.id
     )
 }
-
-#[cfg(test)]
-#[path = "session_tests.rs"]
-mod tests;

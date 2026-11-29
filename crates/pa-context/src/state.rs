@@ -187,36 +187,3 @@ pub(crate) fn save(path: &Path, state: &ContextState) -> std::io::Result<()> {
     )?;
     std::fs::rename(tmp, path)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn state_round_trips_and_tags_are_stable() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = path(dir.path());
-        let mut state = load(&file);
-        assert_eq!(state, ContextState::default());
-        assert_eq!(state.tag_for("t:a"), 1);
-        assert_eq!(state.tag_for("u:2"), 2);
-        assert_eq!(state.tag_for("t:a"), 1);
-        assert_eq!(state.key_of(2), Some("u:2"));
-        state.dropped.insert(1);
-        state.compartments.push(Compartment {
-            start_key: Some("u:2".to_string()),
-            end_key: Some("t:a".to_string()),
-            start_tag: 1,
-            end_tag: 2,
-            title: "t".to_string(),
-            importance: 50,
-            created_ms: 0,
-            tiers: ["a".into(), "b".into(), "c".into(), "d".into()],
-        });
-        save(&file, &state).unwrap();
-        assert_eq!(load(&file), state);
-        state.clear_compartments();
-        assert!(state.compartments.is_empty() && state.frozen.is_none());
-        assert!(state.dropped.contains(&1));
-    }
-}

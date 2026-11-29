@@ -18,9 +18,6 @@ use serde_json::{Map, Value};
 
 use super::convert::{CacheMode, RequestSettings};
 
-/// The settings file's name (`ACCOUNT_FILE_NAME`).
-pub(crate) const SETTINGS_FILE: &str = crate::config::CONFIG_FILE_NAME;
-
 /// The settings file pi's plugin uses in this environment: the sidecar
 /// the routing reads too (`config.rs`), one file resolved one way.
 #[must_use]

@@ -118,9 +118,7 @@ fn checkout_runtime_dirs() -> (Option<std::path::PathBuf>, Option<std::path::Pat
 }
 
 /// The venv interpreter path (the bootstrap's `kernel_venv_python`
-/// shape, computed here — never exported from production for a harness
-/// helper: the accepted review fix from the TS port kept exactly this
-/// class of test-only resolution out of the production surface).
+/// shape, computed here rather than exported from production).
 #[must_use]
 fn venv_python(venv: &std::path::Path) -> std::path::PathBuf {
     if cfg!(windows) {
@@ -131,9 +129,8 @@ fn venv_python(venv: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// The XDG fallback dir the kernel bootstrap itself would use when the
-/// primary venv parent is not creatable — computed here, never exported
-/// from production (the accepted review fix from the TS port: no
-/// speculative production surface for a test-only helper).
+/// primary venv parent is not creatable — computed here rather than
+/// exported from production.
 #[must_use]
 fn xdg_kernel_venv_dir() -> std::path::PathBuf {
     let data_home = std::env::var("XDG_DATA_HOME")

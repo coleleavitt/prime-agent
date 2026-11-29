@@ -1,6 +1,0 @@
-# Baseline for rule `pa-test-proc-self-fd-number`: findings already in the tree when it was written.
-# `prime-agent rules check` fails only on findings not listed here; `prime-agent rules baseline pa-test-proc-self-fd-number` rewrites it.
-# <path>\t<fingerprint>\t<line>\t<excerpt>
-crates/pa-daemon/src/socket.rs	29b1691e5ad18cb5	707	"/proc/self/fd/{fd}"
-crates/pa-daemon/src/socket.rs	f224d5233b7ac13b	725	"/proc/self/fd/{listener_fd}"
-crates/pa-daemon/src/socket.rs	f224d5233b7ac13b	728	"/proc/self/fd/{listener_fd}"

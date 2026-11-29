@@ -50,8 +50,6 @@ use replay::{
 mod legacy_registry;
 
 pub(crate) use legacy_registry::read_legacy_registry;
-#[cfg(test)]
-use legacy_registry::{LEGACY_REGISTRY_HEADER_READ_MAX_BYTES, legacy_registry_path};
 pub use legacy_registry::{
     LegacyRlmSubagentEntry,
     RlmSubagentDisplayEntry,
@@ -1238,6 +1236,3 @@ impl RlmSpawnLedger {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

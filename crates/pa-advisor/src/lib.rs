@@ -44,33 +44,19 @@ pub fn consultation_prompt(transcript: &str, question: &str) -> String {
     format!("<conversation>\n{transcript}\n</conversation>\n\nThe agent asks:\n{question}")
 }
 
-/// Resolves a session's advisor model from its selector.
-pub type ModelFactory = Arc<dyn Fn(&SessionFeatureContext, &str) -> SideModel + Send + Sync>;
-/// Reads the session's advisor selector (production: the `experimental`
-/// settings); `None` leaves the advisor off.
-pub type SelectorReader = Arc<dyn Fn(&SessionFeatureContext) -> Option<String> + Send + Sync>;
-
 type Transcripts = Arc<Mutex<HashMap<String, Vec<AgentMessage>>>>;
 
 /// The feature.
 pub struct AdvisorFeature {
     transcripts: Transcripts,
-    selector: SelectorReader,
-    model_factory: ModelFactory,
 }
 
-fn default_selector(context: &SessionFeatureContext) -> Option<String> {
+/// The session's advisor selector from the `experimental` settings; `None`
+/// leaves the advisor off.
+fn advisor_selector(context: &SessionFeatureContext) -> Option<String> {
     pa_core::settings::SettingsManager::create(&context.cwd, &context.agent_dir)
         .experimental()
         .advisor_model
-}
-
-fn default_model(context: &SessionFeatureContext, selector: &str) -> SideModel {
-    SideModel::Selector {
-        selector: selector.to_string(),
-        agent_dir: context.agent_dir.clone(),
-        cwd: context.cwd.clone(),
-    }
 }
 
 impl Default for AdvisorFeature {
@@ -80,20 +66,12 @@ impl Default for AdvisorFeature {
 }
 
 impl AdvisorFeature {
-    /// The production feature: the selector from `experimental`, the model
-    /// through the registry.
+    /// The feature: the selector from `experimental`, the model through the
+    /// registry.
     #[must_use]
     pub fn new() -> Self {
-        Self::with(Arc::new(default_selector), Arc::new(default_model))
-    }
-
-    /// A feature with its selector and model injected (tests, embedders).
-    #[must_use]
-    pub fn with(selector: SelectorReader, model_factory: ModelFactory) -> Self {
         Self {
             transcripts: Arc::new(Mutex::new(HashMap::new())),
-            selector,
-            model_factory,
         }
     }
 }
@@ -142,10 +120,14 @@ impl SessionFeature for AdvisorFeature {
         context: &SessionFeatureContext,
         handlers: &mut HostRequestHandlers,
     ) {
-        let Some(selector) = (self.selector)(context) else {
+        let Some(selector) = advisor_selector(context) else {
             return;
         };
-        let model = (self.model_factory)(context, &selector);
+        let model = SideModel::Selector {
+            selector: selector.clone(),
+            agent_dir: context.agent_dir.clone(),
+            cwd: context.cwd.clone(),
+        };
         let transcripts = Arc::clone(&self.transcripts);
         let session_id = context.session_id.clone();
         let telemetry = context.telemetry.clone();
@@ -201,7 +183,7 @@ impl SessionFeature for AdvisorFeature {
     }
 
     fn on_session_start(&self, context: &Arc<SessionFeatureContext>, history: &[AgentMessage]) {
-        if (self.selector)(context).is_none() {
+        if advisor_selector(context).is_none() {
             return;
         }
         let kept = history.len().saturating_sub(KEPT_MESSAGES);
@@ -236,9 +218,6 @@ impl SessionFeature for AdvisorFeature {
 
     /// The `advisor` skill only where an advisor model is configured.
     fn session_skill_visible(&self, context: &SessionFeatureContext, skill_name: &str) -> bool {
-        skill_name != ADVISOR_SKILL || (self.selector)(context).is_some()
+        skill_name != ADVISOR_SKILL || advisor_selector(context).is_some()
     }
 }
-
-#[cfg(test)]
-mod tests;

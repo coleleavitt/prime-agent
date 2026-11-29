@@ -1,5 +1,5 @@
 //! Refreshed OAuth credentials `auth.json` could not take (the backend
-//! keeps them, see [`AuthStorageBackend::keep_unsaved_refresh`]): served
+//! keeps them, see [`FileAuthStorageBackend::keep_unsaved_refresh`]): served
 //! over the stored login they replace, saved again under a bounded backoff,
 //! and reported once, without a token value.
 
@@ -65,7 +65,7 @@ impl AuthStorage {
         let mut document = AuthStorageData::default();
         document.insert(provider, credential);
         let kept = match serde_json::to_string_pretty(&document.0) {
-            Ok(content) => self.storage.keep_unsaved_refresh(provider, content, claim),
+            Ok(content) => self.storage.keep_unsaved_refresh(provider, &content, claim),
             Err(_) => UnsavedRefreshKept::NotKept,
         };
         let message = match kept {

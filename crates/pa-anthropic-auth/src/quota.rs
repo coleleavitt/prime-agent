@@ -513,6 +513,3 @@ pub(crate) fn reserve_from_env() -> Option<f64> {
         .and_then(|value| value.trim().parse::<f64>().ok())
         .filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent))
 }
-
-#[cfg(test)]
-mod tests;

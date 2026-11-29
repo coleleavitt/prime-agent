@@ -7,7 +7,7 @@
 //! installed feature to register its kernel host-request handlers for the
 //! session it is building and, when any feature is installed, routes the
 //! session's tool-call and run-end lifecycle through them. With nothing
-//! installed (the native product, and every native test) the seam is a
+//! installed (the native product) the seam is a
 //! no-op: no hook is installed on the agent loop at all.
 //!
 //! Submodules: [`policy`] routes a session's tool calls, kernel host
@@ -163,7 +163,7 @@ pub struct SessionFeatureContext {
     /// fact).
     pub model: pa_agent::types::Model,
     /// The session's telemetry; `None` for sessions without telemetry
-    /// (opted out, tests, one-shot paths).
+    /// (opted out, one-shot paths).
     pub telemetry: Option<FeatureTelemetry>,
     /// The session's depth in the RLM recursion tree: 0 for a top-level
     /// session, N for a child spawned at depth N.
@@ -356,16 +356,8 @@ impl std::fmt::Debug for FeatureTelemetry {
 }
 
 impl FeatureTelemetry {
-    /// Wrap a raw tracking function (a feature test's recorder). Unlike
-    /// [`Self::from_wiring`] it applies no catalog check or switch.
-    pub fn new(track: impl Fn(&str, Properties) + Send + Sync + 'static) -> Self {
-        Self {
-            track: Arc::new(move |name, properties: &Properties| track(name, properties.clone())),
-        }
-    }
-
     /// The handle over one session's telemetry wiring (the engine builds
-    /// it per session; a feature's tests build it over a mock-sink client).
+    /// it per session).
     #[must_use]
     pub fn from_wiring(wiring: &TelemetryWiring) -> Self {
         let client: TelemetryClient = wiring.client.clone();
@@ -1112,6 +1104,3 @@ pub(crate) async fn observe_agent_events(
         })
         .await;
 }
-
-#[cfg(test)]
-mod tests;

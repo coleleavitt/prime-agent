@@ -224,18 +224,3 @@ struct HeartbeatCatalogEntry {
     schedule: AgentCronSchedule,
     created_at: String,
 }
-
-/// Shared builder for [`CreateAgentCronJobInput`] used by the store's tests.
-#[cfg(test)]
-pub(crate) fn input(prompt: &str, schedule_text: &str, now: u64) -> CreateAgentCronJobInput {
-    CreateAgentCronJobInput {
-        active_session_id: "live-1".to_string(),
-        session_id: "session-1".to_string(),
-        session_file: "/w/session.jsonl".to_string(),
-        cwd: "/w".to_string(),
-        prompt: prompt.to_string(),
-        schedule_text: schedule_text.to_string(),
-        now: Some(now),
-        ..Default::default()
-    }
-}

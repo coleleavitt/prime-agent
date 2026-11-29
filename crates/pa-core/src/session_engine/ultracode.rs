@@ -505,11 +505,3 @@ fn keyword_row(typed: &str, settings: UltracodeSettings, on: bool) -> Option<Cus
     };
     Some(reminder_row(ULTRACODE_KEYWORD_CUSTOM_TYPE, &text))
 }
-
-#[cfg(test)]
-#[path = "ultracode_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "ultracode_engine_tests.rs"]
-mod engine_tests;

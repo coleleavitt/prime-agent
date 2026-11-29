@@ -127,17 +127,4 @@ impl SupervisorChildSessions {
         let watcher = Arc::clone(&self.inner);
         tokio::spawn(async move { watcher.watch_child_settle(&record).await });
     }
-
-    /// Test seam: leave one pushed child as a resumable sweeping Stop does.
-    #[cfg(test)]
-    pub(crate) async fn stop_test_child(&self, child_id: &str) {
-        let Some(record) = self.inner.find_record(child_id).await else {
-            panic!("no child {child_id}");
-        };
-        let mut row = record.lock().await;
-        row.run.apply(RunEvent::Cancel {
-            reason: Some("Stopped by user".to_string()),
-        });
-        row.stop.sweep(/*leave_resumable*/ true);
-    }
 }

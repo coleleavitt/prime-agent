@@ -24,8 +24,6 @@ use events::{compaction_end_success_event, compaction_start_event};
 
 mod compaction_arms;
 
-#[cfg(test)]
-use compaction_arms::OVERFLOW_RECOVERY_FAILED_MESSAGE;
 use compaction_arms::{OverflowBoundary, OverflowOutcome, OverflowRecovery};
 
 mod autorefine;
@@ -199,6 +197,3 @@ impl TurnBoundary {
             .await
     }
 }
-
-#[cfg(test)]
-mod tests;

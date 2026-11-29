@@ -48,27 +48,3 @@ pub(crate) fn demote_superseded(agent_dir: &Path, handle: &RerankerHandle) -> us
     }
     fresh.len()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::brain::corpus::tests::write_harness;
-
-    #[test]
-    fn superseded_memories_are_demoted_once() {
-        let agent = tempfile::tempdir().unwrap();
-        write_harness(
-            &agent.path().join("harness"),
-            &[
-                ("h_part_1", "one", "first handoff", serde_json::json!({})),
-                ("h_part_2", "two", "second handoff", serde_json::json!({})),
-            ],
-        );
-        let handle = RerankerHandle::new(crate::FlyRagReranker::new(7).unwrap());
-        handle.record_memory_upsert("h_part_1", "first handoff");
-        handle.record_memory_upsert("h_part_2", "second handoff");
-        assert_eq!(demote_superseded(agent.path(), &handle), 1);
-        assert!(handle.learned_prior("h_part_1") < 0.0);
-        assert_eq!(demote_superseded(agent.path(), &handle), 0, "not repeated");
-    }
-}

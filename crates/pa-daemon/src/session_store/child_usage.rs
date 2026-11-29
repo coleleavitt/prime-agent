@@ -292,12 +292,6 @@ impl SessionFile {
                             == file_identity(&file.metadata()?),
                     "attribution recovery tail changed before completion"
                 );
-                #[cfg(test)]
-                if super::child_usage_tests::FAIL_CHILD_TAIL_COMPLETION
-                    .with(|fault| fault.replace(false))
-                {
-                    anyhow::bail!("injected owned tail completion IO error");
-                }
                 // The append-mode descriptor writes only the missing owned bytes;
                 // append_cached would insert a newline into this incomplete row.
                 file.write_all(&receipt.bytes[present..])?;
@@ -389,26 +383,13 @@ impl SessionFile {
                     full.trace_upload.clone_from(&self.trace_upload);
                     full.child_usage_recovery
                         .clone_from(&self.child_usage_recovery);
-                    full.anthropic_warning_shown = self.anthropic_warning_shown;
                     *self = full;
                 }
             }
             self.child_usage_recovery.created.insert(receipt.entry.id);
-            #[cfg(test)]
-            if let Some(hook) =
-                super::child_usage_tests::AFTER_CHILD_OBSERVE.with(|hook| hook.borrow_mut().take())
-            {
-                hook();
-            }
             if mode == ChildUsageRecoveryMode::Confirm {
                 // This proof and sync belong to the already admitted recovery.
                 // Release may be draining it; do not start a second admission.
-                #[cfg(test)]
-                if super::child_usage_tests::FAIL_CHILD_CONFIRM_SYNC
-                    .with(|fault| fault.replace(false))
-                {
-                    anyhow::bail!("injected attribution confirmation sync failure");
-                }
                 ensure!(
                     file_identity(&std::fs::metadata(&self.path)?)
                         == file_identity(&file.metadata()?),

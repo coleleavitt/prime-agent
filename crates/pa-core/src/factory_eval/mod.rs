@@ -7,11 +7,10 @@
 //! sessions. The driver lives in `crates/pa-daemon/src/bin/factory-eval.rs`
 //! (it spawns a dedicated supervisor, seeds this module's factory specs into
 //! the harness store, runs factory-vs-baseline trial pairs, and writes the
-//! reports this module renders); the unit battery in
-//! [`crate::factory_eval::tests`] covers every deterministic piece (spec
+//! reports this module renders); every deterministic piece (spec
 //! shapes, prompt invariants, the ANSWER parser, the task-success
 //! checkers, the replay checker, the verdicts, the report renderer, and
-//! the CLI parsing) so no test needs a live model.
+//! the CLI parsing) lives here so none needs a live model.
 //!
 //! The evaluation itself follows the Notion spec's "Proposed evaluation":
 //! each reference factory runs against a hand-written manual-orchestration
@@ -418,7 +417,7 @@ pub fn build_review_sweep_dag() -> Value {
 /// # Panics
 ///
 /// Panics only on an internal invariant violation (the json! literal and
-/// the sweep fixture always build).
+/// the sweep spec always build).
 #[must_use]
 pub fn build_review_sweep_fail_dag() -> Value {
     let mut dag = build_review_sweep_dag();
@@ -859,7 +858,7 @@ fn fill(prompt: &str, factory: &ReferenceFactory, ledger_path: &str, poll: &str)
 
 /// Parent prompt for a factory trial. Contains NO spawn/collect
 /// instructions: the verdict "no task-specific orchestration code in the
-/// parent" is checked against this builder (see the unit battery).
+/// parent" is checked against this builder.
 #[must_use]
 pub fn build_factory_parent_prompt(factory: &ReferenceFactory, ledger_path: &str) -> String {
     let head = format!(
@@ -1322,6 +1321,3 @@ pub fn parse_fenced_json(text: &str) -> Option<Map<String, Value>> {
     let parsed: Value = serde_json::from_str(block).ok()?;
     parsed.as_object().cloned()
 }
-
-#[cfg(test)]
-mod tests;

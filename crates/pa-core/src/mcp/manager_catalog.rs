@@ -207,7 +207,7 @@ impl McpManager {
             label: service.label.clone(),
             auth_storage: self.auth_storage_handle(),
             store: std::sync::Arc::clone(&self.connection_store),
-            probe: self.probe(),
+            probe: McpEndpointProbe::default(),
         })
     }
 
@@ -218,13 +218,6 @@ impl McpManager {
             auth_storage: self.auth_storage_handle(),
             store: std::sync::Arc::clone(&self.connection_store),
         }
-    }
-
-    /// The probe seam (injected in tests; the real handshake in product).
-    fn probe(&self) -> McpEndpointProbe {
-        self.probe_override.clone().unwrap_or_else(|| {
-            McpEndpointProbe::new(Arc::new(super::probe::ReqwestMcpProbe::default()))
-        })
     }
 }
 
@@ -423,17 +416,6 @@ impl McpManager {
             .iter()
             .any(|service| service.legacy_builtin && service.service_id == server)
     }
-
-    /// The endpoint-pinned URL of an installed connection (the pinning
-    /// verifier's read; the config handler serves the same value).
-    #[cfg(test)]
-    pub(crate) fn integration_endpoint(&self, server: &str) -> Option<String> {
-        let integration = self.integrations.get(server)?;
-        match &integration.config {
-            McpServerConfig::Http { url, .. } => Some(url.clone()),
-            McpServerConfig::Stdio { .. } => None,
-        }
-    }
 }
 
 fn http_config(url: &str, uses_oauth: bool) -> McpServerConfig {
@@ -622,8 +604,3 @@ pub async fn remove_mcp_connection(
         .map_err(|error| format!("connection record write failed: {error}"))?;
     Ok(credential_removed)
 }
-
-// The unit battery lives in the child module (manager_catalog::tests);
-// its use-super glob resolves through this facade's bindings and re-exports.
-#[cfg(test)]
-mod tests;

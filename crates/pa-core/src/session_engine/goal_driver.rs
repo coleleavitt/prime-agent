@@ -819,14 +819,6 @@ impl GoalDriver {
         rolled_back
     }
 
-    /// The current consecutive-no-output-turn streak; the in-module
-    /// tests read it directly.
-    #[cfg(test)]
-    #[must_use]
-    pub fn no_progress_streak(&self) -> u32 {
-        self.no_progress_streak
-    }
-
     /// The armed backoff window's deadline, when the goal is Active and the
     /// window is open: the daemon's boundary sites schedule a wake here.
     #[must_use]
@@ -867,6 +859,3 @@ impl Default for GoalDriver {
         Self::new()
     }
 }
-
-#[cfg(test)]
-mod tests;

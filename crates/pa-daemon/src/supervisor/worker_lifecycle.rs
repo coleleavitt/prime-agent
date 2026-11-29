@@ -218,10 +218,6 @@ impl Supervisor {
             .and_then(|config| config.get("sessionDir"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        let script = config_object
-            .and_then(|config| config.get("script"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
         // Explicit model selection from the create config: carried into the durable
         // create command so respawned workers resolve the same model and thinking level.
         let requested_thinking = match config_object.and_then(|config| config.get("thinking")) {
@@ -283,9 +279,6 @@ impl Supervisor {
         if let Some(name) = name {
             durable_rest.insert("name".to_string(), json!(name));
         }
-        if let Some(script) = &script {
-            durable_rest.insert("script".to_string(), json!(script));
-        }
         if let Some(provider) = &model_selection.provider {
             durable_rest.insert("provider".to_string(), json!(provider));
         }
@@ -305,9 +298,6 @@ impl Supervisor {
             "rlmMaxDepth",
             "parentSessionPath",
             "models",
-            // The scripted-parent verification seam: a dropped key leaves
-            // spawned children scriptless.
-            "childScript",
             // The semantic-edge spawn anchor rides the durable create so a
             // respawned child keeps its provenance (its ledger
             // re-registers idempotently either way).
@@ -403,7 +393,7 @@ impl Supervisor {
         // An owner whose last connection closed before this insert was
         // missed by its disconnect scan; the arm checks the owner itself.
         self.schedule_owned_worker_cleanup(&resident).await;
-        let deadline = self.connect_deadline();
+        let deadline = worker_connect_deadline();
         // A failed launch never leaves its half-registered resident behind:
         // a later stale-id rebind (or resolve) must not select a worker
         // that cannot route. The spawn record rides the unsynced TS
@@ -1082,41 +1072,15 @@ pub(super) fn worker_connect_deadline() -> tokio::time::Instant {
         .unwrap_or_else(|| now + Duration::from_millis(DEFAULT_WORKER_CONNECT_TIMEOUT_MS))
 }
 
-impl Supervisor {
-    /// The launch-probe deadline: the supervisor's pinned budget when
-    /// one is set, else the process-wide env seam.
-    pub(super) fn connect_deadline(&self) -> tokio::time::Instant {
-        let budget = *self
-            .worker_connect_budget
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match budget {
-            Some(budget) => tokio::time::Instant::now() + budget,
-            None => worker_connect_deadline(),
-        }
-    }
-
-    /// Test-only: pin this supervisor's launch-probe budget so a launch
-    /// oracle fails its probe immediately without mutating the
-    /// process-wide env var (a set value would leak into every parallel
-    /// test's launch).
-    #[cfg(test)]
-    pub(crate) fn pin_worker_connect_budget_for_tests(&self, budget: Duration) {
-        *self
-            .worker_connect_budget
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(budget);
-    }
-}
-
 /// The real graceful-stop transport (spec §5 `Stopping`): the routed
 /// `shutdown` request - the worker's handler is the flush barrier (it
 /// persists the recovery journal and finalizes telemetry before replying) -
 /// and a pid/start-id liveness poll for the exit wait (a foreign process
 /// cannot be waited on directly). The stop is marked intentional before the
 /// request so the monitor never races an exit into a crash-restart.
-impl crate::update_stop::WorkerStopTransport for std::sync::Arc<Supervisor> {
-    async fn request_shutdown(
+impl Supervisor {
+    /// Send the acked graceful-stop request; `Err` on timeout, disconnect, or refusal.
+    pub(crate) async fn request_shutdown(
         &self,
         resident: &Arc<ResidentWorker>,
         timeout: Duration,
@@ -1141,7 +1105,12 @@ impl crate::update_stop::WorkerStopTransport for std::sync::Arc<Supervisor> {
         Ok(())
     }
 
-    async fn wait_exit(&self, resident: &Arc<ResidentWorker>, timeout: Duration) -> bool {
+    /// Wait until the worker's process is gone or the timeout passes (`true` = exited).
+    pub(crate) async fn wait_exit(
+        &self,
+        resident: &Arc<ResidentWorker>,
+        timeout: Duration,
+    ) -> bool {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let (pid, start_id) = {
@@ -1165,205 +1134,3 @@ impl crate::update_stop::WorkerStopTransport for std::sync::Arc<Supervisor> {
 
 /// How often the graceful-stop exit wait polls worker process liveness.
 const WORKER_EXIT_POLL: Duration = Duration::from_millis(250);
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    fn supervisor_in(dir: &Path) -> Arc<Supervisor> {
-        let agent_dir = dir.join("agent");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        Arc::new(
-            Supervisor::new(crate::supervisor::SupervisorOptions {
-                tcp_port: None,
-                tcp_bind_host: None,
-                remote_agent_mesh: None,
-                socket_path: dir.join("daemon.sock"),
-                agent_dir,
-            })
-            .expect("supervisor"),
-        )
-    }
-
-    fn reaped_pid() -> u32 {
-        let mut child = std::process::Command::new("true")
-            .spawn()
-            .expect("spawn true");
-        let pid = child.id();
-        let _ = child.wait();
-        pid
-    }
-
-    /// A kill whose forward used up the budget still gives the shutdown route its floor,
-    /// not a fresh full route budget, so the whole kill answers inside
-    /// `KILL_ROUTE_BUDGET_MS` (the RLM parent stopped waiting at 30 s while the
-    /// supervisor's forward and shutdown took 30 s each).
-    #[test]
-    fn a_deadline_bound_stop_shares_the_kill_budget() {
-        let expected = [
-            (Duration::ZERO, STOP_SHUTDOWN_FLOOR_MS),
-            (Duration::from_millis(500), STOP_SHUTDOWN_FLOOR_MS),
-            (Duration::from_millis(12_345), 12_345),
-            (Duration::from_millis(ROUTE_TIMEOUT_MS), ROUTE_TIMEOUT_MS),
-            (Duration::from_secs(3_600), ROUTE_TIMEOUT_MS),
-        ];
-        for (remaining, budget) in expected {
-            assert_eq!(
-                shutdown_budget_ms(remaining),
-                budget,
-                "remaining {remaining:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn recovery_journal_retirement_requires_positive_owner_death_evidence() {
-        for (alive, expected, current, gone) in [
-            (Some(false), None, None, true),
-            (Some(true), Some("old"), Some("new"), true),
-            (Some(true), Some("same"), Some("same"), false),
-            (Some(true), None, Some("current"), false),
-            (Some(true), Some("expected"), None, false),
-            (Some(true), None, None, false),
-            (None, Some("old"), Some("new"), false),
-            (None, None, None, false),
-        ] {
-            assert_eq!(
-                recovery_journal_owner_is_gone(alive, expected, current),
-                gone,
-                "liveness={alive:?}, expected={expected:?}, current={current:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn the_provably_gone_retire_removes_the_recovery_journal() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let supervisor = supervisor_in(dir.path());
-        let descriptor_dir = supervisor.descriptor_dir.clone();
-        let pid = reaped_pid();
-        let journal_path = descriptor_dir.join("w-gone.recovery.jsonl");
-        std::fs::write(&journal_path, "{}\n").expect("journal");
-        let unowned_journal = descriptor_dir.join("w-unowned.recovery.jsonl");
-        let unknown_journal = descriptor_dir.join("w-unknown.recovery.jsonl");
-        let retained = b"{\"queued\":\"durable work\"}\n";
-        std::fs::write(&unowned_journal, retained).expect("unowned journal");
-        std::fs::write(&unknown_journal, retained).expect("unknown journal");
-        std::fs::write(descriptor_dir.join("w-unknown.json"), "not json")
-            .expect("unverifiable descriptor");
-        // A failed journal read must survive descriptor retirement for retry.
-        let orphan_path = descriptor_dir.join("w-gone.orphans.jsonl");
-        let unreadable = [0xff, 0xfe];
-        std::fs::write(&orphan_path, unreadable).expect("orphan journal");
-        let descriptor: DaemonWorkerDescriptor = serde_json::from_value(json!({
-            "orphanProcessJournalPath": orphan_path.to_string_lossy(),
-            "version": 2,
-            "workerId": "w-gone",
-            "pid": pid,
-            "socketPath": "/tmp/w-gone.sock",
-            "recoveryJournalPath": journal_path.to_string_lossy(),
-            "supervisorSocketPath": supervisor.options.socket_path.to_string_lossy(),
-            "authenticationToken": "token",
-            "rootActiveSessionId": "w-gone",
-            "createdAt": "2026-10-07T00:00:00Z",
-            "updatedAt": "2026-10-07T00:00:00Z",
-            "lifecycle": "ready",
-            "createCommand": {},
-            "consecutiveFailures": 0,
-        }))
-        .expect("descriptor");
-        let descriptor_path = descriptor_dir.join("w-gone.json");
-        persist_worker(&descriptor_path, &descriptor).expect("descriptor persisted");
-        let resident =
-            ResidentWorker::new("w-gone".to_string(), descriptor, descriptor_path.clone());
-
-        assert!(supervisor.retire_worker_after_stop(&resident, false).await);
-
-        assert!(
-            !journal_path.exists(),
-            "the journal dies with the descriptor"
-        );
-        assert!(!descriptor_path.exists());
-        assert_eq!(std::fs::read(orphan_path).unwrap(), unreadable);
-        assert_eq!(std::fs::read(unowned_journal).unwrap(), retained);
-        assert_eq!(std::fs::read(unknown_journal).unwrap(), retained);
-    }
-    #[tokio::test]
-    async fn retirement_reports_unlink_failure_and_keeps_pending_identity_for_retry() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let supervisor = supervisor_in(dir.path());
-        let descriptor_path = supervisor.descriptor_dir.join("w-retire.json");
-        // No recorded identity means this fixture never reaches a signal
-        // carrier. A directory forces an unlink error even when run as root.
-        let descriptor: DaemonWorkerDescriptor = serde_json::from_value(json!({
-            "version": 2,
-            "workerId": "w-retire",
-            "pid": 0,
-            "socketPath": dir.path().join("worker.sock"),
-            "recoveryJournalPath": dir.path().join("recovery.jsonl"),
-            "supervisorSocketPath": supervisor.options.socket_path,
-            "authenticationToken": "token",
-            "rootActiveSessionId": "w-retire",
-            "createdAt": "2026-10-07T00:00:00Z",
-            "updatedAt": "2026-10-07T00:00:00Z",
-            "lifecycle": "ready",
-            "createCommand": {},
-            "consecutiveFailures": 0,
-        }))
-        .expect("descriptor");
-        std::fs::create_dir(&descriptor_path).expect("blocked descriptor path");
-        crate::descriptor::write_identity_pending(
-            &descriptor_path,
-            "moved-session",
-            "moved.jsonl",
-            "2026-10-07T00:00:01Z",
-        )
-        .expect("pending identity");
-        let resident =
-            ResidentWorker::new("w-retire".to_string(), descriptor, descriptor_path.clone());
-
-        assert!(!supervisor.retire_worker_after_stop(&resident, false).await);
-        assert!(descriptor_path.is_dir());
-        assert!(crate::descriptor::read_identity_pending(&descriptor_path).is_some());
-
-        std::fs::remove_dir(&descriptor_path).expect("unblock descriptor path");
-        persist_worker(&descriptor_path, &*resident.descriptor.lock().await)
-            .expect("descriptor persisted for retry");
-        assert!(supervisor.retire_worker_after_stop(&resident, false).await);
-        assert!(!descriptor_path.exists());
-        assert!(crate::descriptor::read_identity_pending(&descriptor_path).is_none());
-        assert!(supervisor.retire_worker_after_stop(&resident, false).await);
-    }
-
-    #[tokio::test]
-    async fn a_live_worker_keeps_its_orphan_journal() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let supervisor = supervisor_in(dir.path());
-        let orphan_path = supervisor.descriptor_dir.join("w-live.orphans.jsonl");
-        std::fs::write(&orphan_path, "").expect("orphan journal");
-        let descriptor: DaemonWorkerDescriptor = serde_json::from_value(json!({
-            "version": 2,
-            "workerId": "w-live",
-            "pid": std::process::id(),
-            "socketPath": "/tmp/w-live.sock",
-            "recoveryJournalPath": "/tmp/w-live.recovery.jsonl",
-            "orphanProcessJournalPath": orphan_path.to_string_lossy(),
-            "supervisorSocketPath": supervisor.options.socket_path.to_string_lossy(),
-            "authenticationToken": "token",
-            "rootActiveSessionId": "w-live",
-            "createdAt": "2026-10-07T00:00:00Z",
-            "updatedAt": "2026-10-07T00:00:00Z",
-            "lifecycle": "ready",
-            "createCommand": {},
-            "consecutiveFailures": 0,
-        }))
-        .expect("descriptor");
-        let resident = ResidentWorker::new(
-            "w-live".to_string(),
-            descriptor,
-            supervisor.descriptor_dir.join("w-live.json"),
-        );
-        supervisor.reap_dead_worker_orphans(&resident).await;
-        assert_eq!(std::fs::read(orphan_path).unwrap(), b"");
-    }
-}

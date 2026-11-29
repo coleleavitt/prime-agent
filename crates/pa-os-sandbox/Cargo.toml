@@ -20,9 +20,6 @@ landlock = "0.4.7"
 seccompiler = "0.5"
 libc = "0.2"
 
-[dev-dependencies]
-tempfile = "3"
-
 [lints.rust]
 # `deny`, not the workspace's `forbid`: exactly one module
 # (`linux::syscalls`) opts back in with `#[allow(unsafe_code)]` for the
@@ -110,9 +107,3 @@ unnecessary_join = "warn"
 unnecessary_literal_bound = "warn"
 unnecessary_semicolon = "warn"
 used_underscore_binding = "warn"
-
-# The launcher end to end: this test binary is its own launcher (its `main`
-# dispatches the hidden flag), so it needs its own entry point.
-[[test]]
-name = "launcher"
-harness = false

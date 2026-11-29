@@ -83,10 +83,8 @@ pub mod settings;
 pub mod skills;
 pub mod slash_command_args;
 pub mod swarm_eval;
-#[cfg(test)]
-mod test_support;
-// The router is consumed only by the session engine's host handler and the
-// unit batteries; per the crate facade policy its surface stays crate-private.
+// The router is consumed only by the session engine's host handler; per the
+// crate facade policy its surface stays crate-private.
 pub(crate) mod system_router;
 pub mod update;
 pub mod workspace_trust;

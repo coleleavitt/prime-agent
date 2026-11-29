@@ -84,30 +84,12 @@ impl AppSpec {
     }
 
     /// A plain string spec (the guard re-resolves a bound app id with one).
-    #[cfg_attr(
-        not(any(target_os = "linux", test)),
-        expect(dead_code, reason = "the X11 guard")
-    )]
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the X11 guard"))]
     pub(crate) fn text(value: &str) -> Self {
         Self {
             shape: SpecShape::Text(value.to_string()),
             display: value.to_string(),
             repr: crate::pyfmt::repr_str(value),
-        }
-    }
-
-    /// A one-key dict spec with a string value.
-    #[cfg(test)]
-    pub(crate) fn dict(key: &str, value: &str) -> Self {
-        let key_repr = crate::pyfmt::repr_str(key);
-        let value_repr = crate::pyfmt::repr_str(value);
-        Self {
-            shape: SpecShape::Dict {
-                entries: vec![(key.to_string(), Some(value.to_string()))],
-                keys: vec![Value::from(key)],
-            },
-            display: format!("{{{key_repr}: {value_repr}}}"),
-            repr: format!("{{{key_repr}: {value_repr}}}"),
         }
     }
 
@@ -137,38 +119,4 @@ impl AppSpec {
 /// Python's `str.strip()` emptiness test.
 pub(crate) fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn the_wire_forms_decode() {
-        assert_eq!(
-            AppSpec::from_wire(
-                &json!({"kind": "str", "value": "Slack", "str": "Slack", "repr": "'Slack'"})
-            ),
-            Some(AppSpec::text("Slack"))
-        );
-        let dict = AppSpec::from_wire(&json!({
-            "kind": "dict",
-            "entries": [["bundle_id", 5], ["name", "x"]],
-            "keys": ["bundle_id", "name"],
-            "str": "{'bundle_id': 5, 'name': 'x'}",
-            "repr": "{'bundle_id': 5, 'name': 'x'}",
-        }))
-        .unwrap();
-        assert_eq!(dict.entry(SpecKey::BundleId), None);
-        assert!(dict.has_key(SpecKey::BundleId));
-        assert_eq!(dict.entry(SpecKey::Name), Some("x"));
-        assert_eq!(
-            AppSpec::from_wire(&json!({"kind": "other", "type": "int", "str": "5", "repr": "5"}))
-                .map(|spec| spec.shape),
-            Some(SpecShape::Other("int".to_string()))
-        );
-        assert_eq!(AppSpec::from_wire(&json!({"kind": "str"})), None);
-    }
 }

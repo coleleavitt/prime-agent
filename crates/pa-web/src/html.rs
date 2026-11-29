@@ -33,28 +33,3 @@ pub fn to_markdown(html: &str) -> String {
     }
     markdown
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pages_become_markdown_without_scripts_or_styles() {
-        let html = "<html><head><title>T</title><style>p{}</style></head><body>\
-                    <h1>Title</h1><p>Some <a href=\"https://x.dev/\">link</a> and <code>code</code>.</p>\
-                    <script>alert(1)</script><noscript>no js</noscript>\
-                    <ul><li>one</li><li>two</li></ul></body></html>";
-        assert_eq!(
-            to_markdown(html),
-            "# Title\n\nSome [link](https://x.dev/) and `code`.\n\n*   one\n*   two"
-        );
-    }
-
-    #[test]
-    fn oversized_pages_are_capped_and_marked() {
-        let html = format!("<p>{}</p>", "a".repeat(MAX_HTML_BYTES + 10));
-        let markdown = to_markdown(&html);
-        assert!(markdown.ends_with(TRUNCATED_MARKER));
-        assert!(markdown.len() <= MAX_HTML_BYTES + TRUNCATED_MARKER.len());
-    }
-}

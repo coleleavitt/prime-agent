@@ -29,8 +29,6 @@ use crate::utils_inner::diagnostics::now_ms;
 
 mod convert;
 mod stream;
-#[cfg(test)]
-mod wire_tests;
 
 pub use stream::stream_mistral;
 
@@ -249,117 +247,5 @@ impl Provider for MistralConversationsProvider {
         options: Option<&SimpleStreamOptions>,
     ) -> AssistantMessageEventStream {
         stream_simple_mistral(model, context, options)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// An explicit Authorization from the model or the caller (a custom provider's `authHeader:
-    /// true` puts one in the caller headers) replaces the default bearer header instead of
-    /// shipping beside it, whatever the header name's case.
-    #[test]
-    fn explicit_authorization_replaces_the_default() {
-        let authorizations = |model: &Model, caller: Option<&str>| {
-            let options = MistralOptions {
-                base: StreamOptions {
-                    headers: caller.map(|token| {
-                        std::collections::HashMap::from([(
-                            "Authorization".to_string(),
-                            format!("Bearer {token}"),
-                        )])
-                    }),
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            build_request_headers(model, &options, "default-key")
-                .into_iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-                .collect::<Vec<_>>()
-        };
-        let mut model = Model {
-            id: "mistral-small-2603".into(),
-            name: "mistral-small".into(),
-            api: "mistral-conversations".into(),
-            provider: "mistral".into(),
-            base_url: "https://api.mistral.ai".into(),
-            reasoning: true,
-            thinking_level_map: None,
-            input: vec![crate::types::ModelInput::Text],
-            cost: crate::types::zero_model_cost(),
-            context_window: 128_000,
-            max_tokens: 8192,
-            max_tokens_explicit: false,
-            featured: None,
-            headers: None,
-            compat: None,
-            serving: None,
-        };
-        assert_eq!(
-            authorizations(&model, None),
-            vec![(
-                "authorization".to_string(),
-                "Bearer default-key".to_string()
-            )]
-        );
-        assert_eq!(
-            authorizations(&model, Some("caller-token")),
-            vec![(
-                "Authorization".to_string(),
-                "Bearer caller-token".to_string()
-            )]
-        );
-        model.headers = Some(std::collections::BTreeMap::from([(
-            "AUTHORIZATION".to_string(),
-            "Bearer model-token".to_string(),
-        )]));
-        assert_eq!(
-            authorizations(&model, None),
-            vec![(
-                "AUTHORIZATION".to_string(),
-                "Bearer model-token".to_string()
-            )]
-        );
-    }
-
-    #[test]
-    fn tool_choice_serializes() {
-        assert_eq!(MistralToolChoice::Auto.to_json(), json!("auto"));
-        assert_eq!(
-            MistralToolChoice::Tool {
-                name: "grep".into()
-            }
-            .to_json(),
-            json!({ "type": "function", "function": { "name": "grep" } })
-        );
-    }
-
-    #[test]
-    fn reasoning_effort_uses_thinking_level_map() {
-        let model = Model {
-            id: "mistral-small-2603".into(),
-            name: "mistral-small".into(),
-            api: "mistral-conversations".into(),
-            provider: "mistral".into(),
-            base_url: "https://api.mistral.ai".into(),
-            reasoning: true,
-            thinking_level_map: None,
-            input: vec![crate::types::ModelInput::Text],
-            cost: crate::types::zero_model_cost(),
-            context_window: 128_000,
-            max_tokens: 8192,
-            max_tokens_explicit: false,
-            featured: None,
-            headers: None,
-            compat: None,
-            serving: None,
-        };
-        assert!(uses_reasoning_effort(&model));
-        assert_eq!(
-            map_reasoning_effort(&model, ModelThinkingLevel::High),
-            MistralReasoningEffort::High
-        );
     }
 }

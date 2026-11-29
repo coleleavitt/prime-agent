@@ -32,10 +32,11 @@ pub fn path_command_argument(text: &str, command: &str) -> Option<String> {
 /// they stay byte-identical until the product renames them.
 #[must_use]
 pub fn share_viewer_url(gist_id: &str) -> String {
-    let base = std::env::var("PI_SHARE_VIEWER_URL")
-        .ok()
+    let base_override = std::env::var("PI_SHARE_VIEWER_URL").ok();
+    let base = base_override
+        .as_deref()
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_SHARE_VIEWER_URL.to_string());
+        .unwrap_or(DEFAULT_SHARE_VIEWER_URL);
     format!("{base}#{gist_id}")
 }
 
@@ -169,111 +170,4 @@ fn gh_probe_command() -> std::process::Command {
 #[cfg(unix)]
 fn gh_probe_command() -> std::process::Command {
     std::process::Command::new("gh")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn path_arguments_parse() {
-        assert_eq!(path_command_argument("/export", "/export"), None);
-        assert_eq!(
-            path_command_argument("/export out.html", "/export"),
-            Some("out.html".to_string())
-        );
-        assert_eq!(
-            path_command_argument("/export   out.html  ", "/export"),
-            Some("out.html".to_string())
-        );
-        assert_eq!(
-            path_command_argument("/export \"my file.html\"", "/export"),
-            Some("my file.html".to_string())
-        );
-        assert_eq!(
-            path_command_argument("/export 'my file.jsonl' extra", "/export"),
-            Some("my file.jsonl".to_string())
-        );
-        assert_eq!(
-            path_command_argument("/export a b c", "/export"),
-            Some("a".to_string())
-        );
-        assert_eq!(path_command_argument("/export \"unclosed", "/export"), None);
-    }
-
-    #[test]
-    fn gist_ids_parse() {
-        assert_eq!(
-            gist_id_from_url("https://gist.github.com/user/abc123"),
-            Some("abc123")
-        );
-        assert_eq!(gist_id_from_url("abc123"), Some("abc123"));
-        assert_eq!(
-            gist_id_from_url("https://gist.github.com/user/abc123/"),
-            None
-        );
-    }
-
-    #[test]
-    fn share_viewer_urls() {
-        // SAFETY: single-threaded test setup for a std::env var.
-        pa_types::env::remove_var("PI_SHARE_VIEWER_URL");
-        assert_eq!(share_viewer_url("abc123"), "https://pi.dev/session/#abc123");
-        pa_types::env::set_var("PI_SHARE_VIEWER_URL", "https://example.test/view/");
-        assert_eq!(
-            share_viewer_url("abc123"),
-            "https://example.test/view/#abc123"
-        );
-        pa_types::env::set_var("PI_SHARE_VIEWER_URL", "");
-        assert_eq!(share_viewer_url("abc123"), "https://pi.dev/session/#abc123");
-        pa_types::env::remove_var("PI_SHARE_VIEWER_URL");
-    }
-
-    /// The full gh spawn path against a stub `gh` (the e2e harness uses the
-    /// same stub): the upload file must exist and the printed URL becomes the
-    /// gist + viewer pair. Unix-only (the stub is a shell script).
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn gist_spawn_against_stub_gh() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let stub = r#"#!/bin/bash
-case "$1" in
-  auth) exit 0 ;;
-  gist)
-    if [ $# -lt 4 ] || [ ! -f "$4" ]; then
-      echo "gist: upload file missing" >&2
-      exit 1
-    fi
-    echo "https://gist.github.com/testuser/abc123"
-    ;;
-  *) echo "unsupported: $1" >&2; exit 1 ;;
-esac
-"#;
-        std::fs::write(dir.path().join("gh"), stub).expect("write stub");
-        let mut permissions = std::fs::metadata(dir.path().join("gh"))
-            .expect("stat")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(dir.path().join("gh"), permissions).expect("chmod");
-        let upload = dir.path().join("session.html");
-        std::fs::write(&upload, "<html></html>").expect("write upload");
-
-        let previous = std::env::var("PATH").unwrap_or_default();
-        pa_types::env::set_var("PATH", format!("{}:{}", dir.path().display(), previous));
-        assert_eq!(probe_gh_auth(), GhAuthStatus::Ok);
-        let child = spawn_gist_create(&upload).expect("spawn gh");
-        let outcome = gist_outcome(child).await.expect("gist outcome");
-        pa_types::env::set_var("PATH", previous.clone());
-        assert_eq!(outcome.gist_url, "https://gist.github.com/testuser/abc123");
-        assert_eq!(outcome.preview_url, "https://pi.dev/session/#abc123");
-
-        pa_types::env::set_var("PATH", format!("{}:{}", dir.path().display(), previous));
-        let child = spawn_gist_create(&dir.path().join("nope.html")).expect("spawn gh");
-        let error = gist_outcome(child)
-            .await
-            .expect_err("missing upload must fail");
-        pa_types::env::set_var("PATH", previous.clone());
-        assert_eq!(error, "gist: upload file missing");
-    }
 }

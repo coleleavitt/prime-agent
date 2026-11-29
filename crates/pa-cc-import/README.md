@@ -14,8 +14,7 @@ source: the daemon does not advertise `external_sessions`, the agents view shows
 - **Where**: `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` (`projects_root`). A project's directory is
   Claude Code's exact name for its cwd (`pa_core::resources::auto_memory::sanitize`: every UTF-16 unit that is not an
   ASCII letter or digit becomes `-`, a name over 200 keeps its head plus the base-36 Java string hash). Only
-  top-level `<uuid>.jsonl` files list; subagent transcripts live in subdirectories. A test process can never resolve
-  the real directory (`test_isolation::guard_state_path`).
+  top-level `<uuid>.jsonl` files list; subagent transcripts live in subdirectories.
 - **Format** (`transcript`, traced from Claude Code 2.1.296's `loadFullLog`/`processEntry`): conversation entries
   `user`/`assistant`/`system`/`attachment` (`uuid`, `parentUuid`, `isSidechain`, `isMeta`, `timestamp`, `cwd`,
   `gitBranch`, `version`, `message`); `progress` entries are skipped through in the parent chain; metadata entries

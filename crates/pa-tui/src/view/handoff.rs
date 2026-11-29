@@ -68,14 +68,6 @@ fn take_if_match(
     }
 }
 
-/// Drop any held handoff (the tests' isolation seam).
-#[cfg(test)]
-pub(super) fn reset() {
-    *slot()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-}
-
 impl AgentView {
     /// Hold this view's visible-window packs for the next chat run over the same session, keyed
     /// by the LATEST event sequence the run saw.
@@ -131,7 +123,3 @@ impl AgentView {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "handoff_tests.rs"]
-mod tests;

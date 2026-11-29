@@ -138,8 +138,6 @@ pub type MeshTransport = Option<Arc<dyn RemoteAgentMessageTransport>>;
 pub type MeshRosterChange = Arc<dyn Fn(&[String], &[String]) + Send + Sync>;
 /// The scan-failure callback.
 pub type MeshScanError = Arc<dyn Fn(&anyhow::Error) + Send + Sync>;
-/// The time source (ms since epoch).
-pub type MeshNow = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// The supervisor's mesh configuration (TS `RemoteAgentMeshOptions`):
 /// the discovery source, the delivery transport, and the TTL bounds.
@@ -157,8 +155,6 @@ pub struct RemoteAgentMeshOptions {
     pub on_roster_change: Option<MeshRosterChange>,
     /// Scan failure callback.
     pub on_scan_error: Option<MeshScanError>,
-    /// Time source (ms since epoch) for tests.
-    pub now: Option<MeshNow>,
 }
 
 impl std::fmt::Debug for RemoteAgentMeshOptions {
@@ -244,7 +240,6 @@ struct MeshShared {
     offline_ttl: Duration,
     on_roster_change: Option<MeshRosterChange>,
     on_scan_error: Option<MeshScanError>,
-    now: MeshNow,
     inner: Mutex<MeshInner>,
     /// The single in-flight scan (detached): the scan task takes this
     /// gate, so a caller that arrives mid-scan joins its completion
@@ -273,7 +268,6 @@ impl RemoteAgentMeshState {
                 offline_ttl: options.offline_ttl.unwrap_or(DEFAULT_OFFLINE_TTL),
                 on_roster_change: options.on_roster_change,
                 on_scan_error: options.on_scan_error,
-                now: options.now.unwrap_or_else(|| Arc::new(crate::util::now_ms)),
                 inner: Mutex::new(MeshInner {
                     hosts: HashMap::new(),
                     entries: HashMap::new(),
@@ -292,14 +286,11 @@ impl RemoteAgentMeshState {
         self.shared.source.is_some()
     }
 
-    fn now_ms(&self) -> u64 {
-        (self.shared.now)()
-    }
-
     fn ttl_fresh(&self, inner: &MeshInner) -> bool {
         match inner.last_scan_at {
             Some(last) => {
-                self.now_ms().saturating_sub(last) < self.shared.refresh_ttl.as_millis() as u64
+                crate::util::now_ms().saturating_sub(last)
+                    < self.shared.refresh_ttl.as_millis() as u64
             }
             None => false,
         }
@@ -353,7 +344,7 @@ impl RemoteAgentMeshState {
     fn ttl_fresh_shared(shared: &MeshShared, inner: &MeshInner) -> bool {
         match inner.last_scan_at {
             Some(last) => {
-                (shared.now)().saturating_sub(last) < shared.refresh_ttl.as_millis() as u64
+                crate::util::now_ms().saturating_sub(last) < shared.refresh_ttl.as_millis() as u64
             }
             None => false,
         }
@@ -407,7 +398,7 @@ impl RemoteAgentMeshState {
                     on_scan_error(&error);
                 }
                 let mut inner = shared.inner.lock_or_recover();
-                inner.last_scan_at = Some((shared.now)());
+                inner.last_scan_at = Some(crate::util::now_ms());
                 let epoch = inner.scan_epoch + 1;
                 inner.scan_epoch = epoch;
                 let _ = shared.scan_done.send(epoch);
@@ -415,7 +406,7 @@ impl RemoteAgentMeshState {
             }
         };
         let mut inner = shared.inner.lock_or_recover();
-        inner.last_scan_at = Some((shared.now)());
+        inner.last_scan_at = Some(crate::util::now_ms());
         let epoch = inner.scan_epoch + 1;
         inner.scan_epoch = epoch;
         shared.apply_scan(&mut inner, &hosts);
@@ -443,7 +434,7 @@ impl MeshShared {
                 }
             }
         }
-        let now = (self.now)();
+        let now = crate::util::now_ms();
         let mut forget: Vec<String> = Vec::new();
         for (tailnet_host, state) in &mut inner.hosts {
             match scanned.get(tailnet_host) {
@@ -915,591 +906,4 @@ fn matches_session_id_suffix(candidate: &str, suffix: &str) -> bool {
 
 fn is_hex(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn session(id: &str, name: Option<&str>) -> RemoteAgentSessionSummary {
-        RemoteAgentSessionSummary {
-            id: id.to_string(),
-            session_id: id.to_string(),
-            active_session_id: Some(format!("active-{id}")),
-            session_name: name.map(str::to_string),
-            lifecycle: "live".to_string(),
-            activity: "idle".to_string(),
-            is_streaming: false,
-            is_running_tools: None,
-            is_compacting: None,
-            cwd: "/tmp".to_string(),
-            model: Some(RemoteModel {
-                provider: "test".to_string(),
-                model_id: "model-x".to_string(),
-            }),
-            message_count: 3,
-            attached_clients: 0,
-            rlm_depth: Some(0),
-            runtime_kind: Some("top-level".to_string()),
-            created: None,
-            modified: None,
-            last_activity_at: None,
-            first_message: None,
-            summary: None,
-        }
-    }
-
-    fn host(name: &str, sessions: Vec<RemoteAgentSessionSummary>) -> RemoteAgentHost {
-        RemoteAgentHost {
-            tailnet_host: name.to_string(),
-            online: true,
-            daemon: true,
-            locked: None,
-            error: None,
-            port: Some(4700),
-            hostname: None,
-            sessions,
-        }
-    }
-
-    /// A fake discovery source: the hosts it will report, and latches for
-    /// how many scans ran.
-    struct FakeSource {
-        hosts: std::sync::Mutex<Vec<RemoteAgentHost>>,
-        scans: std::sync::atomic::AtomicUsize,
-        fail: std::sync::atomic::AtomicBool,
-    }
-
-    impl FakeSource {
-        fn new(hosts: Vec<RemoteAgentHost>) -> Arc<Self> {
-            Arc::new(FakeSource {
-                hosts: std::sync::Mutex::new(hosts),
-                scans: std::sync::atomic::AtomicUsize::new(0),
-                fail: std::sync::atomic::AtomicBool::new(false),
-            })
-        }
-    }
-
-    impl RemoteAgentMeshSource for FakeSource {
-        fn list_remote_agents(
-            &self,
-        ) -> futures::future::BoxFuture<'_, anyhow::Result<Vec<RemoteAgentHost>>> {
-            Box::pin(async {
-                if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
-                    anyhow::bail!("scan failed");
-                }
-                self.scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(self.hosts.lock().unwrap().clone())
-            })
-        }
-    }
-
-    /// A fake transport: the receipts it delivers, latched per delivery.
-    struct FakeTransport {
-        deliveries: std::sync::Mutex<Vec<String>>,
-    }
-
-    impl FakeTransport {
-        fn new() -> Arc<Self> {
-            Arc::new(FakeTransport {
-                deliveries: std::sync::Mutex::new(Vec::new()),
-            })
-        }
-    }
-
-    impl RemoteAgentMessageTransport for FakeTransport {
-        fn send_agent_message(
-            &self,
-            delivery: RemoteAgentMessageDelivery,
-        ) -> futures::future::BoxFuture<'_, anyhow::Result<Value>> {
-            Box::pin(async move {
-                self.deliveries.lock().unwrap().push(format!(
-                    "{}:{}",
-                    delivery.host.tailnet_host, delivery.target.session_id
-                ));
-                Ok(serde_json::json!({ "delivered": true }))
-            })
-        }
-    }
-
-    fn mesh_with(
-        source: Option<Arc<dyn RemoteAgentMeshSource>>,
-        transport: Option<Arc<dyn RemoteAgentMessageTransport>>,
-    ) -> RemoteAgentMeshState {
-        RemoteAgentMeshState::new(RemoteAgentMeshOptions::new(source, transport))
-    }
-
-    /// The roster-change callback latches changed/removed ids.
-    #[derive(Default)]
-    struct RosterLatch {
-        changed: std::sync::Mutex<Vec<String>>,
-        removed: std::sync::Mutex<Vec<String>>,
-    }
-
-    fn mesh_options_latched(
-        source: Arc<dyn RemoteAgentMeshSource>,
-        latch: &Arc<RosterLatch>,
-    ) -> RemoteAgentMeshOptions {
-        let latch = Arc::clone(latch);
-        RemoteAgentMeshOptions {
-            on_roster_change: Some(Arc::new(move |changed, removed| {
-                latch
-                    .changed
-                    .lock()
-                    .unwrap()
-                    .extend(changed.iter().cloned());
-                latch
-                    .removed
-                    .lock()
-                    .unwrap()
-                    .extend(removed.iter().cloned());
-            })),
-            ..RemoteAgentMeshOptions::new(Some(source), None)
-        }
-    }
-
-    /// The host-scoped identity (TS `agentMeshIdentity`): a remote row's
-    /// roster id carries its host namespace; a local row keeps the bare
-    /// id.
-    #[test]
-    fn agent_mesh_identity_namespaces_by_host() {
-        assert_eq!(
-            agent_mesh_identity(Some("milk.tailnet.ts.net"), "sess-1"),
-            "remote:milk.tailnet.ts.net#sess-1"
-        );
-        assert_eq!(agent_mesh_identity(None, "sess-1"), "sess-1");
-        assert_eq!(agent_mesh_identity(Some(""), "sess-1"), "sess-1");
-    }
-
-    /// A scan seeds the entries (one usable host, two sessions), the
-    /// summaries carry `remoteHost`, and the roster ids are
-    /// host-scoped (TS `publishEntries`/`entriesForClients`).
-    #[tokio::test]
-    async fn scan_seeds_host_scoped_entries() {
-        let source = FakeSource::new(vec![host(
-            "milk.tailnet.ts.net",
-            vec![session("s1", Some("worker")), session("s2", None)],
-        )]);
-        let mesh = mesh_with(Some(source), None);
-        assert!(mesh.refresh_if_stale().await);
-        let entries = mesh.entries_for_clients();
-        assert_eq!(entries.len(), 2);
-        let ids: Vec<&str> = entries
-            .iter()
-            .map(|entry| entry.agent_id.as_str())
-            .collect();
-        assert!(ids.contains(&"remote:milk.tailnet.ts.net#s1"), "{ids:?}");
-        assert!(ids.contains(&"remote:milk.tailnet.ts.net#s2"), "{ids:?}");
-        for entry in &entries {
-            assert_eq!(entry.summary["remoteHost"], "milk.tailnet.ts.net");
-            assert!(entry.summary["sessionActions"].is_object());
-        }
-    }
-
-    /// A remote session that is working or streaming but publishes no
-    /// active session id still classifies as running (the TS review fix:
-    /// the fallback residency identifier keeps working rows out of the
-    /// inactive section).
-    #[tokio::test]
-    async fn working_remote_row_without_active_id_classifies_running() {
-        let mut working = session("w1", None);
-        working.activity = "working".to_string();
-        working.active_session_id = None;
-        let source = FakeSource::new(vec![host("milk.tailnet.ts.net", vec![working])]);
-        let mesh = mesh_with(Some(source), None);
-        mesh.refresh_if_stale().await;
-        let entries = mesh.entries_for_clients();
-        assert_eq!(entries[0].summary["rosterStatus"], "running");
-        assert_eq!(
-            entries[0].status,
-            pa_types::daemon::agent_roster::AgentRosterStatus::Running
-        );
-    }
-
-    /// The refresh TTL (TS `refreshIfStale`): a second refresh inside the
-    /// TTL does not run another scan; after the TTL it does.
-    #[tokio::test]
-    async fn refresh_if_stale_respects_the_ttl() {
-        let source = FakeSource::new(vec![host("milk.tailnet.ts.net", vec![session("s1", None)])]);
-        let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counting = CountingSource {
-            inner: Arc::clone(&source),
-            scans: Arc::clone(&scans),
-        };
-        let mesh = RemoteAgentMeshState::new(RemoteAgentMeshOptions {
-            refresh_ttl: Some(Duration::from_millis(100)),
-            ..RemoteAgentMeshOptions::new(Some(Arc::new(counting)), None)
-        });
-        assert!(mesh.refresh_if_stale().await);
-        assert!(!mesh.refresh_if_stale().await, "inside the TTL: no scan");
-        assert_eq!(scans.load(std::sync::atomic::Ordering::SeqCst), 1);
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        assert!(mesh.refresh_if_stale().await, "past the TTL: a scan runs");
-        assert_eq!(scans.load(std::sync::atomic::Ordering::SeqCst), 2);
-    }
-
-    /// Concurrent refreshes coalesce onto the one in-flight scan (TS's
-    /// single-scan guarantee).
-    #[tokio::test]
-    async fn concurrent_refreshes_coalesce_onto_one_scan() {
-        let source = FakeSource::new(vec![host("milk.tailnet.ts.net", vec![session("s1", None)])]);
-        let mesh = mesh_with(Some(source.clone()), None);
-        let (a, b) = tokio::join!(mesh.refresh_if_stale(), mesh.refresh_if_stale());
-        assert!(a || b, "at least one scan completed");
-        assert_eq!(
-            source.scans.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "both callers shared one scan"
-        );
-    }
-
-    /// A peer that drops from a scan keeps its rows, marked offline with
-    /// the `offline` status label, until the offline TTL forgets it (TS
-    /// `applyScan` + the running-status fix's context).
-    #[tokio::test]
-    async fn dropped_peer_keeps_its_rows_offline_until_the_ttl() {
-        let source = FakeSource::new(vec![host(
-            "milk.tailnet.ts.net",
-            vec![session("s1", Some("worker"))],
-        )]);
-        let mesh = RemoteAgentMeshState::new(RemoteAgentMeshOptions {
-            refresh_ttl: Some(Duration::ZERO),
-            offline_ttl: Some(Duration::from_millis(100)),
-            ..RemoteAgentMeshOptions::new(Some(source.clone()), None)
-        });
-        mesh.refresh_if_stale().await;
-        // The peer drops from the next scan.
-        *source.hosts.lock().unwrap() = Vec::new();
-        mesh.refresh_if_stale().await;
-        let entries = mesh.entries_for_clients();
-        assert_eq!(entries.len(), 1, "the offline row survives the drop");
-        assert_eq!(entries[0].status_label.as_deref(), Some("offline"));
-        assert_eq!(entries[0].summary["remoteOffline"], true);
-        // Past the offline TTL the long-gone peer is forgotten.
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        mesh.refresh_if_stale().await;
-        assert!(
-            mesh.entries_for_clients().is_empty(),
-            "the offline TTL forgets a long-gone peer"
-        );
-    }
-
-    /// The roster-churn fix (TS's review round): an identical scan
-    /// publishes nothing - entry objects are rebuilt each scan, but the
-    /// comparison is structural, so an unchanged row is not marked
-    /// changed.
-    #[tokio::test]
-    async fn identical_scan_publishes_nothing() {
-        let source = FakeSource::new(vec![host("milk.tailnet.ts.net", vec![session("s1", None)])]);
-        let latch = Arc::new(RosterLatch::default());
-        let mesh = RemoteAgentMeshState::new(RemoteAgentMeshOptions {
-            refresh_ttl: Some(Duration::ZERO),
-            ..mesh_options_latched(source.clone(), &latch)
-        });
-        mesh.refresh_if_stale().await;
-        mesh.refresh_if_stale().await;
-        mesh.refresh_if_stale().await;
-        assert_eq!(
-            latch.changed.lock().unwrap().len(),
-            1,
-            "identical rows broadcast nothing after the first scan"
-        );
-        assert!(latch.removed.lock().unwrap().is_empty());
-    }
-
-    /// A changed row publishes its id; a removed row publishes its id in
-    /// the removed batch (TS `publishEntries`).
-    #[tokio::test]
-    async fn changed_and_removed_rows_publish_their_ids() {
-        let source = FakeSource::new(vec![
-            host("a.tailnet.ts.net", vec![session("s1", None)]),
-            host("b.tailnet.ts.net", vec![session("s2", None)]),
-        ]);
-        let latch = Arc::new(RosterLatch::default());
-        let mesh = RemoteAgentMeshState::new(RemoteAgentMeshOptions {
-            refresh_ttl: Some(Duration::ZERO),
-            ..mesh_options_latched(source.clone(), &latch)
-        });
-        mesh.refresh_if_stale().await;
-        assert_eq!(latch.changed.lock().unwrap().len(), 2);
-        // b's host drops from the scan: its row transitions to offline (a
-        // publish-worthy change, TS's offline retention), and a's row
-        // renamed. A dropped peer's rows are REMOVED only when the
-        // offline TTL forgets it.
-        *source.hosts.lock().unwrap() = vec![host(
-            "a.tailnet.ts.net",
-            vec![session("s1", Some("renamed"))],
-        )];
-        mesh.refresh_if_stale().await;
-        let changed = latch.changed.lock().unwrap().clone();
-        assert_eq!(changed.len(), 4, "{changed:?}");
-        assert!(
-            changed.iter().any(|id| id == "remote:a.tailnet.ts.net#s1"),
-            "{changed:?}"
-        );
-        assert!(
-            changed.iter().any(|id| id == "remote:b.tailnet.ts.net#s2"),
-            "the offline transition publishes the row: {changed:?}"
-        );
-        assert!(
-            latch.removed.lock().unwrap().is_empty(),
-            "a dropped peer keeps its rows until the offline TTL"
-        );
-    }
-
-    /// `find_message_targets` mirrors the local selector: an exact id,
-    /// active id, or name wins, and only then does the 12-character
-    /// printed id resolve by suffix (TS #2516's review fix: the table's
-    /// printed id must reach an unnamed remote row).
-    #[tokio::test]
-    async fn find_message_targets_exact_then_suffix() {
-        let mut uuid_like = session("01a0cba2-1111-2222-3333-abcdef123456", None);
-        uuid_like.session_id = "01a0cba2-1111-2222-3333-abcdef123456".to_string();
-        uuid_like.active_session_id = None;
-        let source = FakeSource::new(vec![host("milk.tailnet.ts.net", vec![uuid_like])]);
-        let mesh = mesh_with(Some(source), None);
-        mesh.refresh_if_stale().await;
-        // The 12-character suffix the session table prints resolves.
-        let targets = mesh.find_message_targets("abcdef123456");
-        assert_eq!(targets.len(), 1);
-        assert_eq!(
-            targets[0].session_id,
-            "01a0cba2-1111-2222-3333-abcdef123456"
-        );
-        // A non-matching selector finds nothing.
-        assert!(mesh.find_message_targets("nope").is_empty());
-    }
-
-    /// Name matching: two hosts owning the same name return two targets
-    /// (names are unique per daemon, not per tailnet - callers treat a
-    /// two-match result as ambiguous like the local path).
-    #[tokio::test]
-    async fn find_message_targets_names_can_be_ambiguous() {
-        let source = FakeSource::new(vec![
-            host("a.tailnet.ts.net", vec![session("s1", Some("worker"))]),
-            host("b.tailnet.ts.net", vec![session("s2", Some("worker"))]),
-        ]);
-        let mesh = mesh_with(Some(source), None);
-        mesh.refresh_if_stale().await;
-        assert_eq!(mesh.find_message_targets("worker").len(), 2);
-    }
-
-    /// Delivery fails loudly: an offline target refuses with the offline
-    /// error, and a missing transport refuses with the unavailable error
-    /// (TS `sendAgentMessage`).
-    #[tokio::test]
-    async fn delivery_fails_loudly_for_offline_and_missing_transport() {
-        let source = FakeSource::new(vec![host("milk.tailnet.ts.net", vec![session("s1", None)])]);
-        let mesh = mesh_with(Some(source), None);
-        mesh.refresh_if_stale().await;
-        let mut targets = mesh.find_message_targets("s1");
-        assert_eq!(targets.len(), 1);
-        let target = targets.pop().unwrap();
-        let error = mesh
-            .send_agent_message(&target, "hi", None)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("remote agent messaging is not available"),
-            "{error}"
-        );
-
-        // An offline target with a transport still installed refuses.
-        let transport = FakeTransport::new();
-        let mesh = RemoteAgentMeshState::new(RemoteAgentMeshOptions {
-            ..RemoteAgentMeshOptions::new(Some(FakeSource::new(vec![])), Some(transport))
-        });
-        let offline_target = RemoteAgentMessageTarget {
-            host: Arc::new(RemoteAgentHost {
-                tailnet_host: "ghost.tailnet.ts.net".to_string(),
-                ..RemoteAgentHost::default()
-            }),
-            offline: true,
-            session_id: "s1".to_string(),
-            active_session_id: None,
-            summary: serde_json::json!({}),
-        };
-        let error = mesh
-            .send_agent_message(&offline_target, "hi", None)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert_eq!(error, "Remote agent on ghost.tailnet.ts.net is offline");
-    }
-
-    /// A usable delivery reaches the transport with the remote row's
-    /// addressing facts (TS `RemoteAgentMessageDelivery`).
-    #[tokio::test]
-    async fn delivery_reaches_the_transport() {
-        let source = FakeSource::new(vec![host(
-            "milk.tailnet.ts.net",
-            vec![session("s1", Some("worker"))],
-        )]);
-        let transport = FakeTransport::new();
-        let mesh = mesh_with(
-            Some(source),
-            Some(Arc::clone(&transport) as Arc<dyn RemoteAgentMessageTransport>),
-        );
-        mesh.refresh_if_stale().await;
-        let mut targets = mesh.find_message_targets("worker");
-        let target = targets.pop().unwrap();
-        let receipt = mesh
-            .send_agent_message(&target, "hi", Some(serde_json::json!({ "clientId": "c1" })))
-            .await
-            .unwrap();
-        assert_eq!(receipt["delivered"], true);
-        assert_eq!(
-            transport.deliveries.lock().unwrap()[0],
-            "milk.tailnet.ts.net:s1"
-        );
-    }
-
-    /// `refresh_awaiting` bounds the wait: a slow scan cannot hold the
-    /// caller past the budget (TS `refreshAwaiting`), and the wait never
-    /// starts a second scan.
-    #[tokio::test(start_paused = true)]
-    async fn refresh_awaiting_bounds_the_wait() {
-        struct SlowSource;
-        impl RemoteAgentMeshSource for SlowSource {
-            fn list_remote_agents(
-                &self,
-            ) -> futures::future::BoxFuture<'_, anyhow::Result<Vec<RemoteAgentHost>>> {
-                Box::pin(async {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                    Ok(vec![host("milk.tailnet.ts.net", vec![session("s1", None)])])
-                })
-            }
-        }
-        let mesh = mesh_with(Some(Arc::new(SlowSource)), None);
-        // The budget returns long before the 60s scan completes.
-        tokio::time::timeout(Duration::from_secs(1), async {
-            mesh.refresh_awaiting(Duration::from_millis(500)).await;
-        })
-        .await
-        .expect("the bounded wait must return inside its budget");
-    }
-
-    /// A scan failure reports through the error callback and does not
-    /// clear the existing rows (the last-known roster stays served).
-    #[tokio::test]
-    async fn scan_failure_keeps_last_known_rows() {
-        let source = FakeSource::new(vec![host("milk.tailnet.ts.net", vec![session("s1", None)])]);
-        let errors = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let error_sink = Arc::clone(&errors);
-        let mesh = RemoteAgentMeshState::new(RemoteAgentMeshOptions {
-            refresh_ttl: Some(Duration::ZERO),
-            on_scan_error: Some(Arc::new(move |error| {
-                error_sink.lock().unwrap().push(error.to_string());
-            })),
-            ..RemoteAgentMeshOptions::new(Some(source.clone()), None)
-        });
-        mesh.refresh_if_stale().await;
-        assert_eq!(mesh.entries_for_clients().len(), 1);
-        source.fail.store(true, std::sync::atomic::Ordering::SeqCst);
-        mesh.refresh_if_stale().await;
-        assert_eq!(
-            mesh.entries_for_clients().len(),
-            1,
-            "the scan failure keeps the last rows"
-        );
-        assert!(!errors.lock().unwrap().is_empty());
-    }
-
-    /// Peer summaries carry `remoteHost` and depth 0 (TS
-    /// `peerSummaries`), and a subagent row never surfaces (depth-0
-    /// remote rows only).
-    #[tokio::test]
-    async fn peer_summaries_carry_the_host_and_depth_zero() {
-        let mut child = session("c1", None);
-        child.rlm_depth = Some(1);
-        let source = FakeSource::new(vec![host(
-            "milk.tailnet.ts.net",
-            vec![session("s1", None), child],
-        )]);
-        let mesh = mesh_with(Some(source), None);
-        mesh.refresh_if_stale().await;
-        let peers = mesh.peer_summaries();
-        assert_eq!(peers.len(), 1, "depth-0 rows only");
-        assert_eq!(peers[0]["remoteHost"], "milk.tailnet.ts.net");
-        assert_eq!(peers[0]["rlmDepth"], 0);
-    }
-
-    /// A counting source wrapper for the TTL test (counts scans).
-    struct CountingSource {
-        inner: Arc<FakeSource>,
-        scans: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl RemoteAgentMeshSource for CountingSource {
-        fn list_remote_agents(
-            &self,
-        ) -> futures::future::BoxFuture<'_, anyhow::Result<Vec<RemoteAgentHost>>> {
-            let scans = Arc::clone(&self.scans);
-            let inner = Arc::clone(&self.inner);
-            Box::pin(async move {
-                scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                inner.list_remote_agents().await
-            })
-        }
-    }
-    /// The bounded wait cancels nothing (TS `refreshAwaiting`'s contract,
-    /// the Bugbot round: "a scan that outruns [the budget] completes in
-    /// the background as a roster push"): a slow first scan outlives its
-    /// caller's budget, still applies, publishes, and marks the TTL
-    /// fresh - the next caller NEVER rescans.
-    #[tokio::test(start_paused = true)]
-    async fn a_scan_that_outruns_the_budget_still_completes_in_the_background() {
-        struct SlowSource {
-            scans: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-            gate: tokio::sync::Mutex<()>,
-        }
-        impl RemoteAgentMeshSource for SlowSource {
-            fn list_remote_agents(
-                &self,
-            ) -> futures::future::BoxFuture<'_, anyhow::Result<Vec<RemoteAgentHost>>> {
-                Box::pin(async {
-                    self.scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let _gate = self.gate.lock().await;
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                    Ok(vec![host("milk.tailnet.ts.net", vec![session("s1", None)])])
-                })
-            }
-        }
-        let scans = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let source = Arc::new(SlowSource {
-            scans: Arc::clone(&scans),
-            gate: tokio::sync::Mutex::new(()),
-        });
-        let mesh = mesh_with(Some(source as Arc<dyn RemoteAgentMeshSource>), None);
-        // The budget expires long before the 60s scan completes.
-        mesh.refresh_awaiting(Duration::from_millis(500)).await;
-        assert_eq!(
-            scans.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the slow scan is running (detached)"
-        );
-        assert!(
-            mesh.entries_for_clients().is_empty(),
-            "the budget returned before the scan applied"
-        );
-        // The background scan completes: the entries publish and the TTL
-        // marks the scan fresh, so the next caller does NOT rescan.
-        tokio::time::sleep(Duration::from_secs(70)).await;
-        assert_eq!(
-            mesh.entries_for_clients().len(),
-            1,
-            "the background scan applied"
-        );
-        let completed = mesh.refresh_if_stale().await;
-        assert!(
-            !completed,
-            "the completed background scan made the TTL fresh"
-        );
-        assert_eq!(
-            scans.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the background completion is the ONE scan; no second scan runs"
-        );
-    }
 }

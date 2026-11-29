@@ -1,6 +1,5 @@
 //! The real agent-session engine for daemon workers: a pa-core session
-//! over the shared provider adapter, driven through the daemon's
-//! `SessionEngine` contract. Assistant updates forward to the emit
+//! over the shared provider adapter, driven by the worker. Assistant updates forward to the emit
 //! callback as they arrive — never buffered until the turn settles.
 
 use std::sync::Arc;
@@ -39,7 +38,6 @@ use crate::engine::{
     EngineEvent,
     EngineModelSelection,
     PromptRequest,
-    SessionEngine,
     SideQuestionOutcome,
     SideQuestionRequest,
 };
@@ -48,17 +46,6 @@ use crate::image_route::ImageRoute;
 use crate::model_allowlist::DaemonAllowlist;
 use crate::overflow_compaction::{OverflowArmRun, OverflowRecovery};
 use crate::rlm_children::{DEFAULT_RLM_MAX_DEPTH, ParentIdentity, SupervisorChildSessions};
-
-// The test mass (the faux harness and the in-file unit battery) moved to
-// the child module at the same tree position (agent_engine::tests); the
-// FAUX_TEST_LOCK re-export keeps the facade's FAUX_TEST_LOCK paths stable
-// for the sibling test modules (overflow_compaction, compact_autorefine,
-// session_navigation).
-#[cfg(test)]
-pub(crate) mod tests;
-
-#[cfg(test)]
-pub(crate) use tests::FAUX_TEST_LOCK;
 
 mod goalcore;
 mod lifecycle;
@@ -148,7 +135,7 @@ pub(crate) type RefinementCompletionSink = std::sync::Arc<
         + Sync,
 >;
 
-/// A [`SessionEngine`] running real agent turns.
+/// The engine running real agent turns.
 pub struct AgentSessionEngine {
     pub(crate) runtime: crate::async_safe_runtime::AsyncSafeRuntime,
     pub(crate) config: AgentEngineConfig,
@@ -276,16 +263,9 @@ pub struct AgentSessionEngine {
     pub(crate) provider_target: std::sync::Arc<
         std::sync::RwLock<Option<pa_core::session_engine::provider_adapter::ProviderTarget>>,
     >,
-    /// The OAuth integration the request-auth resolution refreshes expired
-    /// credentials through: production uses the built-in
-    /// [`pa_core::auth::ProviderOAuth`] (TS delegates to the oauth
-    /// registry on every auth-storage instance), set once at
-    /// construction; tests swap a scripted integration in before the
-    /// engine is shared. Read once per resolution.
-    pub(crate) request_auth_oauth: std::sync::Arc<dyn pa_core::auth::OAuthIntegration>,
     /// The engine's long-lived request-auth registry and the store it owns
     /// (TS's single `ModelRegistry`/`AuthStorage` instance): built over a
-    /// store from `request_auth_oauth`, rebuilt at the session build and a
+    /// store over [`pa_core::auth::ProviderOAuth`], rebuilt at the session build and a
     /// model switch, and reused for every provider call in between, so a
     /// failed `reload()` keeps the last read's data — a transiently-held
     /// document lock or a corrupt auth.json is not a logout.
@@ -343,7 +323,7 @@ pub struct AgentSessionEngine {
     pub(crate) autonomous_queue_purge:
         std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     /// The session's live working directory, shared with the MCP user-servers
-    /// closure so a [`SessionEngine::set_cwd`] rebind is visible to it.
+    /// closure so a [`AgentSessionEngine::set_cwd`] rebind is visible to it.
     cwd: std::sync::Arc<std::sync::RwLock<std::path::PathBuf>>,
     /// This session's RLM recursion depth (0 for top-level): gates the kernel `refine.*` host
     /// requests.
@@ -357,10 +337,6 @@ pub struct AgentSessionEngine {
     /// A `set_rlm_max_depth` that landed before the first turn: the durable
     /// entry parks here and flushes at build.
     pending_max_depth: std::sync::Mutex<Option<u64>>,
-    /// The scripted faux provider, registered once per engine (under its own
-    /// api) so scripts span turns. Verification harness only; never set by
-    /// the product.
-    faux_registration: std::sync::OnceLock<pa_ai::faux::FauxProviderRegistration>,
     /// One compact-and-retry attempt per context overflow.
     pub(crate) overflow_recovery: std::sync::Mutex<OverflowRecovery>,
     /// The image-model route armed for the dispatched episode, re-applied at
@@ -373,7 +349,7 @@ pub struct AgentSessionEngine {
     pub(crate) reload_lock: std::sync::Mutex<()>,
 
     /// Turn-boundary runs register their controller here;
-    /// [`SessionEngine::abort_auto_compaction`] aborts whatever holds it.
+    /// [`AgentSessionEngine::abort_auto_compaction`] aborts whatever holds it.
     pub(crate) auto_compaction_abort: std::sync::Mutex<Option<std::sync::Arc<AbortController>>>,
     /// The user declined the last autocompact offer (Claude Code 2.1.310): the
     /// threshold compaction is suppressed until the context drops below the

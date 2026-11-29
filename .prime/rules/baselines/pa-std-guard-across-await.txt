@@ -1,8 +1,0 @@
-# Baseline for rule `pa-std-guard-across-await`: findings already in the tree when it was written.
-# `prime-agent rules check` fails only on findings not listed here; `prime-agent rules baseline pa-std-guard-across-await` rewrites it.
-# <path>\t<fingerprint>\t<line>\t<excerpt>
-crates/pa-agent/src/agent_loop/tool_call.rs	0b02edf1ee1aae07	570	let count = || *ticks.lock().unwrap();
-crates/pa-core/src/system_router/test_support.rs	096ec4339b4ace6c	149	let delay_ms = *self.observe_delay_ms.lock().unwrap();
-crates/pa-daemon/src/session_navigation.rs	da93e7c4868207a2	662	let _faux = crate::agent_engine::FAUX_TEST_LOCK .lock() .unwrap_or_else(std::sync::PoisonError::into
-crates/pa-daemon/src/setting_switches.rs	e08383d026325950	1201	let _faux = crate::agent_engine::tests::FAUX_TEST_LOCK .lock() .unwrap_or_else(std::sync::PoisonErro
-crates/pa-daemon/src/user_bash.rs	f63404a63bd2c033	1582	let _faux = crate::agent_engine::FAUX_TEST_LOCK .lock() .unwrap_or_else(std::sync::PoisonError::into

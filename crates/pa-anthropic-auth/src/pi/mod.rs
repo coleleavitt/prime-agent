@@ -40,14 +40,6 @@ impl PiConfig {
             settings_path: settings::settings_path_from_env(),
         }
     }
-
-    /// Everything under `directory` (tests and sandboxes).
-    #[must_use]
-    pub fn under(directory: &std::path::Path) -> Self {
-        Self {
-            settings_path: directory.join(settings::SETTINGS_FILE),
-        }
-    }
 }
 
 /// The request path's state in this process.
@@ -200,6 +192,3 @@ pub(crate) fn response_event(mut event: Value) -> Vec<Value> {
     }
     vec![event]
 }
-
-#[cfg(test)]
-mod tests;

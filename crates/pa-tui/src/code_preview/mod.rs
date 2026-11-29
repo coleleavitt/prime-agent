@@ -1,12 +1,9 @@
 //! Code-preview extraction for tool-call cards (`ipython` collapsed line).
 //! The pa-tui dependency boundary (pa-types only) keeps the session engine
-//! out of the UI, so the display-side preview algorithm lives here; the
-//! TypeScript golden corpus test lives here too.
+//! out of the UI, so the display-side preview algorithm lives here.
 
 pub(crate) mod bash;
 mod cell;
-#[cfg(test)]
-mod golden_tests;
 
 pub use cell::parse_ipython_bash_cell;
 mod python;

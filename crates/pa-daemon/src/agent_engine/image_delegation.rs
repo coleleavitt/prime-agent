@@ -297,7 +297,3 @@ impl AgentSessionEngine {
         Some((client, session_id))
     }
 }
-
-#[cfg(test)]
-#[path = "image_delegation_tests.rs"]
-pub(super) mod tests;

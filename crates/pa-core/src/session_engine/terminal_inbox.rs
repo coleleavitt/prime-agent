@@ -10,32 +10,6 @@ use pa_types::sync::MutexExt;
 
 use super::AgentSession;
 
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TerminalGatePoint {
-    RowDurable { key: String },
-    AssistantBeforePersist { keys: Vec<String> },
-    AssistantBeforeMarker { keys: Vec<String> },
-}
-
-#[cfg(test)]
-pub(crate) type TerminalTestGate = Arc<
-    dyn Fn(TerminalGatePoint) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-        + Send
-        + Sync,
->;
-
-#[cfg(test)]
-pub(crate) type TerminalGateSlot = Arc<std::sync::RwLock<Option<TerminalTestGate>>>;
-
-#[cfg(test)]
-pub(crate) async fn pause_terminal_gate(slot: &TerminalGateSlot, point: TerminalGatePoint) {
-    let gate = slot.read().expect("terminal test gate lock").clone();
-    if let Some(gate) = gate {
-        gate(point).await;
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("the parent session generation is closed")]
 pub(crate) struct ClosedTerminalGeneration;
@@ -74,12 +48,6 @@ impl AgentSession {
             );
         session.append_terminal_notice(&row)?;
         drop(session);
-        #[cfg(test)]
-        pause_terminal_gate(
-            &self.terminal_test_gate,
-            TerminalGatePoint::RowDurable { key: key.clone() },
-        )
-        .await;
         if admission.registered.contains(&key) {
             return Ok(());
         }

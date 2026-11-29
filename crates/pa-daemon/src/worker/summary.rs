@@ -18,7 +18,6 @@ use super::{
     Result,
     SessionActionSnapshot,
     SessionCore,
-    SessionEngine,
     Value,
     Worker,
     checkpoint_queue_recovery,
@@ -27,6 +26,7 @@ use super::{
     is_rlm_child_status_item,
     json,
 };
+use crate::agent_engine::AgentSessionEngine;
 use crate::types::SessionSummary;
 
 impl Worker {
@@ -353,7 +353,7 @@ pub(crate) fn emit_worker_event_locked(core: &mut SessionCore, events: &EventPum
 /// backstops both).
 pub(crate) struct RosterPushContext {
     pub(crate) core: Arc<Mutex<SessionCore>>,
-    pub(crate) engine: std::sync::Arc<dyn SessionEngine>,
+    pub(crate) engine: std::sync::Arc<AgentSessionEngine>,
     pub(crate) user_bash: std::sync::Arc<crate::user_bash::UserBash>,
     pub(crate) roster_link: std::sync::Arc<crate::supervisor_link::SupervisorLink>,
     pub(crate) worker_token: String,
@@ -418,7 +418,7 @@ struct ModelDetails {
 }
 
 impl ModelDetails {
-    fn read(engine: &dyn SessionEngine, scope: ModelDetailScope) -> Self {
+    fn read(engine: &AgentSessionEngine, scope: ModelDetailScope) -> Self {
         loop {
             let identity = engine.model_identity();
             let model = engine.model_metadata();
@@ -462,7 +462,7 @@ pub(crate) struct SummaryInputs {
 impl SummaryInputs {
     fn lock<'a>(
         core: &'a Mutex<SessionCore>,
-        engine: &dyn SessionEngine,
+        engine: &AgentSessionEngine,
         user_bash: &crate::user_bash::UserBash,
     ) -> (std::sync::MutexGuard<'a, SessionCore>, Self) {
         loop {
@@ -479,7 +479,7 @@ impl SummaryInputs {
     }
 
     fn capture(
-        engine: &dyn SessionEngine,
+        engine: &AgentSessionEngine,
         user_bash: &crate::user_bash::UserBash,
         model: Option<Value>,
     ) -> Self {
@@ -515,7 +515,7 @@ pub(crate) struct ConnectionStateInputs {
 impl ConnectionStateInputs {
     fn lock<'a>(
         core: &'a Mutex<SessionCore>,
-        engine: &dyn SessionEngine,
+        engine: &AgentSessionEngine,
         user_bash: &crate::user_bash::UserBash,
     ) -> (std::sync::MutexGuard<'a, SessionCore>, Self) {
         loop {
@@ -532,7 +532,7 @@ impl ConnectionStateInputs {
     }
 
     fn capture(
-        engine: &dyn SessionEngine,
+        engine: &AgentSessionEngine,
         user_bash: &crate::user_bash::UserBash,
         details: ModelDetails,
     ) -> Self {
@@ -647,8 +647,6 @@ pub(crate) fn session_summary(core: &SessionCore, inputs: SummaryInputs) -> Sess
         model_fallback_message: inputs.model_fallback_message,
         runtime_kind: Some(core.runtime_kind.clone()),
         unfinished_action_count: Some(0),
-        anthropic_warning_shown: store
-            .map(crate::session_store::SessionFile::anthropic_warning_shown),
         feature_status: (!core.feature_status.is_empty()).then(|| core.feature_status.clone()),
         pending_tool_call_count: (!core.running_tool_calls.is_empty())
             .then_some(core.running_tool_calls.len() as u32),

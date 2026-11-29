@@ -472,7 +472,7 @@ fn loop_body(
         clock,
         options.dreams_log_context.clone(),
     );
-    let mut guidance_option = options.semantic_guidance.take();
+    let guidance_option = options.semantic_guidance.take();
     let mut progress = options.on_progress.take();
     let mut emit = |event: DreamProgressEvent| {
         if let Some(progress) = progress.as_mut() {
@@ -628,11 +628,10 @@ fn loop_body(
         let mut adopted: Option<DreamResult> = None;
         let mut pool: Option<Vec<RecordedTree>> = None;
         let mut guidance = String::new();
-        if let Some(option) = guidance_option.as_mut() {
+        if guidance_option.is_some() {
             let frozen = freeze_pool(dir, &task_id)?;
             let produced = resolve_guidance(
                 &guidance_runner,
-                option,
                 &build_guidance_input(
                     &frozen,
                     &task_id,

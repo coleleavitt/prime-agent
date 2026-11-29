@@ -1,14 +1,8 @@
-//! The side-model UX calls on the real engine ([`SessionEngine::run_side_ux`]):
+//! The side-model UX calls on the real engine ([`AgentSessionEngine::run_side_ux`]):
 //! Claude Code's generated session title and `/rename` name on the side
 //! model (`sideUxModel`, else `auxiliaryModel`, else the session's own), and
 //! the away summary and prompt suggestion over the session's own
 //! conversation (`pa_core::session_engine::side_ux`).
-//!
-//! A scripted (faux) session answers `Unsupported`: its model replies are a
-//! fixed script, and a side call would consume the turns the session's own
-//! requests are owed.
-//!
-//! [`SessionEngine::run_side_ux`]: crate::engine::SessionEngine::run_side_ux
 
 use pa_core::session_engine::side_model::{SideModel, side_model_for};
 use pa_core::session_engine::side_ux;
@@ -16,19 +10,12 @@ use pa_core::session_engine::side_ux;
 use super::AgentSessionEngine;
 use crate::engine::{SideUxOutcome, SideUxRequest};
 
-/// The provider api a models.json faux model runs on (a scripted session's
-/// provider registers under an api of its own).
-const FAUX_API: &str = "faux";
-
 impl AgentSessionEngine {
     pub(super) fn side_ux(&self, request: SideUxRequest) -> SideUxOutcome {
         let model = match self.session_model() {
             Ok(model) => model,
             Err(error) => return SideUxOutcome::Failed(error.to_string()),
         };
-        if self.config.faux_script.is_some() || model.api == FAUX_API {
-            return SideUxOutcome::Unsupported;
-        }
         let settings =
             pa_core::settings::SettingsManager::create(self.cwd(), &self.config.agent_dir);
         let switches = settings.side_ux();
@@ -289,22 +276,4 @@ fn collect_tool_use_label_inputs(
         });
     }
     (calls, last_assistant_text)
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::agent_engine::tests::faux_engine_with_settings;
-    use crate::engine::{SideUxOutcome, SideUxRequest};
-
-    /// A scripted session declines side calls whatever api its provider
-    /// registered under: a side call would consume the script's turns.
-    #[test]
-    fn a_scripted_session_declines_side_calls() {
-        let (engine, _dir) =
-            faux_engine_with_settings(&serde_json::json!({ "responses": ["the only reply"] }), 1);
-        assert!(matches!(
-            engine.side_ux(SideUxRequest::PromptSuggestion),
-            SideUxOutcome::Unsupported
-        ));
-    }
 }

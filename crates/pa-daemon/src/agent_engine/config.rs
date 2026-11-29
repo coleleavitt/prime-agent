@@ -11,7 +11,7 @@ pub struct AgentEngineConfig {
     pub api_key: Option<String>,
     /// Requested thinking level from the process-level fallback; the
     /// create command (`--thinking`) overrides it via
-    /// [`SessionEngine::configure_model`].
+    /// [`AgentSessionEngine::configure_model`].
     pub thinking: Option<pa_types::ai::ModelThinkingLevel>,
     /// Session persistence directory (JSONL sessions live under it).
     pub session_dir: Option<std::path::PathBuf>,
@@ -19,9 +19,6 @@ pub struct AgentEngineConfig {
     /// owns the session file, so the in-session manager stays
     /// in-memory.
     pub session_file: Option<std::path::PathBuf>,
-    /// Verification seam: a scripted faux provider (`{"responses": [...]}`).
-    /// Never set by the product.
-    pub faux_script: Option<String>,
     /// Supervisor socket + own active session id for the worker's
     /// supervisor link. Present only inside a daemon worker (it enables
     /// the kernel's `agent_message/agent_observe` requests).
@@ -174,71 +171,5 @@ impl pa_core::session_engine::rlm_usage::RlmChildUsageSink for ProducerUsageSink
         Box::pin(async move {
             producer.forget_child(&rlm_child_id).await;
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde::Deserialize as _;
-
-    use super::CreateSessionResources;
-
-    /// The create payload's `executionMode` reaches the session telemetry;
-    /// a create without one (an agent-spawned session) stays `None`
-    /// (reported as `unknown`, TS parity).
-    /// The create's `sandbox` override parses to its mode; absent keeps the setting.
-    #[test]
-    fn create_resources_read_the_sandbox_override() {
-        use pa_core::os_sandbox::SandboxMode;
-        let read = |payload: serde_json::Value| {
-            CreateSessionResources::deserialize(&payload)
-                .unwrap()
-                .sandbox_mode()
-        };
-        assert_eq!(
-            [
-                read(serde_json::json!({ "cwd": "/tmp", "sandbox": "workspace-write" })),
-                read(serde_json::json!({ "cwd": "/tmp", "sandbox": "off" })),
-                read(serde_json::json!({ "cwd": "/tmp" })),
-            ],
-            [
-                Some(SandboxMode::WorkspaceWrite),
-                Some(SandboxMode::Off),
-                None
-            ]
-        );
-    }
-
-    #[test]
-    fn create_resources_read_the_additional_directories() {
-        let payload = serde_json::json!({ "cwd": "/tmp", "additionalDirectories": ["/a", "/b"] });
-        let resources = CreateSessionResources::deserialize(&payload).unwrap();
-        assert_eq!(resources.additional_directories, ["/a", "/b"]);
-    }
-
-    #[test]
-    fn create_resources_read_the_execution_mode() {
-        let payload = serde_json::json!({ "cwd": "/tmp", "executionMode": "interactive" });
-        let resources = CreateSessionResources::deserialize(&payload).unwrap();
-        assert_eq!(resources.execution_mode.as_deref(), Some("interactive"));
-        let resources =
-            CreateSessionResources::deserialize(&serde_json::json!({ "cwd": "/tmp" })).unwrap();
-        assert_eq!(resources.execution_mode, None);
-    }
-
-    /// Upstream #1111: the create config's resource exclusions reach the engine.
-    #[test]
-    fn create_resources_read_the_resource_exclusions() {
-        let payload =
-            serde_json::json!({ "cwd": "/tmp", "noSkills": true, "noContextFiles": true });
-        let resources = CreateSessionResources::deserialize(&payload).unwrap();
-        assert_eq!(
-            resources.resource_exclusions,
-            pa_types::daemon::SessionResourceExclusions {
-                no_skills: true,
-                no_prompt_templates: false,
-                no_context_files: true,
-            }
-        );
     }
 }

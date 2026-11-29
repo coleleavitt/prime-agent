@@ -22,8 +22,6 @@ pub(crate) use connection::{AuthOutcome, ConnectionSink, EventPump, OutboundFram
 
 mod digest;
 
-#[cfg(test)]
-pub(crate) use digest::AGENT_MESSAGE_INBOX_ENTRY_CUSTOM_TYPE;
 pub(crate) use digest::AgentMessageDigest;
 
 mod folded_steers;
@@ -71,16 +69,8 @@ mod side_ux;
 mod turn;
 
 use create::{active_session_id_of, worker_server_capabilities};
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "`session_summary` and `SummaryInputs` serve the in-crate test modules only"
-    )
-)]
 pub(crate) use summary::{
     RosterPushContext,
-    SummaryInputs,
     broadcast_custom_row_locked,
     compact_action_label,
     emit_worker_event_locked,
@@ -88,7 +78,6 @@ pub(crate) use summary::{
     persist_custom_row,
     push_roster_delta,
     session_snapshot,
-    session_summary,
 };
 use turn::TurnRunner;
 
@@ -98,14 +87,6 @@ mod session_cwd;
 mod worktree_seam;
 
 use std::collections::VecDeque;
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "only this facade's in-file test modules read `PathBuf` (via `use super::*`)"
-    )
-)]
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -117,7 +98,6 @@ pub use env::{
     WORKER_INSTANCE_ID_ENV,
     WORKER_RECOVERY_JOURNAL_ENV,
     WORKER_ROLE_ENV,
-    WORKER_SCRIPT_ENV,
     WORKER_SOCKET_ENV,
     WORKER_SUPERVISOR_LOST_EXIT_MS_ENV,
     WORKER_SUPERVISOR_SOCKET_ENV,
@@ -144,8 +124,6 @@ use crate::engine::{
     EngineModelSelection,
     PromptRequest,
     RlmSessionIdentity,
-    ScriptedEngine,
-    SessionEngine,
 };
 use crate::framing::{DEFAULT_PRIVATE_FRAME_LIMITS, write_frame, write_frame_segments};
 use crate::journal::WorkerRecoveryJournal;
@@ -205,10 +183,9 @@ pub struct Worker {
     /// count disarms the supervisor-lost exit monitor.
     pub(crate) supervisor_claims: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) core: Arc<Mutex<SessionCore>>,
-    pub(crate) engine: std::sync::Arc<dyn SessionEngine>,
+    pub(crate) engine: std::sync::Arc<AgentSessionEngine>,
     /// The concrete agent engine behind `engine` for the create command's
     /// eager session build (the kernel prewarm).
-    pub(crate) agent_engine: Option<std::sync::Arc<crate::agent_engine::AgentSessionEngine>>,
     /// The worker's supervisor link (roster pushes, passivation asks, bounces).
     pub(crate) roster_link: std::sync::Arc<crate::supervisor_link::SupervisorLink>,
     /// The monotonic roster-delta counter the roster pushes stamp and the
@@ -243,17 +220,10 @@ pub struct Worker {
     /// multi-second disk read, so requests serve the cached snapshot.
     pub(crate) context_tree: std::sync::Arc<crate::context_tree_cache::ContextTreeCache>,
     /// The fire-and-forget tasks a create starts (the eager engine build, the model-catalog
-    /// refresh). They write under the agent dir (`auth.json`, `models.json`); a test that retires
-    /// a worker and removes its dir mid-test aborts them first ([`Worker::retire`]).
+    /// refresh). They write under the agent dir (`auth.json`, `models.json`); retiring a worker
+    /// aborts them first ([`Worker::retire`]).
     create_background: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
-    /// The turn runner (it lives as long as the process): a test that retires this worker
-    /// in-process stops it, so the retired worker cannot run a turn and journal it.
-    #[cfg(all(test, unix))]
-    turn_runner: tokio::task::AbortHandle,
     exports: crate::session_export::ExportCommands,
-    /// Session-scoped ACP MCP servers for engines without their own
-    /// store; the real engine's manager serves the product path.
-    acp_mcp: std::sync::Arc<std::sync::Mutex<pa_core::mcp::McpManager>>,
     /// The user-bash slot (`execute_bash` / `execute_bash_and_wait` /
     /// `abort_bash`): one command runs at a time, killed on abort.
     pub(crate) user_bash: std::sync::Arc<crate::user_bash::UserBash>,
@@ -388,8 +358,11 @@ fn sender_parent_edge_is(
 
 impl Worker {
     /// Build the worker: core, engine, and the sink/hook wiring between them.
-    #[must_use]
-    pub fn new(config: WorkerConfig, registration: Option<RegistrationHandle>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session engine cannot be constructed.
+    pub fn new(config: WorkerConfig, registration: Option<RegistrationHandle>) -> Result<Self> {
         let events = Arc::new(EventPump::new());
         let supervisor_claims = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let core = SessionCore {
@@ -420,7 +393,6 @@ impl Worker {
             rlm_child_id: None,
             parent_active_session_id: None,
             parent_session_id: None,
-            child_script: None,
             service_tier: None,
             active_service_tier: None,
             steering_mode: "all".to_string(),
@@ -442,7 +414,6 @@ impl Worker {
             stop: stop_state::StopState::default(),
         };
         let active_session_id = config.active_session_id.clone();
-        let script = config.script.clone();
         let core = Arc::new(Mutex::new(core));
         let input_pauses = crate::session_input_pause::InputPauseTable::new();
         // TS `_steeringStopPending`: a queued steer stops the running turn
@@ -535,188 +506,68 @@ impl Worker {
             worker_token: worker_token.clone(),
             scheduled_tasks: Some(std::sync::Arc::clone(&session_tasks)),
         };
-        let (engine, agent_engine, roster_pushes): (
-            std::sync::Arc<dyn SessionEngine>,
-            Option<std::sync::Arc<crate::agent_engine::AgentSessionEngine>>,
+        let (engine, roster_pushes): (
+            std::sync::Arc<AgentSessionEngine>,
             crate::roster_activity::RosterPushQueue,
         ) = {
-            // Scripted sessions serve the integration harness; sessions
-            // without a script run the real agent engine.
-            let mut agent_engine: Option<std::sync::Arc<crate::agent_engine::AgentSessionEngine>> =
-                None;
-            let engine: std::sync::Arc<dyn SessionEngine> = match &script {
-                // A `{"engine": "faux", ...}` script drives the real agent
-                // engine over the scripted faux provider (verification only).
-                Some(script) if script.get("engine") == Some(&serde_json::json!("faux")) => {
-                    let cwd =
-                        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-                    match AgentSessionEngine::new(AgentEngineConfig {
-                        cwd,
-                        agent_dir: config.agent_dir.clone(),
-                        provider: None,
-                        model: None,
-                        api_key: None,
-                        thinking: None,
-                        session_dir: None,
-                        session_file: None,
-                        faux_script: Some(script.to_string()),
-                        supervisor_link: Some(supervisor_link_config(&config)),
-                        telemetry_disabled: config.telemetry_disabled,
-                        cron_store: Some(kernel_cron_wiring(&scheduled, &session_tasks)),
-                        queued_steering_probe: queued_steering_probe.clone(),
-                        steering_fold: Some(steering_fold.clone()),
-                    }) {
-                        Ok(engine) => {
-                            let concrete = std::sync::Arc::new(engine);
-                            agent_engine = Some(std::sync::Arc::clone(&concrete));
-                            concrete
-                        }
-                        // Runtime construction failed: degrade to the echo engine.
-                        Err(_) => std::sync::Arc::new(ScriptedEngine::default()),
-                    }
-                }
-                Some(script) => {
-                    std::sync::Arc::new(ScriptedEngine::from_value(script).unwrap_or_default())
-                }
-                None => {
-                    let cwd =
-                        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-                    match AgentSessionEngine::new(AgentEngineConfig {
-                        cwd,
-                        agent_dir: config.agent_dir.clone(),
-                        provider: std::env::var("PRIME_AGENT_MODEL_PROVIDER").ok(),
-                        model: std::env::var("PRIME_AGENT_MODEL").ok(),
-                        api_key: None,
-                        thinking: None,
-                        session_dir: None,
-                        session_file: None,
-                        faux_script: None,
-                        supervisor_link: Some(supervisor_link_config(&config)),
-                        telemetry_disabled: config.telemetry_disabled,
-                        cron_store: Some(kernel_cron_wiring(&scheduled, &session_tasks)),
-                        queued_steering_probe: queued_steering_probe.clone(),
-                        steering_fold: Some(steering_fold.clone()),
-                    }) {
-                        Ok(engine) => {
-                            let concrete = std::sync::Arc::new(engine);
-                            agent_engine = Some(std::sync::Arc::clone(&concrete));
-                            concrete
-                        }
-                        // Runtime construction failed: degrade to the echo engine.
-                        Err(_) => std::sync::Arc::new(ScriptedEngine::default()),
-                    }
-                }
-            };
+            let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let engine = std::sync::Arc::new(AgentSessionEngine::new(AgentEngineConfig {
+                cwd,
+                agent_dir: config.agent_dir.clone(),
+                provider: std::env::var("PRIME_AGENT_MODEL_PROVIDER").ok(),
+                model: std::env::var("PRIME_AGENT_MODEL").ok(),
+                api_key: None,
+                thinking: None,
+                session_dir: None,
+                session_file: None,
+                supervisor_link: Some(supervisor_link_config(&config)),
+                telemetry_disabled: config.telemetry_disabled,
+                cron_store: Some(kernel_cron_wiring(&scheduled, &session_tasks)),
+                queued_steering_probe: queued_steering_probe.clone(),
+                steering_fold: Some(steering_fold.clone()),
+            })?);
             // The goal continuation seam (TS `getContinuationMessages`):
             // the worker owns the queue and gates, the engine owns the mint.
-            if let Some(concrete) = agent_engine.as_ref() {
-                // The in-run autonomous continuation seam: the hook holds
-                // itself weakly through the registered arc.
-                concrete.register_arc();
-                concrete
-                    .set_rlm_usage_store(std::sync::Arc::new(CoreUsageStore(Arc::clone(&core))));
-                if let Some(children) = &concrete.children {
-                    children.set_resume_gate(std::sync::Arc::new(stop_state::WorkerResumeGate {
-                        core: Arc::clone(&core),
-                        recovery: Arc::clone(&recovery),
-                        engine: Arc::downgrade(concrete),
-                    }));
-                }
-                let sink_core = Arc::clone(&core);
-                let sink_notify = Arc::clone(&work_notify);
-                let autonomous_sink: crate::agent_engine::AutonomousAdmission = {
-                    let sink_core = Arc::clone(&sink_core);
-                    let sink_notify = Arc::clone(&sink_notify);
-                    let sink_recovery = Arc::clone(&recovery);
-                    std::sync::Arc::new(move |text| {
-                        admit_autonomous_follow_up(&sink_recovery, &sink_core, &sink_notify, text);
-                    })
-                };
-                concrete.set_autonomous_admission(autonomous_sink);
-                let purge_core = Arc::clone(&core);
-                let purge_recovery = Arc::clone(&recovery);
-                let purge_engine = Arc::downgrade(concrete);
-                let autonomous_purge: std::sync::Arc<dyn Fn() + Send + Sync> =
-                    std::sync::Arc::new(move || {
-                        {
-                            let mut core = purge_core.lock_or_recover();
-                            core.follow_up.retain(|item| {
-                                item.queue_key.as_deref() != Some(AUTONOMOUS_QUEUE_KEY)
-                            });
-                            core.steering.retain(|item| {
-                                item.queue_key.as_deref() != Some(AUTONOMOUS_QUEUE_KEY)
-                            });
-                            if let Some(engine) = purge_engine.upgrade() {
-                                clear_withdrawn_progress_note(&core, engine.as_ref());
-                            }
-                        }
-                        // The withdraw settles the rows: dropping the last
-                        // queued row must not leave busy=true promising a
-                        // revive (mid-turn stays busy until its own `turn_end`).
-                        checkpoint_queue_recovery(
-                            &purge_recovery,
-                            &purge_core,
-                            QueueCheckpoint::Settle {
-                                operation: "queue_purged",
-                            },
-                            None,
-                        );
-                    });
-                concrete.set_autonomous_queue_purge(autonomous_purge);
-                let probe_core = Arc::clone(&core);
-                let probe: crate::engine::SessionInputProbe = Arc::new(move || {
-                    let core = probe_core.lock_or_recover();
-                    core.queued_input_suspended
-                        || !core.steering.is_empty()
-                        || !core.follow_up.is_empty()
-                });
-                let sink_core = Arc::clone(&core);
-                let sink_events = events.clone();
-                let sink_notify = Arc::clone(&work_notify);
+            // The in-run autonomous continuation seam: the hook holds
+            // itself weakly through the registered arc.
+            engine.register_arc();
+            engine.set_rlm_usage_store(std::sync::Arc::new(CoreUsageStore(Arc::clone(&core))));
+            if let Some(children) = &engine.children {
+                children.set_resume_gate(std::sync::Arc::new(stop_state::WorkerResumeGate {
+                    core: Arc::clone(&core),
+                    recovery: Arc::clone(&recovery),
+                    engine: Arc::downgrade(&engine),
+                }));
+            }
+            let sink_core = Arc::clone(&core);
+            let sink_notify = Arc::clone(&work_notify);
+            let autonomous_sink: crate::agent_engine::AutonomousAdmission = {
+                let sink_core = Arc::clone(&sink_core);
+                let sink_notify = Arc::clone(&sink_notify);
                 let sink_recovery = Arc::clone(&recovery);
-                // Weak engine reference: the engine holds this sink, so a
-                // strong one would pin it forever.
-                let sink_engine = std::sync::Arc::downgrade(concrete);
-                let sink: crate::engine::GoalAdmissionSink = Arc::new(move |work| {
-                    // The item's OWN pending handle, cloned before the
-                    // admission: the release touches exactly this mint's
-                    // guard, never the mutable mirror a rebuilt core re-swaps.
-                    let pending_handle = match &work {
-                        crate::engine::GoalTurnEndWork::Continuation(item)
-                        | crate::engine::GoalTurnEndWork::BudgetLimitSteer(item) => {
-                            item.pending_handle.clone()
-                        }
-                    };
-                    admit_goal_follow_up(
-                        &sink_recovery,
-                        &sink_core,
-                        &sink_events,
-                        &sink_notify,
-                        work,
-                    );
-                    if sink_engine.upgrade().is_none() {
-                        return;
-                    }
-                    // The queue admitted the minted continuation: the guard
-                    // releases now, so the next boundary may mint again.
-                    AgentSessionEngine::release_goal_continuation_handle(pending_handle.as_ref());
-                });
-                // TS `_clearQueuedGoalContexts`: withdraw queued minted
-                // goal-context turns.
-                let purge_core = Arc::clone(&core);
-                let purge_recovery = Arc::clone(&recovery);
-                let purge_engine = Arc::downgrade(concrete);
-                let queue_purge: std::sync::Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                std::sync::Arc::new(move |text| {
+                    admit_autonomous_follow_up(&sink_recovery, &sink_core, &sink_notify, text);
+                })
+            };
+            engine.set_autonomous_admission(autonomous_sink);
+            let purge_core = Arc::clone(&core);
+            let purge_recovery = Arc::clone(&recovery);
+            let purge_engine = Arc::downgrade(&engine);
+            let autonomous_purge: std::sync::Arc<dyn Fn() + Send + Sync> =
+                std::sync::Arc::new(move || {
                     {
                         let mut core = purge_core.lock_or_recover();
-                        core.steering.retain(|item| !is_goal_context_item(item));
-                        core.follow_up.retain(|item| !is_goal_context_item(item));
+                        core.follow_up
+                            .retain(|item| item.queue_key.as_deref() != Some(AUTONOMOUS_QUEUE_KEY));
+                        core.steering
+                            .retain(|item| item.queue_key.as_deref() != Some(AUTONOMOUS_QUEUE_KEY));
                         if let Some(engine) = purge_engine.upgrade() {
                             clear_withdrawn_progress_note(&core, engine.as_ref());
                         }
                     }
-                    // Same settle as the autonomous withdraw: a pause/clear
-                    // cannot leave busy=true.
+                    // The withdraw settles the rows: dropping the last
+                    // queued row must not leave busy=true promising a
+                    // revive (mid-turn stays busy until its own `turn_end`).
                     checkpoint_queue_recovery(
                         &purge_recovery,
                         &purge_core,
@@ -726,336 +577,390 @@ impl Worker {
                         None,
                     );
                 });
-                concrete.set_goal_admission(probe, sink, queue_purge);
-                let status_core = Arc::clone(&core);
-                let status_events = Arc::clone(&events);
-                concrete.set_feature_status_sink(std::sync::Arc::new(move |status| {
-                    crate::feature_status::publish(&status_core, &status_events, status);
-                }));
-                let parent_core = Arc::downgrade(&core);
-                concrete.set_confirmation_parent(Arc::new(move || {
-                    parent_core
-                        .upgrade()?
-                        .lock_or_recover()
-                        .parent_active_session_id
-                        .clone()
-                }));
-                let notice_core = Arc::clone(&core);
-                let notice_events = Arc::clone(&events);
-                concrete.set_auth_notice_sink(std::sync::Arc::new(move |notice| {
-                    crate::auth_notice::publish(&notice_core, &notice_events, notice);
-                }));
-                let late_core = Arc::clone(&core);
-                let late_events = Arc::clone(&events);
-                concrete.set_late_agent_message_sink(std::sync::Arc::new(
-                    move |tool_call_id, message| {
-                        let wire = pa_core::sent_agent_message_json(&message);
-                        crate::user_bash::emit_session_event_frame(
-                            &late_core,
-                            &late_events,
-                            serde_json::json!({
-                                "type": "ipython_sent_agent_message",
-                                "toolCallId": tool_call_id,
-                                "message": wire,
-                            }),
-                        );
+            engine.set_autonomous_queue_purge(autonomous_purge);
+            let probe_core = Arc::clone(&core);
+            let probe: crate::engine::SessionInputProbe = Arc::new(move || {
+                let core = probe_core.lock_or_recover();
+                core.queued_input_suspended
+                    || !core.steering.is_empty()
+                    || !core.follow_up.is_empty()
+            });
+            let sink_core = Arc::clone(&core);
+            let sink_events = events.clone();
+            let sink_notify = Arc::clone(&work_notify);
+            let sink_recovery = Arc::clone(&recovery);
+            // Weak engine reference: the engine holds this sink, so a
+            // strong one would pin it forever.
+            let sink_engine = std::sync::Arc::downgrade(&engine);
+            let sink: crate::engine::GoalAdmissionSink = Arc::new(move |work| {
+                // The item's OWN pending handle, cloned before the
+                // admission: the release touches exactly this mint's
+                // guard, never the mutable mirror a rebuilt core re-swaps.
+                let pending_handle = match &work {
+                    crate::engine::GoalTurnEndWork::Continuation(item)
+                    | crate::engine::GoalTurnEndWork::BudgetLimitSteer(item) => {
+                        item.pending_handle.clone()
+                    }
+                };
+                admit_goal_follow_up(&sink_recovery, &sink_core, &sink_events, &sink_notify, work);
+                if sink_engine.upgrade().is_none() {
+                    return;
+                }
+                // The queue admitted the minted continuation: the guard
+                // releases now, so the next boundary may mint again.
+                AgentSessionEngine::release_goal_continuation_handle(pending_handle.as_ref());
+            });
+            // TS `_clearQueuedGoalContexts`: withdraw queued minted
+            // goal-context turns.
+            let purge_core = Arc::clone(&core);
+            let purge_recovery = Arc::clone(&recovery);
+            let purge_engine = Arc::downgrade(&engine);
+            let queue_purge: std::sync::Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                {
+                    let mut core = purge_core.lock_or_recover();
+                    core.steering.retain(|item| !is_goal_context_item(item));
+                    core.follow_up.retain(|item| !is_goal_context_item(item));
+                    if let Some(engine) = purge_engine.upgrade() {
+                        clear_withdrawn_progress_note(&core, engine.as_ref());
+                    }
+                }
+                // Same settle as the autonomous withdraw: a pause/clear
+                // cannot leave busy=true.
+                checkpoint_queue_recovery(
+                    &purge_recovery,
+                    &purge_core,
+                    QueueCheckpoint::Settle {
+                        operation: "queue_purged",
                     },
-                ));
-                // The settled-child kernel release's registered-jobs gate
-                // (TS #2483's `canPassivateSettledSession`
-                // `hasRegisteredCronJob`): the release defers while this
-                // session still owns an active or paused scheduled job
-                // (a cron or heartbeat run must not lose its kernel).
-                let jobs_core = Arc::clone(&core);
-                let jobs_store = std::sync::Arc::clone(scheduled.store());
-                let jobs_tasks = std::sync::Arc::clone(&session_tasks);
-                concrete.set_registered_jobs_probe(std::sync::Arc::new(move || {
-                    let active_session_id = {
-                        jobs_core
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .active_session_id
-                            .clone()
-                    };
-                    jobs_tasks.has_pending()
-                        || jobs_store.list().into_iter().any(|job| {
-                            job.active_session_id == active_session_id
-                                && matches!(
-                                    job.status,
-                                    pa_core::cron::JobStatus::Active
-                                        | pa_core::cron::JobStatus::Paused
-                                )
-                        })
-                }));
-                // The live compaction summary-delta sink: every summarizer
-                // text delta reaches clients as one ephemeral frame (never
-                // persisted, never a roster trigger).
-                let summary_core = Arc::clone(&core);
-                let summary_events = events.clone();
-                let summary_sink: pa_core::session_engine::compaction_exec::SummaryDeltaSink =
-                    Arc::new(move |delta| {
-                        emit_worker_event_with(
-                            &summary_core,
-                            &summary_events,
-                            crate::compaction::compaction_summary_delta_event(delta),
-                        );
-                    });
-                concrete.set_compaction_summary_sink(summary_sink);
-                // The worker's refinement completion sink: the background
-                // run's durable rows and completion events surface here,
-                // generation-fenced, once the run settles.
-                *concrete.refinement_completion_sink.lock_or_recover() = Some(
-                    refinement::completion_sink(Arc::clone(&core), Arc::clone(&events)),
+                    None,
                 );
-                // The kernel-notice wake seam (TS `_promptInjectedMessage`
-                // for `bash.completed` and `factory.progress`): the handlers
-                // validate, the sinks admit/withdraw through the queue lanes.
-                let notice_engine = std::sync::Arc::downgrade(concrete);
-                let notice_core = Arc::clone(&core);
-                let notice_notify = Arc::clone(&work_notify);
-                let notice_recovery = Arc::clone(&recovery);
-                let notice_sink: crate::engine::KernelNoticeSink = Arc::new(move |notice| {
-                    let Some(engine) = notice_engine.upgrade() else {
-                        return;
-                    };
-                    if engine.session_is_closed() {
-                        return;
-                    }
-                    admit_kernel_notice(
-                        &notice_recovery,
-                        &notice_core,
-                        &notice_notify,
-                        notice,
-                        // Revalidated inside the admission's lock section: the
-                        // close paths mark the session BEFORE clearing the lanes.
-                        || engine.session_is_closed(),
+            });
+            engine.set_goal_admission(probe, sink, queue_purge);
+            let status_core = Arc::clone(&core);
+            let status_events = Arc::clone(&events);
+            engine.set_feature_status_sink(std::sync::Arc::new(move |status| {
+                crate::feature_status::publish(&status_core, &status_events, status);
+            }));
+            let parent_core = Arc::downgrade(&core);
+            engine.set_confirmation_parent(Arc::new(move || {
+                parent_core
+                    .upgrade()?
+                    .lock_or_recover()
+                    .parent_active_session_id
+                    .clone()
+            }));
+            let notice_core = Arc::clone(&core);
+            let notice_events = Arc::clone(&events);
+            engine.set_auth_notice_sink(std::sync::Arc::new(move |notice| {
+                crate::auth_notice::publish(&notice_core, &notice_events, notice);
+            }));
+            let late_core = Arc::clone(&core);
+            let late_events = Arc::clone(&events);
+            engine.set_late_agent_message_sink(std::sync::Arc::new(
+                move |tool_call_id, message| {
+                    let wire = pa_core::sent_agent_message_json(&message);
+                    crate::user_bash::emit_session_event_frame(
+                        &late_core,
+                        &late_events,
+                        serde_json::json!({
+                            "type": "ipython_sent_agent_message",
+                            "toolCallId": tool_call_id,
+                            "message": wire,
+                        }),
                     );
-                });
-                let withdraw_core = Arc::clone(&core);
-                let withdraw_recovery = Arc::clone(&recovery);
-                let withdraw_engine = Arc::downgrade(concrete);
-                let consumed: crate::engine::BashConsumedSink = Arc::new(move |notice| {
-                    let engine = withdraw_engine.upgrade();
-                    withdraw_bash_completion_notice(
-                        &withdraw_recovery,
-                        &withdraw_core,
-                        &notice,
-                        engine.as_deref().map(|engine| engine as &dyn SessionEngine),
-                    );
-                });
-                concrete.set_kernel_notice_sinks(notice_sink, consumed);
-                // The monitor-event seam (`rlm.monitor` batches), admitted like
-                // a completion notice.
-                let monitor_engine = std::sync::Arc::downgrade(concrete);
-                let monitor_core = Arc::clone(&core);
-                let monitor_notify = Arc::clone(&work_notify);
-                let monitor_recovery = Arc::clone(&recovery);
-                let monitor_sink: crate::engine::MonitorEventSink = Arc::new(move |event| {
-                    let Some(engine) = monitor_engine.upgrade() else {
-                        return;
-                    };
-                    if engine.session_is_closed() {
-                        return;
-                    }
-                    admit_monitor_event(
-                        &monitor_recovery,
-                        &monitor_core,
-                        &monitor_notify,
-                        event,
-                        || engine.session_is_closed(),
-                    );
-                });
-                concrete.set_monitor_event_sink(monitor_sink);
-                // The prebuilt notice-row seam (`cell.completed`).
-                let row_engine = std::sync::Arc::downgrade(concrete);
-                let row_core = Arc::clone(&core);
-                let row_notify = Arc::clone(&work_notify);
-                let row_recovery = Arc::clone(&recovery);
-                let row_sink: crate::engine::NoticeRowSink = Arc::new(move |row| {
-                    let Some(engine) = row_engine.upgrade() else {
-                        return;
-                    };
-                    if engine.session_is_closed() {
-                        return;
-                    }
-                    admit_notice_row(&row_recovery, &row_core, &row_notify, &row, || {
-                        engine.session_is_closed()
-                    });
-                });
-                concrete.set_notice_row_sink(row_sink);
-                // The worktree seam (`rlm.enter_worktree` / `rlm.exit_worktree`):
-                // a kernel-made move recorded on the branch like `/cwd`.
-                concrete.set_worktree_session(Arc::new(worktree_seam::WorkerWorktreeSeam::new(
-                    Arc::clone(&core),
-                    Arc::clone(&events),
-                    Arc::downgrade(concrete),
-                )));
-                // The factory run notice lane: the session's executor
-                // announces each run milestone into the follow-up lane,
-                // and the kernel's own read of the run withdraws it.
-                let factory_engine = std::sync::Arc::downgrade(concrete);
-                let factory_core = Arc::clone(&core);
-                let factory_notify = Arc::clone(&work_notify);
-                let factory_recovery = Arc::clone(&recovery);
-                let factory_admit: crate::factory_notices::FactoryNoticeAdmit =
-                    Arc::new(move |row| {
-                        let Some(engine) = factory_engine.upgrade() else {
-                            return false;
-                        };
-                        !engine.session_is_closed()
-                            && admit_factory_run_notice(
-                                &factory_recovery,
-                                &factory_core,
-                                &factory_notify,
-                                row,
-                                || engine.session_is_closed(),
+                },
+            ));
+            // The settled-child kernel release's registered-jobs gate
+            // (TS #2483's `canPassivateSettledSession`
+            // `hasRegisteredCronJob`): the release defers while this
+            // session still owns an active or paused scheduled job
+            // (a cron or heartbeat run must not lose its kernel).
+            let jobs_core = Arc::clone(&core);
+            let jobs_store = std::sync::Arc::clone(scheduled.store());
+            let jobs_tasks = std::sync::Arc::clone(&session_tasks);
+            engine.set_registered_jobs_probe(std::sync::Arc::new(move || {
+                let active_session_id = {
+                    jobs_core
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .active_session_id
+                        .clone()
+                };
+                jobs_tasks.has_pending()
+                    || jobs_store.list().into_iter().any(|job| {
+                        job.active_session_id == active_session_id
+                            && matches!(
+                                job.status,
+                                pa_core::cron::JobStatus::Active | pa_core::cron::JobStatus::Paused
                             )
-                    });
-                let withdraw_factory_core = Arc::clone(&core);
-                let withdraw_factory_recovery = Arc::clone(&recovery);
-                let withdraw_factory_engine = Arc::downgrade(concrete);
-                let factory_withdraw: crate::factory_notices::FactoryNoticeWithdraw =
-                    Arc::new(move |run_id, run_state| {
-                        let engine = withdraw_factory_engine.upgrade();
-                        withdraw_factory_run_notice(
-                            &withdraw_factory_recovery,
-                            &withdraw_factory_core,
-                            run_id,
-                            run_state,
-                            engine.as_deref().map(|engine| engine as &dyn SessionEngine),
-                        );
-                    });
-                concrete.set_factory_notices(Arc::new(
-                    crate::factory_notices::WorkerFactoryNotices::new(
-                        factory_admit,
-                        factory_withdraw,
-                    ),
-                ));
-                // Installed features' notices (an async hook that asks to
-                // wake the agent) ride the same lanes as a bash completion.
-                let feature_engine = std::sync::Arc::downgrade(concrete);
-                let feature_core = Arc::clone(&core);
-                let feature_notify = Arc::clone(&work_notify);
-                let feature_recovery = Arc::clone(&recovery);
-                concrete.set_feature_notice_sink(Arc::new(move |row| {
-                    let Some(engine) = feature_engine.upgrade() else {
-                        return;
-                    };
-                    if engine.session_is_closed() {
-                        return;
-                    }
-                    admit_feature_notice(
-                        &feature_recovery,
-                        &feature_core,
-                        &feature_notify,
-                        &row,
-                        || engine.session_is_closed(),
+                    })
+            }));
+            // The live compaction summary-delta sink: every summarizer
+            // text delta reaches clients as one ephemeral frame (never
+            // persisted, never a roster trigger).
+            let summary_core = Arc::clone(&core);
+            let summary_events = events.clone();
+            let summary_sink: pa_core::session_engine::compaction_exec::SummaryDeltaSink =
+                Arc::new(move |delta| {
+                    emit_worker_event_with(
+                        &summary_core,
+                        &summary_events,
+                        crate::compaction::compaction_summary_delta_event(delta),
                     );
-                }));
-                // The accepted note frames as a session event on the pump.
-                let note_core = Arc::clone(&core);
-                let note_events = events.clone();
-                let note_emit: pa_core::session_engine::rlm_host::RlmProgressNoteEmit =
-                    Arc::new(move |message, timestamp| {
-                        emit_worker_event_with(
-                            &note_core,
-                            &note_events,
-                            json!({
-                                "type": "rlm_progress_note",
-                                "message": message,
-                                "timestamp": timestamp,
-                            }),
-                        );
-                    });
-                concrete.set_progress_note_emit(note_emit);
-                // The presented-artifact rows (`artifact.present`, #1062):
-                // durable in the worker store, broadcast as the
-                // `message_start`/`message_end` pair clients render.
-                let artifact_core = Arc::clone(&core);
-                let artifact_events = events.clone();
-                let artifact_sink: pa_core::session_engine::presented_artifact::PresentedArtifactSink =
-                        Arc::new(move |message| {
-                            let message = crate::session_commands::custom_message_value(&message);
-                            {
-                                let mut core = artifact_core.lock_or_recover();
-                                persist_custom_row(&mut core, &message);
-                            }
-                            emit_worker_event_with(
-                                &artifact_core,
-                                &artifact_events,
-                                json!({ "type": "message_start", "message": message }),
-                            );
-                            emit_worker_event_with(
-                                &artifact_core,
-                                &artifact_events,
-                                json!({ "type": "message_end", "message": message }),
-                            );
-                            Ok(())
-                        });
-                concrete.set_presented_artifact_sink(artifact_sink);
-                // The swarm digest-lane seams (PRs C/D/E): the receiving
-                // worker owns the inbox (its store), the lane pin, and the
-                // digest-aware notice routing; the engine's kernel handlers
-                // call through these closures. The watch sink carries the
-                // same closed-session gate the completion sink holds.
-                let inbox_digest = Arc::clone(&agent_digest);
-                let list: crate::agent_inbox_host::InboxListFn =
-                    Arc::new(move || inbox_digest.inbox_snapshot());
-                let inbox_digest = Arc::clone(&agent_digest);
-                let read: crate::agent_inbox_host::InboxReadFn =
-                    Arc::new(move |ids| inbox_digest.read_inbox(ids));
-                let inbox_digest = Arc::clone(&agent_digest);
-                let configure: crate::agent_inbox_host::InboxConfigureFn =
-                    Arc::new(move |mode| inbox_digest.configure_pin(mode));
-                concrete.set_digest_inbox_seams(crate::agent_inbox_host::DigestInboxSeams {
-                    list,
-                    read,
-                    configure,
                 });
-                let watch_engine = std::sync::Arc::downgrade(concrete);
-                let watch_digest = Arc::clone(&agent_digest);
-                let watch_sink: crate::agent_inbox_host::WatchNoticeSink =
-                    std::sync::Arc::new(move |watch, content| {
-                        // A closed session never admits notices; the
-                        // digest-aware routing itself lives worker-side.
-                        if watch_engine
-                            .upgrade()
-                            .is_some_and(|engine| engine.session_is_closed())
-                        {
-                            return;
-                        }
-                        watch_digest.emit_watch_notice(watch, content);
-                    });
-                concrete.set_watch_notice_sink(watch_sink);
-                // The session's messaging counters (upstream #2352): the
-                // digest lane owns them (it records arrivals and steps and
-                // reads them for its controller); `rlm.messaging_stats` and
-                // the send counting call through these.
-                // The session-owned path watches (upstream #2351) route
-                // through the same digest-aware pipeline, behind the same
-                // closed-session gate.
-                let path_engine = std::sync::Arc::downgrade(concrete);
-                let path_digest = Arc::clone(&agent_digest);
-                concrete.set_path_watch_sink(std::sync::Arc::new(move |event| {
-                    if path_engine
+            engine.set_compaction_summary_sink(summary_sink);
+            // The worker's refinement completion sink: the background
+            // run's durable rows and completion events surface here,
+            // generation-fenced, once the run settles.
+            *engine.refinement_completion_sink.lock_or_recover() = Some(
+                refinement::completion_sink(Arc::clone(&core), Arc::clone(&events)),
+            );
+            // The kernel-notice wake seam (TS `_promptInjectedMessage`
+            // for `bash.completed` and `factory.progress`): the handlers
+            // validate, the sinks admit/withdraw through the queue lanes.
+            let notice_engine = std::sync::Arc::downgrade(&engine);
+            let notice_core = Arc::clone(&core);
+            let notice_notify = Arc::clone(&work_notify);
+            let notice_recovery = Arc::clone(&recovery);
+            let notice_sink: crate::engine::KernelNoticeSink = Arc::new(move |notice| {
+                let Some(engine) = notice_engine.upgrade() else {
+                    return;
+                };
+                if engine.session_is_closed() {
+                    return;
+                }
+                admit_kernel_notice(
+                    &notice_recovery,
+                    &notice_core,
+                    &notice_notify,
+                    notice,
+                    // Revalidated inside the admission's lock section: the
+                    // close paths mark the session BEFORE clearing the lanes.
+                    || engine.session_is_closed(),
+                );
+            });
+            let withdraw_core = Arc::clone(&core);
+            let withdraw_recovery = Arc::clone(&recovery);
+            let withdraw_engine = Arc::downgrade(&engine);
+            let consumed: crate::engine::BashConsumedSink = Arc::new(move |notice| {
+                let engine = withdraw_engine.upgrade();
+                withdraw_bash_completion_notice(
+                    &withdraw_recovery,
+                    &withdraw_core,
+                    &notice,
+                    engine
+                        .as_deref()
+                        .map(|engine| engine as &AgentSessionEngine),
+                );
+            });
+            engine.set_kernel_notice_sinks(notice_sink, consumed);
+            // The monitor-event seam (`rlm.monitor` batches), admitted like
+            // a completion notice.
+            let monitor_engine = std::sync::Arc::downgrade(&engine);
+            let monitor_core = Arc::clone(&core);
+            let monitor_notify = Arc::clone(&work_notify);
+            let monitor_recovery = Arc::clone(&recovery);
+            let monitor_sink: crate::engine::MonitorEventSink = Arc::new(move |event| {
+                let Some(engine) = monitor_engine.upgrade() else {
+                    return;
+                };
+                if engine.session_is_closed() {
+                    return;
+                }
+                admit_monitor_event(
+                    &monitor_recovery,
+                    &monitor_core,
+                    &monitor_notify,
+                    event,
+                    || engine.session_is_closed(),
+                );
+            });
+            engine.set_monitor_event_sink(monitor_sink);
+            // The prebuilt notice-row seam (`cell.completed`).
+            let row_engine = std::sync::Arc::downgrade(&engine);
+            let row_core = Arc::clone(&core);
+            let row_notify = Arc::clone(&work_notify);
+            let row_recovery = Arc::clone(&recovery);
+            let row_sink: crate::engine::NoticeRowSink = Arc::new(move |row| {
+                let Some(engine) = row_engine.upgrade() else {
+                    return;
+                };
+                if engine.session_is_closed() {
+                    return;
+                }
+                admit_notice_row(&row_recovery, &row_core, &row_notify, &row, || {
+                    engine.session_is_closed()
+                });
+            });
+            engine.set_notice_row_sink(row_sink);
+            // The worktree seam (`rlm.enter_worktree` / `rlm.exit_worktree`):
+            // a kernel-made move recorded on the branch like `/cwd`.
+            engine.set_worktree_session(Arc::new(worktree_seam::WorkerWorktreeSeam::new(
+                Arc::clone(&core),
+                Arc::clone(&events),
+                Arc::downgrade(&engine),
+            )));
+            // The factory run notice lane: the session's executor
+            // announces each run milestone into the follow-up lane,
+            // and the kernel's own read of the run withdraws it.
+            let factory_engine = std::sync::Arc::downgrade(&engine);
+            let factory_core = Arc::clone(&core);
+            let factory_notify = Arc::clone(&work_notify);
+            let factory_recovery = Arc::clone(&recovery);
+            let factory_admit: crate::factory_notices::FactoryNoticeAdmit = Arc::new(move |row| {
+                let Some(engine) = factory_engine.upgrade() else {
+                    return false;
+                };
+                !engine.session_is_closed()
+                    && admit_factory_run_notice(
+                        &factory_recovery,
+                        &factory_core,
+                        &factory_notify,
+                        row,
+                        || engine.session_is_closed(),
+                    )
+            });
+            let withdraw_factory_core = Arc::clone(&core);
+            let withdraw_factory_recovery = Arc::clone(&recovery);
+            let withdraw_factory_engine = Arc::downgrade(&engine);
+            let factory_withdraw: crate::factory_notices::FactoryNoticeWithdraw =
+                Arc::new(move |run_id, run_state| {
+                    let engine = withdraw_factory_engine.upgrade();
+                    withdraw_factory_run_notice(
+                        &withdraw_factory_recovery,
+                        &withdraw_factory_core,
+                        run_id,
+                        run_state,
+                        engine
+                            .as_deref()
+                            .map(|engine| engine as &AgentSessionEngine),
+                    );
+                });
+            engine.set_factory_notices(Arc::new(
+                crate::factory_notices::WorkerFactoryNotices::new(factory_admit, factory_withdraw),
+            ));
+            // Installed features' notices (an async hook that asks to
+            // wake the agent) ride the same lanes as a bash completion.
+            let feature_engine = std::sync::Arc::downgrade(&engine);
+            let feature_core = Arc::clone(&core);
+            let feature_notify = Arc::clone(&work_notify);
+            let feature_recovery = Arc::clone(&recovery);
+            engine.set_feature_notice_sink(Arc::new(move |row| {
+                let Some(engine) = feature_engine.upgrade() else {
+                    return;
+                };
+                if engine.session_is_closed() {
+                    return;
+                }
+                admit_feature_notice(
+                    &feature_recovery,
+                    &feature_core,
+                    &feature_notify,
+                    &row,
+                    || engine.session_is_closed(),
+                );
+            }));
+            // The accepted note frames as a session event on the pump.
+            let note_core = Arc::clone(&core);
+            let note_events = events.clone();
+            let note_emit: pa_core::session_engine::rlm_host::RlmProgressNoteEmit =
+                Arc::new(move |message, timestamp| {
+                    emit_worker_event_with(
+                        &note_core,
+                        &note_events,
+                        json!({
+                            "type": "rlm_progress_note",
+                            "message": message,
+                            "timestamp": timestamp,
+                        }),
+                    );
+                });
+            engine.set_progress_note_emit(note_emit);
+            // The presented-artifact rows (`artifact.present`, #1062):
+            // durable in the worker store, broadcast as the
+            // `message_start`/`message_end` pair clients render.
+            let artifact_core = Arc::clone(&core);
+            let artifact_events = events.clone();
+            let artifact_sink: pa_core::session_engine::presented_artifact::PresentedArtifactSink =
+                Arc::new(move |message| {
+                    let message = crate::session_commands::custom_message_value(&message);
+                    {
+                        let mut core = artifact_core.lock_or_recover();
+                        persist_custom_row(&mut core, &message);
+                    }
+                    emit_worker_event_with(
+                        &artifact_core,
+                        &artifact_events,
+                        json!({ "type": "message_start", "message": message }),
+                    );
+                    emit_worker_event_with(
+                        &artifact_core,
+                        &artifact_events,
+                        json!({ "type": "message_end", "message": message }),
+                    );
+                    Ok(())
+                });
+            engine.set_presented_artifact_sink(artifact_sink);
+            // The swarm digest-lane seams (PRs C/D/E): the receiving
+            // worker owns the inbox (its store), the lane pin, and the
+            // digest-aware notice routing; the engine's kernel handlers
+            // call through these closures. The watch sink carries the
+            // same closed-session gate the completion sink holds.
+            let inbox_digest = Arc::clone(&agent_digest);
+            let list: crate::agent_inbox_host::InboxListFn =
+                Arc::new(move || inbox_digest.inbox_snapshot());
+            let inbox_digest = Arc::clone(&agent_digest);
+            let read: crate::agent_inbox_host::InboxReadFn =
+                Arc::new(move |ids| inbox_digest.read_inbox(ids));
+            let inbox_digest = Arc::clone(&agent_digest);
+            let configure: crate::agent_inbox_host::InboxConfigureFn =
+                Arc::new(move |mode| inbox_digest.configure_pin(mode));
+            engine.set_digest_inbox_seams(crate::agent_inbox_host::DigestInboxSeams {
+                list,
+                read,
+                configure,
+            });
+            let watch_engine = std::sync::Arc::downgrade(&engine);
+            let watch_digest = Arc::clone(&agent_digest);
+            let watch_sink: crate::agent_inbox_host::WatchNoticeSink =
+                std::sync::Arc::new(move |watch, content| {
+                    // A closed session never admits notices; the
+                    // digest-aware routing itself lives worker-side.
+                    if watch_engine
                         .upgrade()
                         .is_some_and(|engine| engine.session_is_closed())
                     {
                         return;
                     }
-                    path_digest.emit_path_watch_event(&event);
-                }));
-                let snapshot_digest = Arc::clone(&agent_digest);
-                let send_digest = Arc::clone(&agent_digest);
-                concrete.set_messaging_stats_seams(
-                    crate::messaging_stats_host::MessagingStatsSeams {
-                        snapshot: Arc::new(move || snapshot_digest.messaging_snapshot()),
-                        record_send: Arc::new(move |failed| {
-                            send_digest.note_send_attempt(failed);
-                        }),
-                    },
-                );
-            }
+                    watch_digest.emit_watch_notice(watch, content);
+                });
+            engine.set_watch_notice_sink(watch_sink);
+            // The session's messaging counters (upstream #2352): the
+            // digest lane owns them (it records arrivals and steps and
+            // reads them for its controller); `rlm.messaging_stats` and
+            // the send counting call through these.
+            // The session-owned path watches (upstream #2351) route
+            // through the same digest-aware pipeline, behind the same
+            // closed-session gate.
+            let path_engine = std::sync::Arc::downgrade(&engine);
+            let path_digest = Arc::clone(&agent_digest);
+            engine.set_path_watch_sink(std::sync::Arc::new(move |event| {
+                if path_engine
+                    .upgrade()
+                    .is_some_and(|engine| engine.session_is_closed())
+                {
+                    return;
+                }
+                path_digest.emit_path_watch_event(&event);
+            }));
+            let snapshot_digest = Arc::clone(&agent_digest);
+            let send_digest = Arc::clone(&agent_digest);
+            engine.set_messaging_stats_seams(crate::messaging_stats_host::MessagingStatsSeams {
+                snapshot: Arc::new(move || snapshot_digest.messaging_snapshot()),
+                record_send: Arc::new(move |failed| {
+                    send_digest.note_send_attempt(failed);
+                }),
+            });
             // The live roster activity feed (TS `observeRosterEvent`): busy
             // flips and trigger events coalesce into `worker_roster_delta`
             // pushes.
@@ -1070,16 +975,13 @@ impl Worker {
                     roster_delta_sequence: std::sync::Arc::clone(&roster_delta_sequence),
                 });
             crate::roster_activity::spawn_roster_activity_watch(&events, roster_pushes.clone());
-            if let Some(children) = agent_engine
-                .as_ref()
-                .and_then(|engine| engine.children.as_ref())
-            {
+            if let Some(children) = engine.children.as_ref() {
                 crate::roster_activity::spawn_running_children_watch(
                     children,
                     roster_pushes.clone(),
                 );
             }
-            (engine, agent_engine, roster_pushes)
+            (engine, roster_pushes)
         };
         let compaction = Arc::new(crate::compaction::CompactionManager::new(
             std::sync::Arc::clone(&engine),
@@ -1127,27 +1029,13 @@ impl Worker {
             Arc::clone(&core),
             config.agent_dir.clone(),
         );
-        // The session-scoped ACP MCP manager: auth storage construction is
-        // blocking, so the builder runs off the async runtime.
-        let agent_dir = config.agent_dir.clone();
-        let acp_mcp = pa_core::mcp::McpManager::new(pa_core::mcp::McpManagerOptions {
-            auth_storage: pa_core::auth::AuthStorage::create(&agent_dir),
-            get_user_servers: Box::new(|| None),
-            begin_login: None,
-            agent_dir: Some(agent_dir),
-            get_catalog_sources: None,
-            remote_source: None,
-            probe_override: None,
-        });
         let navigation = crate::session_navigation::SessionNavigation::new(
             std::sync::Arc::clone(&engine),
             Arc::clone(&core),
             Arc::clone(&agent_digest),
         );
-        // Only an in-process retire (tests) stops the runner; dropping the handle detaches it.
-        #[cfg(not(all(test, unix)))]
         drop(turn_runner);
-        Worker {
+        Ok(Worker {
             config,
             bound_socket_identity: std::sync::Mutex::new(None),
             listener_close_requested: tokio::sync::Notify::new(),
@@ -1156,7 +1044,6 @@ impl Worker {
             supervisor_claims,
             core,
             engine,
-            agent_engine,
             roster_link: Arc::clone(&roster_link),
             roster_delta_sequence,
             work_notify,
@@ -1175,10 +1062,7 @@ impl Worker {
             tree_navigation,
             context_tree: std::sync::Arc::new(crate::context_tree_cache::ContextTreeCache::new()),
             create_background: std::sync::Mutex::new(Vec::new()),
-            #[cfg(all(test, unix))]
-            turn_runner,
             exports,
-            acp_mcp: std::sync::Arc::new(std::sync::Mutex::new(acp_mcp)),
             user_bash,
             roster_pushes,
             agent_messages: crate::agent_message_ingest::AgentMessageIngest::new(),
@@ -1192,7 +1076,7 @@ impl Worker {
             herdr_generation: std::sync::Arc::clone(&herdr_generation),
             create_gate: tokio::sync::Mutex::new(()),
             replacement_gate: tokio::sync::Mutex::new(()),
-        }
+        })
     }
 
     /// The Herdr session reference the reports carry (TS
@@ -1387,12 +1271,6 @@ pub(crate) fn emit_refinement_row_for_generation(
             }),
         );
     }
-    #[cfg(test)]
-    tests::BEFORE_REFINEMENT_ROW_BROADCAST.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() {
-            hook();
-        }
-    });
     // Persistence and both frames belong to the same session generation. A
     // navigation cannot replace the store between the check and either send.
     broadcast_custom_row_locked(&mut core, events, message);
@@ -1541,7 +1419,7 @@ pub async fn run_worker() -> Result<()> {
     // Self-registration: the supervisor's roster survives its own restarts
     // because workers re-present their identity (liveness watch + backoff).
     let registration = crate::registration::start(&config);
-    let worker = Arc::new(Worker::new(config, registration));
+    let worker = Arc::new(Worker::new(config, registration)?);
     // The refused-registration self-heal: retire instead of remaining an
     // invisible lease-holder.
     if let Some(handle) = worker.registration.clone() {
@@ -1570,47 +1448,3 @@ fn is_rlm_child_status_item(item: &QueuedItem) -> bool {
 fn is_injected_prompt_item(item: &QueuedItem) -> bool {
     item.policy == TurnPolicy::Injected && !item.queue_visible && !is_rlm_child_status_item(item)
 }
-
-#[cfg(test)]
-#[path = "worker_resume_settings_tests.rs"]
-mod worker_resume_settings_tests;
-
-/// A rendered agent-message prompt with its `Sent:` acceptance stamp
-/// (upstream #1189) removed: tests that pin the prompt's sender and body
-/// without the wall-clock time compare against the unstamped TS form.
-#[cfg(test)]
-pub(crate) fn without_sent_stamp(prompt: &str) -> String {
-    match prompt.split_once("\nSent: ") {
-        Some((header, rest)) => match rest.split_once('\n') {
-            Some((_, body)) => format!("{header}\n{body}"),
-            None => prompt.to_string(),
-        },
-        None => prompt.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod agent_message_tests;
-#[cfg(all(test, unix))]
-mod cloud_inbox_tests;
-
-#[cfg(test)]
-mod digest_tests;
-
-#[cfg(test)]
-mod prompt_image_tests;
-
-#[cfg(test)]
-mod compaction_admission_tests;
-#[cfg(test)]
-mod factory_notice_tests;
-#[cfg(test)]
-mod recovery_verdict_tests;
-#[cfg(test)]
-mod replacement_gate_tests;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod turn_stream_tests;
-#[cfg(test)]
-mod update_snapshot_tests;

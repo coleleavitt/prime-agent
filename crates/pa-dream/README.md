@@ -35,8 +35,7 @@ Determinism is the contract: one seed and one clock give byte-identical
 trees, blobs, dreams logs and `result.json` to the TS product. `json` writes
 numbers as `JSON.stringify` does and parses decimals exactly; `js_math` is
 V8's own `Math.log`/`Math.cos` (fdlibm), so seeded gaussians are bit-identical;
-`collate` sorts ids like `localeCompare`. `tests/golden.rs` checks all of it
-against goldens produced by the TS code on Node.
+`collate` sorts ids like `localeCompare`.
 
 ## In-session Dream (the token-spending half)
 

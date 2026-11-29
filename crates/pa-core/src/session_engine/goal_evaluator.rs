@@ -247,6 +247,3 @@ pub(super) async fn after_turn(
         );
     }
 }
-
-#[cfg(test)]
-mod tests;

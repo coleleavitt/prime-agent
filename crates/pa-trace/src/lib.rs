@@ -31,7 +31,6 @@ pub use otlp::{
     OTLP_METRICS_EXPORTER_ENV,
     OTLP_TRACES_EXPORTER_ENV,
     OtlpConfig,
-    OtlpStats,
     parse_otlp_headers,
 };
 use pa_types::trace_context::{TRACEPARENT_ENV, TraceContext};
@@ -115,12 +114,6 @@ impl RecorderHandle {
         self.writer.flush(timeout)
     }
 
-    /// The OTLP exporter's counters, when export is configured.
-    #[must_use]
-    pub fn otlp_stats(&self) -> Option<OtlpStats> {
-        self.otlp.as_ref().map(|otlp| otlp.stats())
-    }
-
     /// Drain for an orderly exit: queued log lines, then the OTLP worker,
     /// each bounded by `timeout`; a hanging disk or collector is abandoned.
     pub fn shutdown(&self, timeout: Duration) {
@@ -157,11 +150,4 @@ pub fn install(
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer))?;
     pa_types::trace_context::set_current_context_source(layer::current_context);
     Ok(handle)
-}
-
-/// Answer [`pa_types::trace_context::current`] from whichever recorder is
-/// the current subscriber (installed by [`install`]; tests composing their
-/// own subscriber call it once).
-pub fn install_context_source() {
-    pa_types::trace_context::set_current_context_source(layer::current_context);
 }

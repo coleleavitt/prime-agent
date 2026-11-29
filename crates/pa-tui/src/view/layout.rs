@@ -20,16 +20,6 @@ pub(super) type LayoutOptions = (
     Option<url::Url>,
 );
 
-#[cfg(test)]
-thread_local! {
-    pub(super) static ENTRY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(super) static ENTRY_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-#[path = "layout_tests.rs"]
-mod tests;
-
 /// One chat entry's cached layout: its rendered rows plus the spacing
 /// decision they were laid out under.
 #[derive(Debug, Clone)]

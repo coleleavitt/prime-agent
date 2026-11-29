@@ -17,7 +17,7 @@ use super::GatedItem;
 
 /// Tool-written caches inside gated directories: never imported or read
 /// as configuration, so they stay out of the hash (an editable install or
-/// a test run would otherwise revoke trust).
+/// a tool run would otherwise revoke trust).
 const IGNORED_DIR_NAMES: &[&str] = &[
     ".git",
     "__pycache__",

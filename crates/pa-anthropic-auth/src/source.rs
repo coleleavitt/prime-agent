@@ -73,11 +73,6 @@ pub struct SharedStoreConfig {
     /// The OAuth profile endpoint a new login is identified with
     /// (`ANTHROPIC_OAUTH_PROFILE_URL` overrides it).
     pub profile_url: String,
-    /// Refuse every OAuth call to a non-loopback host (tests).
-    pub require_loopback: bool,
-    /// Run the keep-alive on the crate's own thread once a credential has
-    /// been served (off in tests and sandboxes, which call a pass directly).
-    pub background: bool,
     /// Where the live Claude Code version is read (the npm registry's
     /// `latest`, on the keep-alive thread, hourly); `None` keeps the
     /// verified floor (`OPENCODE_ANTHROPIC_AUTH_DISABLE_VERSION_CHECK=1`,
@@ -116,8 +111,6 @@ impl SharedStoreConfig {
             endpoints: Endpoints::from_env(),
             native_publish: NativePublish::from_env(),
             profile_url: anthropic::profile::profile_url_from_lookup(|key| std::env::var(key).ok()),
-            require_loopback: false,
-            background: true,
             version_url: (std::env::var(anthropic::claude_version::DISABLE_VERSION_CHECK_ENV)
                 .as_deref()
                 != Ok("1"))
@@ -136,37 +129,9 @@ impl SharedStoreConfig {
         }
     }
 
-    /// A configuration over `store_path` that reaches only the given
-    /// loopback token and profile endpoints (every other OAuth host is
-    /// refused) and never Claude Code's credentials: tests and sandboxes.
-    #[must_use]
-    pub fn isolated(store_path: PathBuf, token_url: &str, profile_url: &str) -> Self {
-        let mut endpoints = Endpoints::prod();
-        endpoints.token_url = token_url.to_string();
-        // The plugin's files beside the temporary store.
-        let pi = crate::PiConfig::under(store_path.parent().unwrap_or(std::path::Path::new(".")));
-        Self {
-            store_path,
-            endpoints,
-            native_publish: NativePublish::Off,
-            profile_url: profile_url.to_string(),
-            require_loopback: true,
-            background: false,
-            version_url: None,
-            quota_reserve: None,
-            // The sidecar is the plugin's settings file there too.
-            config_path: Some(pi.settings_path.clone()),
-            cachekeep_registry_dir: pi.settings_path.with_file_name("cachekeep-sessions"),
-            pi,
-            routing_state_path: None,
-        }
-    }
-
     /// The OAuth client over these endpoints and rules.
     pub(crate) fn client(&self) -> OAuthClient {
-        OAuthClient::new(self.endpoints.clone())
-            .native_publish(self.native_publish.clone())
-            .require_loopback(self.require_loopback)
+        OAuthClient::new(self.endpoints.clone()).native_publish(self.native_publish.clone())
     }
 }
 
@@ -354,12 +319,9 @@ impl SharedStoreSource {
         let _ = self.this.set(Arc::downgrade(self));
     }
 
-    /// Start the cache keep-alive's scheduler thread, once, when the
-    /// configuration runs background work and the source is attached.
+    /// Start the cache keep-alive's scheduler thread, once, when the source
+    /// is attached.
     pub(crate) fn start_cachekeep(&self) {
-        if !self.config.background {
-            return;
-        }
         let Some(this) = self.this.get().cloned() else {
             return;
         };
@@ -379,12 +341,8 @@ impl SharedStoreSource {
         });
     }
 
-    /// Start the keepalive sender's thread (once; not in a source built
-    /// without background work).
+    /// Start the keepalive sender's thread (once).
     pub(crate) fn start_cache_touch(&self) {
-        if !self.config.background {
-            return;
-        }
         let Some(this) = self.this.get().cloned() else {
             return;
         };
@@ -416,17 +374,8 @@ impl SharedStoreSource {
         &self.keepalive
     }
 
-    /// Whether the keep-alive thread was started.
-    #[cfg(test)]
-    pub(crate) fn keepalive_started(&self) -> bool {
-        self.keepalive_started.is_completed()
-    }
-
-    /// Start the keep-alive thread, once, when the configuration runs one.
+    /// Start the keep-alive thread, once.
     fn start_keepalive(&self) {
-        if !self.config.background {
-            return;
-        }
         self.keepalive_started.call_once(|| {
             let keepalive = Arc::clone(&self.keepalive);
             let client = self.config.client();
@@ -446,7 +395,7 @@ impl SharedStoreSource {
     }
 
     /// Hand a store write to the keep-alive thread (applied here, blocking,
-    /// when no thread runs: tests and sandboxes).
+    /// when no thread runs).
     pub(crate) fn queue_write(&self, write: StoreWrite) {
         match self.jobs.get() {
             Some(sender) => {
@@ -461,7 +410,7 @@ impl SharedStoreSource {
     }
 
     /// Poll `account_id`'s usage on the keep-alive thread (here, blocking,
-    /// when no thread runs: tests and sandboxes). With [`PollWait::Result`]
+    /// when no thread runs). With [`PollWait::Result`]
     /// the caller waits for it (bounded) and hears how it went; a poll
     /// already queued for the row is not queued again.
     pub(crate) fn queue_poll(&self, account_id: &str, wait: PollWait) -> Option<PollRun> {
@@ -952,6 +901,3 @@ where
             .unwrap_or_else(|_| Err("the store call panicked".to_string()))
     })
 }
-
-#[cfg(test)]
-mod tests;

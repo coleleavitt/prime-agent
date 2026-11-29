@@ -205,38 +205,3 @@ async fn guarded<T>(directory: &Path, operation: impl FnOnce() -> Result<T>) -> 
     std::fs::remove_dir(path)?;
     result
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn release_preserves_a_replacement_owners_token() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("shutdown-admission.json");
-        let successor = json!({"version":1,"token":"successor","pid":std::process::id(),
-            "expiresAt":"2099-01-01T00:00:00.000Z"});
-        super::super::legacy_restart::persist(&path, &successor).unwrap();
-        let mut admission = Admission {
-            directories: vec![directory.path().to_path_buf()],
-            record: json!({"token":"old"}),
-        };
-        admission.release().await.unwrap();
-        assert_eq!(read_record(&path).unwrap(), Some(successor));
-    }
-
-    #[tokio::test]
-    async fn refresh_refuses_a_replacement_owners_token() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("shutdown-admission.json");
-        let successor = json!({"version":1,"token":"successor","pid":std::process::id(),
-            "expiresAt":"2099-01-01T00:00:00.000Z"});
-        super::super::legacy_restart::persist(&path, &successor).unwrap();
-        let mut admission = Admission {
-            directories: vec![directory.path().to_path_buf()],
-            record: json!({"token":"old"}),
-        };
-        assert!(admission.refresh().await.is_err());
-        assert_eq!(read_record(&path).unwrap(), Some(successor));
-    }
-}

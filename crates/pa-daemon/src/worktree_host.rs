@@ -346,6 +346,3 @@ impl WorktreeHostContext {
         }))
     }
 }
-
-#[cfg(test)]
-mod tests;

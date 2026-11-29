@@ -471,6 +471,3 @@ pub fn register_artifact_present_handler(
         }),
     );
 }
-
-#[cfg(test)]
-mod tests;

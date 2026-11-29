@@ -315,23 +315,3 @@ impl Editor {
         }
     }
 }
-
-#[cfg(test)]
-impl Editor {
-    /// Wait for the actual search response, with a failure deadline rather than idle polling.
-    pub(super) fn settle_autocomplete_search(&mut self) {
-        while self.has_pending_autocomplete() {
-            if self.pending_autocomplete.is_some() {
-                self.materialize_autocomplete();
-            }
-            if let Some(active) = self.autocomplete_search.take() {
-                let result = active
-                    .search
-                    .results
-                    .recv_timeout(std::time::Duration::from_secs(10))
-                    .expect("autocomplete search must send its result");
-                self.apply_suggestions(result, active.request);
-            }
-        }
-    }
-}

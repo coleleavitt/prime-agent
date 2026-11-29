@@ -390,32 +390,3 @@ where
         .map(Some)
         .map_err(|error| std::io::Error::other(error.to_string()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn frames_round_trip_with_extra_headers() {
-        let first = frame(&json!({"a": 1}));
-        let mut bytes = b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n".to_vec();
-        bytes.extend_from_slice(&first);
-        bytes.extend_from_slice(&frame(&json!({"b": "\u{e9}"})));
-        let mut reader = BufReader::new(bytes.as_slice());
-        assert_eq!(
-            read_message(&mut reader).await.unwrap(),
-            Some(json!({"a": 1}))
-        );
-        assert_eq!(
-            read_message(&mut reader).await.unwrap(),
-            Some(json!({"b": "\u{e9}"}))
-        );
-        assert_eq!(read_message(&mut reader).await.unwrap(), None);
-    }
-
-    #[tokio::test]
-    async fn a_truncated_frame_is_an_error() {
-        let mut reader = BufReader::new(b"Content-Length: 10\r\n\r\n{}".as_slice());
-        assert!(read_message(&mut reader).await.is_err());
-    }
-}

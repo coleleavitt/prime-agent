@@ -85,15 +85,18 @@ fn coord(value: f64) -> String {
     rounded.to_string()
 }
 
-/// The X11 backend over a process environment.
-pub(crate) struct X11Platform<T: Tools> {
-    tools: T,
+/// The X11 backend.
+pub(crate) struct X11Platform {
+    tools: Tools,
     capture: CaptureDir,
 }
 
-impl<T: Tools> X11Platform<T> {
-    pub(crate) fn new(tools: T, capture: CaptureDir) -> Self {
-        Self { tools, capture }
+impl X11Platform {
+    pub(crate) fn new(capture: CaptureDir) -> Self {
+        Self {
+            tools: Tools,
+            capture,
+        }
     }
 
     fn require_display(&self) -> Result<()> {
@@ -373,7 +376,7 @@ pub(crate) fn named_keysym(key: &str) -> Option<&str> {
     })
 }
 
-impl<T: Tools> WindowDirectory for X11Platform<T> {
+impl WindowDirectory for X11Platform {
     /// One entry per distinct `WM_CLASS` in tree order; windows without one
     /// (window-manager frames, helpers) are not apps.
     fn list_apps(&self) -> Result<Vec<AppEntry>> {
@@ -414,7 +417,7 @@ impl<T: Tools> WindowDirectory for X11Platform<T> {
     }
 }
 
-impl<T: Tools + 'static> Platform for X11Platform<T> {
+impl Platform for X11Platform {
     type Element = Target;
 
     fn kind(&self) -> PlatformKind {
@@ -606,12 +609,8 @@ pub(crate) mod native {
 
     use super::X11Platform;
     use crate::capture::CaptureDir;
-    use crate::process::SystemTools;
 
-    pub(crate) fn platform(agent_dir: &Path) -> X11Platform<SystemTools> {
-        X11Platform::new(SystemTools, CaptureDir::under_agent_dir(agent_dir))
+    pub(crate) fn platform(agent_dir: &Path) -> X11Platform {
+        X11Platform::new(CaptureDir::under_agent_dir(agent_dir))
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -269,7 +269,6 @@ impl ViewLoop {
             UiInput::Paste(text) => {
                 mode.handle_paste(&text);
             }
-            UiInput::Notify(notify) => notify.notify_one(),
             // `Settled` is the plan's own settle no-op; `WaitRender` never reaches the batch
             // pop (the pre-pass at the loop head owns it).
             UiInput::Resize | UiInput::Settled | UiInput::WaitRender { .. } => {}

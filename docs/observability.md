@@ -309,8 +309,7 @@ prime-agent trace <traceId|traceparent> [--log <path>] [--json]
 Reads every retained generation of the log, oldest first
 (`pa_trace::retained_log_files`: the `.old.<n>.gz` generations, `.old`, then
 the live file), keeps the entries for one trace id and prints a tree
-(`crates/pa-trace/src/trace_command.rs`). The rendering is pinned by the
-test `renders_nested_spans_attributed_log_lines_and_orphans`; on its fixture:
+(`crates/pa-trace/src/trace_command.rs`). Example output:
 
 ```
 trace 0af7651916cd43dd8448eb211c80319c  (3 spans, 3 log lines, /tmp/agent.jsonl)

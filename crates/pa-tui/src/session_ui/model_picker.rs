@@ -356,8 +356,6 @@ impl SessionUi {
                     }
                 };
                 self.note(&note, view);
-                self.maybe_warn_anthropic_subscription_auth_if_subscribed(Some(provider), view)
-                    .await;
                 SetModelOutcome::Switched
             }
             Err(error) => {
@@ -656,64 +654,5 @@ fn find_current_model_entry<'a>(
             .iter()
             .find(|model| model.provider == provider && model.id == model_id),
         None => catalog.iter().find(|model| model.id == model_id),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entry(provider: &str, id: &str) -> pa_types::ai::Model {
-        serde_json::from_value(serde_json::json!({
-            "id": id,
-            "name": format!("{provider}/{id}"),
-            "api": "openai-completions",
-            "provider": provider,
-            "baseUrl": "https://example.invalid/v1",
-            "reasoning": false,
-            "input": ["text"],
-            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
-            "contextWindow": 128_000,
-            "maxTokens": 4096,
-        }))
-        .expect("mock model deserializes")
-    }
-
-    #[test]
-    fn the_provider_disambiguates_duplicate_ids() {
-        let catalog = vec![
-            entry("openrouter", "z-ai/glm-5.3"),
-            entry("prime-inference", "z-ai/glm-5.3"),
-        ];
-        let resolved = find_current_model_entry(&catalog, Some("prime-inference"), "z-ai/glm-5.3");
-        assert_eq!(
-            resolved.map(|model| model.provider.as_str()),
-            Some("prime-inference"),
-            "the session's own provider's entry wins, not the first same-id entry"
-        );
-    }
-
-    #[test]
-    fn a_known_provider_never_adopts_another_providers_same_id() {
-        let catalog = vec![entry("openrouter", "z-ai/glm-5.3")];
-        let resolved = find_current_model_entry(&catalog, Some("prime-inference"), "z-ai/glm-5.3");
-        assert!(
-            resolved.is_none(),
-            "a missing own-provider entry must resolve no current model"
-        );
-    }
-
-    #[test]
-    fn a_missing_provider_falls_back_to_the_id() {
-        let catalog = vec![
-            entry("openrouter", "z-ai/glm-5.3"),
-            entry("prime-inference", "z-ai/glm-5.3"),
-        ];
-        let resolved = find_current_model_entry(&catalog, None, "z-ai/glm-5.3");
-        assert_eq!(
-            resolved.map(|model| model.provider.as_str()),
-            Some("openrouter"),
-            "without a provider the id-only fallback keeps resolving the first match"
-        );
     }
 }

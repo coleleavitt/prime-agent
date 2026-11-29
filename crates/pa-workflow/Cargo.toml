@@ -19,11 +19,5 @@ pa-telemetry.workspace = true
 pa-core = { path = "../pa-core" }
 sha2 = "0.10"
 
-[dev-dependencies]
-futures.workspace = true
-pa-ai.workspace = true
-tempfile = "3"
-tokio-util.workspace = true
-
 [lints]
 workspace = true

@@ -559,32 +559,6 @@ impl AgentSession {
         self.restore_context_limit_from_branch().await;
         Ok(())
     }
-
-    /// One awaited refinement run with an injected refiner call: the seam the
-    /// parity tests use to drive the refinement without a provider. It gives
-    /// an installed refinement gate no model call, so the refinement runs
-    /// ungated.
-    #[cfg(test)]
-    pub(crate) async fn refine_with_refiner(
-        &self,
-        options: &super::refine::RefineOptions,
-        source: super::refine::RefinementSource,
-        model: &pa_types::ai::Model,
-        refine_call: crate::refinement::executor::RefinerFn,
-        global_harness_dir: std::path::PathBuf,
-    ) -> anyhow::Result<crate::refinement::RefinementResult> {
-        self.refinement_runtime(self.refinement_signal())
-            .run_with_calls(
-                options.clone(),
-                source,
-                model.clone(),
-                refine_call,
-                /*gate_call*/ None,
-                global_harness_dir,
-            )
-            .await
-            .map(|committed| committed.result)
-    }
 }
 
 /// One compaction attempt's summarizer spend until it commits. A commit takes

@@ -114,24 +114,3 @@ None. It reads settings.
 
 None.
 
-## Tests
-
-- `src/config.rs`, `src/run.rs`, `src/kernel_bash.rs`, `src/children.rs`, `src/session.rs` and `src/tests.rs` cover
-  matchers per event and skipped entries, every answer shape (a `Stop` block, `continue: false`, `PreCompact`
-  stdout), a real command's stdin and timeout, job tracking across `bash.run`/`bash.follow`/`bash.completed`/
-  `bash.kill` (spilled output, the cap), child tracking (start once, stop once from any source), the host-request
-  tool mapping, and the seams over real shell hooks: `SubagentStart`/`SubagentStop`, `Notification` on a
-  completion row, `asyncRewake` delivering a notice and an `async` hook's context riding the next prompt, `Stop`
-  with `background_tasks`, `PostToolBatch`, `PreCompact`/`PostCompact`, and `SessionEnd` outside a runtime.
-- `tests/session.rs` uses POSIX shell hooks in real sessions:
-  - start and submit context;
-  - a refused prompt that leaves the start context for the next one;
-  - a `PreToolUse` refusal and a `PostToolUse` note;
-  - `Stop`'s input;
-  - a blocking `Stop` hook continuing the run once (the model reads its reason; the second stop carries
-    `stop_hook_active`), with a `PostToolBatch` context riding the request after the tool batch;
-  - an `asyncRewake` hook waking the idle session (a second turn runs on its notice), and `SessionEnd` when the
-    host ends the session;
-  - over a real kernel, a `Bash` hook denying `rm -rf` through `permissionDecision`, asking about two commands (one
-    allowed, one refused through the confirmation surface) while `echo` runs, and a `PostToolUse` `Bash` hook whose
-    feedback reaches the cell's result.

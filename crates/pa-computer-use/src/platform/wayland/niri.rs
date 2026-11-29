@@ -20,18 +20,11 @@ use serde_json::{Value, json};
 use crate::element::Rect;
 use crate::error::{ERROR_LIMIT, Result, head, transport};
 
-/// Sends one request line and returns the reply bytes (faked in tests).
-pub(crate) trait NiriTransport: Send + Sync {
-    fn exchange(&self, line: &[u8]) -> Result<Vec<u8>>;
-}
-
 /// One niri window record (the IPC's `Windows` entries).
 pub(crate) type WindowRecord = serde_json::Map<String, Value>;
 
-/// The IPC client over one transport.
-pub(crate) struct Niri<N: NiriTransport> {
-    pub(crate) transport: N,
-}
+/// The IPC client over the niri socket.
+pub(crate) struct Niri;
 
 /// One window's derivable geometry, in logical pixels.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,12 +124,23 @@ pub(crate) struct PointHit {
     pub layer: Option<LayerHit>,
 }
 
-impl<N: NiriTransport> Niri<N> {
+#[expect(
+    clippy::unused_self,
+    reason = "`Niri` is a zero-sized handle to the compositor socket named by the environment"
+)]
+impl Niri {
     /// Run one request: its `Ok` payload, or niri's `Err` text.
-    fn exchange(&self, request: &Value) -> Result<std::result::Result<Value, String>> {
+    fn exchange(request: &Value) -> Result<std::result::Result<Value, String>> {
         let mut line = request.to_string().into_bytes();
         line.push(b'\n');
-        let raw = self.transport.exchange(&line)?;
+        let path = std::env::var("NIRI_SOCKET").unwrap_or_default();
+        if path.is_empty() {
+            return Err(transport(
+                "computer use backend unavailable: NIRI_SOCKET is not set; the Wayland backend \
+                 needs niri",
+            ));
+        }
+        let raw = exchange_at(&path, &line)?;
         let first = raw.split(|byte| *byte == b'\n').next().unwrap_or_default();
         let reply: Value = std::str::from_utf8(first)
             .ok()
@@ -157,7 +161,7 @@ impl<N: NiriTransport> Niri<N> {
 
     /// Run one request and unwrap its `Ok` payload.
     pub(crate) fn request(&self, request: &Value) -> Result<Value> {
-        self.exchange(request)?.map_err(|reason| {
+        Self::exchange(request)?.map_err(|reason| {
             transport(format!(
                 "niri IPC refused the request: {}",
                 head(&reason, ERROR_LIMIT)
@@ -168,7 +172,7 @@ impl<N: NiriTransport> Niri<N> {
     /// Run one fork request and read its `name` payload, `None` when this
     /// niri does not know the request.
     fn extension<T: DeserializeOwned>(&self, request: &Value, name: &str) -> Result<Option<T>> {
-        let ok = match self.exchange(request)? {
+        let ok = match Self::exchange(request)? {
             Err(reason) if reason == UNKNOWN_REQUEST => return Ok(None),
             Err(reason) => {
                 return Err(transport(format!(
@@ -334,36 +338,6 @@ impl<N: NiriTransport> Niri<N> {
             Some((out.x + tile.0 + offset.0, out.y + tile.1 + offset.1)),
             "",
         ))
-    }
-}
-
-/// The real IPC transport over the niri socket.
-#[cfg(target_os = "linux")]
-pub(crate) struct SocketTransport {
-    /// The environment lookup (`std::env::var` in production).
-    pub(crate) env: fn(&str) -> Option<String>,
-}
-
-#[cfg(target_os = "linux")]
-impl Default for SocketTransport {
-    fn default() -> Self {
-        Self {
-            env: |key| std::env::var(key).ok(),
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl NiriTransport for SocketTransport {
-    fn exchange(&self, line: &[u8]) -> Result<Vec<u8>> {
-        let path = (self.env)("NIRI_SOCKET").unwrap_or_default();
-        if path.is_empty() {
-            return Err(transport(
-                "computer use backend unavailable: NIRI_SOCKET is not set; the Wayland backend \
-                 needs niri",
-            ));
-        }
-        exchange_at(&path, line)
     }
 }
 

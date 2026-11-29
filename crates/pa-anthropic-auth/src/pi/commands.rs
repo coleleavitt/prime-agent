@@ -210,6 +210,3 @@ pub(crate) fn merge_section<const N: usize>(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

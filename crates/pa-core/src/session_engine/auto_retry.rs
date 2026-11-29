@@ -322,10 +322,3 @@ fn with_stop_reason_aborted(mut message: AssistantMessage) -> AssistantMessage {
     message.stop_reason = StopReason::Aborted;
     message
 }
-
-// The inline unit battery moved to the child module at the same tree
-// position (session_engine::auto_retry::tests); its use-super glob keeps
-// resolving through this facade's bindings (the request-timing precedent,
-// #3084).
-#[cfg(test)]
-mod tests;

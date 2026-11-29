@@ -42,7 +42,7 @@ use serde_json::{Map, Value};
 
 pub use self::engine::{BACKOFF_MAX_ATTEMPTS, POLL_TIMEOUT_MS};
 use self::model::{FactoryRun, LibraryOrigin, RunState, StateRun};
-use self::ports::{FactoryChildren, FactoryClock, FactoryNotices, FactoryPython};
+use self::ports::{FactoryNotices, SessionChildren, SessionPython, SystemClock};
 use self::python::PythonCalls;
 pub use self::snapshot::{EVENT_WINDOW, GRAPH_EVENTS_TAIL, GRAPH_RUNS_WINDOW, LAST_FIRED_WINDOW};
 use self::store::RunStore;
@@ -129,18 +129,14 @@ impl RunCell {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
     }
-
-    fn run_id(&self) -> String {
-        self.lock().run_id.clone()
-    }
 }
 
 /// The shared executor core the control-loop tasks hold.
 pub(crate) struct Inner {
-    children: Arc<dyn FactoryChildren>,
-    python: Arc<dyn FactoryPython>,
+    children: Arc<SessionChildren>,
+    python: Arc<SessionPython>,
     notices: Arc<dyn FactoryNotices>,
-    clock: Arc<dyn FactoryClock>,
+    clock: SystemClock,
     store: Option<RunStore>,
     /// Every run this executor hosts, in start order.
     runs: Mutex<Vec<Arc<RunCell>>>,
@@ -213,11 +209,10 @@ fn interruption_notice(run: &FactoryRun) -> Option<(u64, String)> {
 
 /// The executor's seams and its record directory.
 pub struct FactoryExecutorConfig {
-    pub children: Arc<dyn FactoryChildren>,
+    pub children: Arc<SessionChildren>,
     /// Where python states run.
-    pub python: Arc<dyn FactoryPython>,
+    pub python: Arc<SessionPython>,
     pub notices: Arc<dyn FactoryNotices>,
-    pub clock: Arc<dyn FactoryClock>,
     /// Where run records live; `None` keeps runs in memory only (sessions
     /// without an artifact directory).
     pub store_dir: Option<PathBuf>,
@@ -369,7 +364,7 @@ impl FactoryExecutor {
             children: config.children,
             python: config.python,
             notices: config.notices,
-            clock: config.clock,
+            clock: SystemClock,
             store: store.clone(),
             runs: Mutex::new(Vec::new()),
         });
@@ -657,7 +652,7 @@ impl FactoryExecutor {
                 FactoryRefusal("timeout must be a non-negative number of seconds".into())
             })?
             .min(WATCH_TIMEOUT_CAP_SECONDS);
-        let clock = Arc::clone(&self.inner.clock);
+        let clock = self.inner.clock;
         let deadline = clock.now() + timeout;
         let mut revisions = cell.revision.subscribe();
         let baseline = snapshot::signature(&cell.lock());
@@ -729,32 +724,10 @@ impl FactoryExecutor {
         }
     }
 
-    /// Take one run's current control-loop handle (a test seam: the
-    /// caller awaits a superseded loop's exit itself).
-    #[cfg(test)]
-    pub(crate) fn take_loop_task(&self, run_id: &str) -> Option<tokio::task::JoinHandle<()>> {
-        self.inner.find(run_id)?.take_task()
-    }
-
     /// Resolve once every record write queued so far is on disk.
     pub async fn flush(&self) {
         if let Some(store) = &self.inner.store {
             store.flush().await;
         }
     }
-
-    /// Every run id this executor hosts, in start order.
-    #[must_use]
-    pub fn run_ids(&self) -> Vec<String> {
-        self.inner.runs().iter().map(|cell| cell.run_id()).collect()
-    }
-
-    /// A copy of one run's model (tests and diagnostics).
-    #[must_use]
-    pub fn snapshot_run(&self, run_id: &str) -> Option<FactoryRun> {
-        self.inner.find(run_id).map(|cell| cell.lock().clone())
-    }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

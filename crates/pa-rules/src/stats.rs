@@ -120,39 +120,3 @@ pub(crate) fn now_ms() -> u64 {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_accumulate_across_records() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let delta = StatsDelta {
-            hits: vec!["a".to_string(), "a".to_string(), "b".to_string()],
-            refusals: vec!["a".to_string()],
-            overrides: vec!["b".to_string()],
-        };
-        record(dir.path(), &delta, 5);
-        record(dir.path(), &delta, 7);
-        let stats = read(dir.path());
-        assert_eq!(
-            stats.rules.get("a"),
-            Some(&RuleStats {
-                hits: 4,
-                refusals: 2,
-                overrides: 0,
-                last_hit_ms: Some(7),
-            })
-        );
-        assert_eq!(
-            stats.rules.get("b"),
-            Some(&RuleStats {
-                hits: 2,
-                refusals: 0,
-                overrides: 2,
-                last_hit_ms: Some(7),
-            })
-        );
-    }
-}

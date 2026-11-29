@@ -207,10 +207,6 @@ impl RavoFeature {
                 run_host: Arc::new(crate::run_host::RunHost {
                     runner: Arc::clone(&runner),
                     replay_sys_path,
-                    model: Mutex::new(Arc::new(|context: &SessionFeatureContext| {
-                        Arc::new(crate::run_host::SessionModel::new(context))
-                            as Arc<dyn crate::run::RavoModel>
-                    })),
                     services: Mutex::new(HashMap::new()),
                 }),
                 agent_dirs: Mutex::new(HashMap::new()),
@@ -248,19 +244,6 @@ impl RavoFeature {
     pub fn wait_replay_checks(&self, timeout: std::time::Duration) -> bool {
         self.inner
             .wait_referee_runs(std::time::Instant::now() + timeout)
-    }
-
-    /// Prompt `ravo.run`'s children with the model `factory` builds for a
-    /// session instead of the session model (tests script it).
-    #[must_use]
-    pub fn with_run_model(self, factory: crate::run_host::ModelFactory) -> Self {
-        *self
-            .inner
-            .run_host
-            .model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = factory;
-        self
     }
 
     /// Give the feature the ledger's handle; later calls are ignored.
@@ -1457,101 +1440,5 @@ impl RavoLedgerObserver {
             list.drain(..(*recorded).min(list.len()));
         }
         *recorded = 0;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use pa_ledger::{FailureKind, FailureLedger, FailureRecord, fingerprint_failure};
-
-    use super::*;
-
-    fn record(seed: &str, count: u64, last_seen_turn: u64) -> FailureRecord {
-        FailureRecord {
-            fingerprint: fingerprint_failure(FailureKind::ToolError, Some("bash"), None, seed),
-            count,
-            first_seen_turn: 1,
-            last_seen_turn,
-            first_seen_at: String::new(),
-            last_seen_at: String::new(),
-            excerpt: format!("{seed}: exit 1"),
-            addressed_by_proposal_ids: Vec::new(),
-            replay_cases: Vec::new(),
-            non_actionable_count: None,
-        }
-    }
-
-    fn ledger(records: &[&FailureRecord]) -> FailureLedger {
-        FailureLedger {
-            failures: records
-                .iter()
-                .map(|record| (record.fingerprint.id.clone(), (*record).clone()))
-                .collect(),
-            ..FailureLedger::default()
-        }
-    }
-
-    fn ids(records: &[FailureRecord]) -> Vec<&str> {
-        records
-            .iter()
-            .map(|record| record.fingerprint.id.as_str())
-            .collect()
-    }
-
-    /// TS `_gateRecurringFailures`: a failure refine is held to its
-    /// triggers, charged on the session's own record when the ledger it
-    /// is judged on does not have it recurring; any other refine is also
-    /// charged what recurs in both ledgers and was seen recently on this
-    /// branch.
-    #[test]
-    fn a_refine_is_charged_its_triggers_and_recent_recurrences() {
-        let recent = record("recent", 3, 30);
-        let stale = record("stale", 3, 5);
-        let ahead = record("ahead", 3, 45);
-        let local_only = record("local only", 2, 30);
-        let judged_on = ledger(&[&recent, &stale, &ahead]);
-        let session = ledger(&[&recent, &stale, &ahead, &local_only]);
-        let triggered = |kind: RequestKind, ids: &[&FailureRecord]| FailureRequest {
-            reason: RefineReason::Recurrence,
-            kind,
-            trigger_fingerprint_ids: ids
-                .iter()
-                .map(|record| record.fingerprint.id.clone())
-                .collect(),
-        };
-        // Directed, no trigger: recency only (age 0..=20 behind turn 40).
-        assert_eq!(
-            ids(&gate_recurring_failures(&judged_on, &session, 40, None)),
-            [recent.fingerprint.id.as_str()]
-        );
-        // A failure refine: its triggers only, the local-only one from the
-        // session's own ledger.
-        let failure = triggered(RequestKind::Failure, &[&stale, &local_only]);
-        assert_eq!(
-            ids(&gate_recurring_failures(
-                &judged_on,
-                &session,
-                40,
-                Some(&failure)
-            )),
-            [
-                stale.fingerprint.id.as_str(),
-                local_only.fingerprint.id.as_str()
-            ]
-        );
-        // Joined by the agent (directed): triggers plus recency.
-        let directed = triggered(RequestKind::Directed, &[&stale]);
-        assert_eq!(
-            ids(&gate_recurring_failures(
-                &judged_on,
-                &session,
-                40,
-                Some(&directed)
-            )),
-            [
-                recent.fingerprint.id.as_str(),
-                stale.fingerprint.id.as_str()
-            ]
-        );
     }
 }

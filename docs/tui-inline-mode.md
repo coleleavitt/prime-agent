@@ -93,13 +93,3 @@ entry once into the terminal's normal scrollback, and redraws only a live region
 - Inline images render as their text fallback.
 - A force-quit or panic leaves the last live region on screen (there is no frame to reprint).
 
-## Tests
-
-- `view/inline_tests.rs`: commit boundary rules, commit-once across redraws, streaming hold-back,
-  resize/detail replay, transcript replacement, splice bookkeeping, the exit's forced commit, live
-  region cropping.
-- `inline_mode.rs` tests: the painter's byte stream (append, row diff, replay clear, erase) and the
-  switch resolution.
-- `tests/inline_mode_headless.rs`: the headless capture models the terminal as committed scrollback
-  plus the live region; a resumed multi-screen history is committed once, in order, and typing never
-  re-commits it.

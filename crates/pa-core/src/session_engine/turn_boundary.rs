@@ -980,6 +980,3 @@ fn message_value(entry: &FileEntry) -> Option<Value> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests;

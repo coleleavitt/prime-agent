@@ -1,4 +1,4 @@
-//! The `SessionEngine` trait impl for [`AgentSessionEngine`]: the
+//! The worker-facing surface of [`AgentSessionEngine`]: the
 //! worker-facing engine contract - model and goal config surfaces, the
 //! turn state machine, and the export/telemetry reads.
 
@@ -21,7 +21,6 @@ use super::{
     PromptContextBoundary,
     PromptRequest,
     ProviderTarget,
-    SessionEngine,
     SideQuestionOutcome,
     SideQuestionRequest,
     StartupScope,
@@ -33,16 +32,9 @@ use super::{
     now_millis,
 };
 
-impl SessionEngine for AgentSessionEngine {
-    /// Swarm PR E's "watchers die with the session" at a session
-    /// replacement (the registry is the engine's; the reused runtime must
-    /// not carry the replaced session's subscriptions into the new one).
-    fn clear_agent_watches(&self) {
-        AgentSessionEngine::clear_agent_watches(self);
-    }
-
+impl AgentSessionEngine {
     /// Withdraw the queued minted goal-context turns so a state change leaves nothing stale to run.
-    fn purge_queued_goal_contexts(&self) {
+    pub fn purge_queued_goal_contexts(&self) {
         let purge = self.goal_queue_purge.lock_or_recover().clone();
         if let Some(purge) = purge {
             purge();
@@ -53,7 +45,7 @@ impl SessionEngine for AgentSessionEngine {
     /// child registry (rationale on the trait method). The kernel release does NOT
     /// carry the registry rule: releasing a kernel keeps the worker (and its registry)
     /// resident.
-    fn can_passivate_worker(
+    pub fn can_passivate_worker(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
         Box::pin(async move {
@@ -69,12 +61,15 @@ impl SessionEngine for AgentSessionEngine {
 
     /// Any row in the built agent's steering or follow-up queue: at idle these are the
     /// rows an abort parked (rationale on the trait method).
-    fn holds_parked_input(&self) -> bool {
+    pub fn holds_parked_input(&self) -> bool {
         self.built_handles()
             .is_some_and(|handles| handles.turn_agent.has_queued_messages())
     }
 
-    fn release_settled_child_kernel(
+    /// Release the session's kernel at a parent-owned child's idle settle: a
+    /// snapshot-flushing stop; a session with no kernel or failed
+    /// settled gates no-ops.
+    pub fn release_settled_child_kernel(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
@@ -92,7 +87,9 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn goal_state_value(&self) -> Value {
+    /// The session's current goal state as the wire `GoalState` value.
+    /// Engines without thread goals report the empty state.
+    pub fn goal_state_value(&self) -> Value {
         if let Some(goal) = self.current_goal_state() {
             return serde_json::to_value(&goal).unwrap_or(Value::Null);
         }
@@ -106,7 +103,11 @@ impl SessionEngine for AgentSessionEngine {
             .unwrap_or(Value::Null)
     }
 
-    fn mint_post_compaction_goal_continuation(&self) -> Option<crate::engine::GoalContinuation> {
+    /// Mint the owed post-compaction goal continuation; `None` when the
+    /// engine mints nothing. The worker owns the queue and admits the turn.
+    pub fn mint_post_compaction_goal_continuation(
+        &self,
+    ) -> Option<crate::engine::GoalContinuation> {
         // The mirrored locks are async, so the mint runs on the engine runtime.
         let live = self.live_handles()?;
         let handles = &live.goal;
@@ -186,22 +187,9 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn clear_pending_goal_continuation(&self) {
-        AgentSessionEngine::clear_pending_goal_continuation(self);
-    }
-
-    fn goal_pending_handle(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
-        AgentSessionEngine::goal_pending_handle(self)
-    }
-
-    fn release_goal_continuation_handle(
-        &self,
-        handle: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    ) {
-        AgentSessionEngine::release_goal_continuation_handle(handle.as_ref());
-    }
-
-    fn autonomous_status(
+    /// The session's autonomous-run status snapshot (the accounting lock
+    /// is async-held, hence the boxed future).
+    pub fn autonomous_status(
         &self,
     ) -> std::pin::Pin<
         Box<
@@ -220,7 +208,7 @@ impl SessionEngine for AgentSessionEngine {
     }
 
     /// Finalize telemetry on the live session: `agent session ended` + one flush; best-effort.
-    fn end_telemetry(
+    pub fn end_telemetry(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
@@ -237,7 +225,7 @@ impl SessionEngine for AgentSessionEngine {
 
     /// The replacement teardown (see
     /// [`Self::retire_session_runtime`]): the moved-to session rebuilds cold.
-    fn teardown_for_replacement(
+    pub fn teardown_for_replacement(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
@@ -247,7 +235,7 @@ impl SessionEngine for AgentSessionEngine {
 
     /// The daemon `kill` path: report `session archived`, then finalize
     /// (`SessionTelemetry::end` is idempotent).
-    fn archive_session_telemetry(
+    pub fn archive_session_telemetry(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
@@ -263,13 +251,17 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn acp_mcp_manager(
-        &self,
-    ) -> Option<std::sync::Arc<std::sync::Mutex<pa_core::mcp::McpManager>>> {
-        Some(std::sync::Arc::clone(&self.mcp))
+    /// The session's shared MCP manager, when the engine owns one: the
+    /// `replace_acp_mcp_servers` command writes through it.
+    pub fn acp_mcp_manager(&self) -> std::sync::Arc<std::sync::Mutex<pa_core::mcp::McpManager>> {
+        std::sync::Arc::clone(&self.mcp)
     }
 
-    fn ask_project_mcp_approvals(
+    /// Ask the user again about the workspace's `.mcp.json` servers that
+    /// wait for approval (the `/mcp` view opened); the questions go through
+    /// the session's confirmation surface in the background. Engines
+    /// without a built session do nothing.
+    pub fn ask_project_mcp_approvals(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
@@ -279,7 +271,9 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn model_context_window(&self) -> Option<u64> {
+    /// Context window (tokens) of the model serving the session, when known.
+    /// Drives the `contextUsage` estimate in `get_session_stats`.
+    pub fn model_context_window(&self) -> Option<u64> {
         // The serving model, as the threshold compaction reads it (TS
         // `getSessionStats` reads the session's live model): a fresh
         // resolution re-reads models.json, and an edit there would show a
@@ -287,23 +281,33 @@ impl SessionEngine for AgentSessionEngine {
         self.session_model().ok().map(|model| model.context_window)
     }
 
-    fn sandbox(&self) -> Option<pa_core::os_sandbox::SessionSandbox> {
+    /// The session's OS sandbox (`sandbox` setting or the create's
+    /// `--sandbox`): the `!` lane spawns under it and the connection state
+    /// reports it. Engines without a kernel have none.
+    pub fn sandbox(&self) -> Option<pa_core::os_sandbox::SessionSandbox> {
         self.session_sandbox()
     }
 
-    fn creation_model(&self) -> Option<(String, String)> {
-        let model = self.resolve_registry_model().ok()?;
+    /// The `(provider, model id)` pair the session will run on; fresh
+    /// daemon sessions record it in their creation prefix (`model_change`).
+    pub fn creation_model(&self) -> Option<(String, String)> {
+        let model = self.resolve_model().ok()?;
         Some((model.provider.clone(), model.id))
     }
 
-    fn set_session_file(&self, path: std::path::PathBuf) {
+    /// Tell the engine which session file the worker owns (the
+    /// conversation-log path and the session-local harness dir).
+    pub fn set_session_file(&self, path: std::path::PathBuf) {
         *self
             .session_file
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path);
     }
 
-    fn set_prompt_context_boundary(&self, leaf_id: Option<String>) {
+    /// Capture the worker-owned durable leaf before the current prompt rows
+    /// persist. Lazy engines restore model context only through this boundary;
+    /// admission supplies the current rows once. This must not build a session.
+    pub(crate) fn set_prompt_context_boundary(&self, leaf_id: Option<String>) {
         let boundary = match leaf_id {
             Some(leaf) => PromptContextBoundary::Leaf(leaf),
             None => PromptContextBoundary::Empty,
@@ -328,7 +332,7 @@ impl SessionEngine for AgentSessionEngine {
     /// Restore through the bounded readiness wait. An explicit create flag
     /// wins; a failed restore is never silent
     /// ([`Self::model_fallback_message`]).
-    fn restore_session_model(
+    pub fn restore_session_model(
         &self,
         session_path: &std::path::Path,
         saved: Option<crate::engine::SavedSessionContext>,
@@ -340,7 +344,7 @@ impl SessionEngine for AgentSessionEngine {
     }
 
     /// The non-silent record of a revived session's model falling back.
-    fn model_fallback_message(&self) -> Option<String> {
+    pub fn model_fallback_message(&self) -> Option<String> {
         let decision = self
             .restored_model
             .lock()
@@ -361,52 +365,55 @@ impl SessionEngine for AgentSessionEngine {
     /// The `compact` command path: the compact-trigger auto-refine round
     /// runs after the compaction answered (the same gated body as the
     /// boundaries).
-    fn consume_compact_auto_refine(
+    pub(crate) fn consume_compact_auto_refine(
         &self,
     ) -> anyhow::Result<Option<pa_core::refinement::RefinementResult>> {
         self.consume_compact_auto_refine_round()
     }
 
     /// The worker's live session summary, rendered into the sender identity block.
-    fn set_session_summary(&self, summary: Value) {
+    pub fn set_session_summary(&self, summary: Value) {
+        let session_name = summary
+            .get("sessionName")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
         *self
             .own_summary
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(summary.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(summary);
         if let Some(children) = &self.children {
-            children.set_parent_session_name(
-                summary
-                    .get("sessionName")
-                    .and_then(Value::as_str)
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_string),
-            );
+            children.set_parent_session_name(session_name);
         }
     }
 
     /// The session's newest accepted progress note; `None` before the
     /// first build and after a run boundary cleared it.
-    fn progress_note(&self) -> Option<String> {
+    pub fn progress_note(&self) -> Option<String> {
         self.built_handles()
             .and_then(|handles| handles.progress_notes.latest_note())
             .map(|(note, _)| note)
     }
 
     /// Clears the stored note at the run boundary; the throttle clock stays.
-    fn clear_progress_note(&self) {
+    pub fn clear_progress_note(&self) {
         if let Some(handles) = self.built_handles() {
             handles.progress_notes.clear();
         }
     }
 
-    fn configure_service_tier(&self, tier: Option<pa_types::ai::ServiceTier>) {
+    /// Set the session's resolved service-tier preference before the next request.
+    pub fn configure_service_tier(&self, tier: Option<pa_types::ai::ServiceTier>) {
         *self.service_tier.write_or_recover() = tier;
         if let Some(target) = self.provider_target.write_or_recover().as_mut() {
             target.service_tier = tier;
         }
     }
 
-    fn configure_model(&self, selection: EngineModelSelection) {
+    /// Merge an explicit selection over the engine's live selection:
+    /// explicit wire flags replace, absent fields keep. A live merge that
+    /// must NOT fold into the reset target ([`Self::configure_create_model`]).
+    pub fn configure_model(&self, selection: EngineModelSelection) {
         // Merge like the TS runtime config: explicit wire flags replace; absent fields keep.
         {
             let mut current = self.selection.write_or_recover();
@@ -429,7 +436,9 @@ impl SessionEngine for AgentSessionEngine {
         let _ = self.effective_thinking();
     }
 
-    fn configure_create_model(&self, selection: EngineModelSelection) {
+    /// Adopt the explicit model selection carried by the create command:
+    /// the flags are authoritative and survive every session replacement.
+    pub fn configure_create_model(&self, selection: EngineModelSelection) {
         // The create's explicit flags fold into the runtime config (TS
         // `mergeAgentSessionRuntimeConfig`) and must survive the restore reset.
         {
@@ -450,7 +459,12 @@ impl SessionEngine for AgentSessionEngine {
         self.configure_model(selection);
     }
 
-    fn switch_model(&self, selection: EngineModelSelection) -> bool {
+    /// Apply a live model switch (the daemon `set_model` command, TS
+    /// `session.setModel`): the selection merges over the current one and
+    /// a built session's agent and provider stream follow the new model on
+    /// the next turn. Returns `false` when the switch is refused (the model is outside the
+    /// allowlist or does not resolve), so the caller refuses instead of half-applying.
+    pub fn switch_model(&self, selection: EngineModelSelection) -> bool {
         if let (Some(provider), Some(model)) =
             (selection.provider.as_deref(), selection.model.as_deref())
         {
@@ -516,7 +530,9 @@ impl SessionEngine for AgentSessionEngine {
         true
     }
 
-    fn supported_thinking_levels(&self) -> Option<Vec<String>> {
+    /// The resolved model's supported thinking levels as wire names;
+    /// `None` records `["off"]` for the caller.
+    pub fn supported_thinking_levels(&self) -> Option<Vec<String>> {
         let model = self.resolve_model().ok()?;
         Some(
             pa_ai::models::get_supported_thinking_levels(&model)
@@ -526,7 +542,9 @@ impl SessionEngine for AgentSessionEngine {
         )
     }
 
-    fn switch_thinking_level(&self, level: pa_types::ai::ModelThinkingLevel) -> bool {
+    /// Apply a live thinking-level switch (`set_thinking_level`): the
+    /// level merges over the selection, clamped to the supported levels.
+    pub fn switch_thinking_level(&self, level: pa_types::ai::ModelThinkingLevel) -> bool {
         self.configure_model(EngineModelSelection {
             thinking: Some(level),
             ..Default::default()
@@ -544,19 +562,22 @@ impl SessionEngine for AgentSessionEngine {
         true
     }
 
-    fn effective_thinking_level(&self) -> Option<String> {
+    /// The effective thinking level as a wire name (`"off"`, `"minimal"`, ...):
+    /// the create-config flag (else the settings default, else `"medium"`),
+    /// clamped to the model's supported levels; `None` records `"off"`.
+    pub fn effective_thinking_level(&self) -> Option<String> {
         Some(self.effective_thinking().wire_name().to_string())
     }
 
     /// The built session's assembled prompt (the export embeds it); best-effort.
-    fn export_system_prompt(&self) -> Option<String> {
+    pub fn export_system_prompt(&self) -> Option<String> {
         let session = self.session.try_lock().ok()?;
         session.as_deref().map(|core| core.system_prompt.clone())
     }
 
     /// The built session's live tool registry mapped to the export's tools
     /// section (TS `state.tools`).
-    fn export_tools(
+    pub fn export_tools(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<Value>>> + Send + '_>> {
         Box::pin(async move {
@@ -573,7 +594,7 @@ impl SessionEngine for AgentSessionEngine {
     }
 
     /// The export's custom-tool pre-render, against the same registry as [`Self::export_tools`].
-    fn export_rendered_tools(
+    pub fn export_rendered_tools(
         &self,
         entries: &[Value],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Value>> + Send + '_>> {
@@ -592,7 +613,10 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn configure_startup_scope(
+    /// The create command's `--models` scope, plus whether the session
+    /// continues an existing file: fresh sessions start on the first
+    /// scoped model or the saved default; continuing sessions keep their own.
+    pub fn configure_startup_scope(
         &self,
         scoped_models: Vec<pa_core::models::ScopedModel>,
         patterns: Vec<String>,
@@ -608,12 +632,17 @@ impl SessionEngine for AgentSessionEngine {
         *self.effective_thinking.write_or_recover() = None;
     }
 
-    fn model_identity(&self) -> (Option<String>, Option<String>) {
+    /// The cheap model-selection key used to validate metadata resolved outside
+    /// the worker core lock. Implementations that switch models return the
+    /// provider and model id from the same selection the resolver reads.
+    pub fn model_identity(&self) -> (Option<String>, Option<String>) {
         let selection = self.current_selection();
         (selection.provider, selection.model)
     }
 
-    fn model_metadata(&self) -> Option<Value> {
+    /// The engine's resolved model as connection-state wire data
+    /// (`{ id, provider, reasoning }`), for the splash and tray labels.
+    pub fn model_metadata(&self) -> Option<Value> {
         let model = self.resolve_model().ok()?;
         Some(json!({
             "id": model.id,
@@ -624,17 +653,18 @@ impl SessionEngine for AgentSessionEngine {
         }))
     }
 
-    fn is_quota_parked(&self) -> bool {
-        AgentSessionEngine::is_quota_parked(self)
-    }
-
-    fn has_running_subagents(&self) -> bool {
+    /// True while any RLM child this session spawned is still running
+    /// (each child counts its own descendants the same way).
+    pub fn has_running_subagents(&self) -> bool {
         self.children
             .as_ref()
             .is_some_and(|children| children.has_running_children())
     }
 
-    fn has_running_background_jobs(&self) -> bool {
+    /// True while a `bash()` job this session started in the background is
+    /// still running: its completion notice will wake the session (Claude
+    /// Code's async subagent "parks for its end and is woken by it").
+    pub fn has_running_background_jobs(&self) -> bool {
         self.has_live_background_bash_handles()
     }
 
@@ -643,7 +673,7 @@ impl SessionEngine for AgentSessionEngine {
     /// rebuilds the loop context; the worker persists the durable entry.
     /// The abort races the run: the summarizer call is cancelled by
     /// dropping the future (the entry write happens inside it).
-    fn abort_auto_compaction(&self) {
+    pub fn abort_auto_compaction(&self) {
         // Aborts the controller in flight; only its own controller clears the slot.
         let controller = self.auto_compaction_abort.lock_or_recover().clone();
         if let Some(controller) = controller {
@@ -651,13 +681,17 @@ impl SessionEngine for AgentSessionEngine {
         }
     }
 
-    fn set_auto_compaction_enabled(&self, enabled: bool) {
+    /// Toggle automatic compaction on the built session; an unbuilt session
+    /// reads the persisted setting at its build. Blocking: call off the runtime.
+    pub fn set_auto_compaction_enabled(&self, enabled: bool) {
         if let Some(core) = self.session.blocking_lock().as_deref() {
             core.session.set_auto_compaction_enabled(enabled);
         }
     }
 
-    fn run_compaction(
+    /// Run one compaction (`compact` command): summarize the pre-cut
+    /// history. The engine owns the model call; `signal` aborts the run.
+    pub fn run_compaction(
         &self,
         request: CompactionRequest,
         signal: &pa_agent::abort::AbortSignal,
@@ -752,7 +786,9 @@ impl SessionEngine for AgentSessionEngine {
         }
     }
 
-    fn run_branch_summary(
+    /// Run one branch summary (`navigate_tree` with `summarize`): summarize
+    /// the abandoned branch's entries; the engine owns the model call.
+    pub fn run_branch_summary(
         &self,
         request: BranchSummaryRequest,
         signal: &pa_agent::abort::AbortSignal,
@@ -834,7 +870,15 @@ impl SessionEngine for AgentSessionEngine {
         }
     }
 
-    fn rebuild_session_context(
+    /// Rebuild the engine's live context from a durable branch: the worker
+    /// moves its store first, then hands the new branch's entries over;
+    /// `goal_reload` reloads the goal state from the moved branch, so a
+    /// summary rebuild continues the same timeline.
+    ///
+    /// # Errors
+    ///
+    /// Errors when the live-context rebuild fails.
+    pub fn rebuild_session_context(
         &self,
         branch_entries: Vec<pa_types::session::FileEntry>,
         goal_reload: pa_core::session_engine::goal_driver::GoalBranchReload,
@@ -874,7 +918,9 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn goal_update_after_rebuild(&self) -> Option<Value> {
+    /// The `goal_update` payload for a goal state change published outside
+    /// a turn: `Some` when the state changed since the last announcement.
+    pub fn goal_update_after_rebuild(&self) -> Option<Value> {
         // The on-change announcement: already published through the dedupe; taken exactly once.
         self.reloaded_goal_update.lock_or_recover().take()
     }
@@ -882,7 +928,7 @@ impl SessionEngine for AgentSessionEngine {
     /// Rebind the session cwd: the rebuilt session's kernel-resident tools
     /// run in the moved-to cwd; the default driver follows, an injected
     /// driver stays.
-    fn set_cwd(&self, cwd: std::path::PathBuf) {
+    pub fn set_cwd(&self, cwd: std::path::PathBuf) {
         {
             let mut slot = self.cwd.write_or_recover();
             if *slot == cwd {
@@ -904,7 +950,10 @@ impl SessionEngine for AgentSessionEngine {
         }
     }
 
-    fn retarget_kernel_cwd(
+    /// `/cwd` (upstream #2528): retarget the session kernel's working
+    /// directory (a running kernel changes directory now; the next start
+    /// uses it). Engines without a kernel accept it.
+    pub fn retarget_kernel_cwd(
         &self,
         cwd: std::path::PathBuf,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + '_>> {
@@ -918,16 +967,23 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn note_cwd_changed(&self) {
+    /// One `/cwd` change, for adoption telemetry (counts only).
+    pub fn note_cwd_changed(&self) {
         if let Some(telemetry) = self.session_telemetry.lock_or_recover().clone() {
             telemetry
                 .note_adoption(pa_core::session_engine::telemetry::SessionAdoption::CwdChanged);
         }
     }
 
-    fn configure_rlm_identity(
+    /// Adopt the RLM identity from the session's create command. Fails
+    /// when a carried value is invalid, so the create fails, not a later turn.
+    ///
+    /// # Errors
+    ///
+    /// Errors when a carried thinking level is not a known level name.
+    pub fn configure_rlm_identity(
         &self,
-        identity: crate::engine::RlmSessionIdentity,
+        identity: &crate::engine::RlmSessionIdentity,
     ) -> anyhow::Result<()> {
         // This session's own depth gates the kernel `refine.*` host requests (depth-0 only).
         self.rlm_depth
@@ -993,7 +1049,6 @@ impl SessionEngine for AgentSessionEngine {
                 session_id: identity.session_id.clone(),
                 session_file: identity.session_file.clone(),
                 thinking: identity.thinking.clone(),
-                child_script: identity.child_script,
                 sandbox: self.create_resources.read_or_recover().sandbox.clone(),
                 resource_exclusions: self.create_resources.read_or_recover().resource_exclusions,
             };
@@ -1004,7 +1059,7 @@ impl SessionEngine for AgentSessionEngine {
 
     /// An agent message from one of this session's children arrived: the
     /// registry records it so the child's no-reply notice is withheld.
-    fn mark_child_reply(&self, child_active_session_id: &str) {
+    pub fn mark_child_reply(&self, child_active_session_id: &str) {
         if let Some(children) = &self.children {
             let children = Arc::clone(children);
             let child = child_active_session_id.to_string();
@@ -1015,7 +1070,7 @@ impl SessionEngine for AgentSessionEngine {
     }
 
     /// Clear the finished turn's prompt context and replay state.
-    fn on_turn_done(&self) {
+    pub(crate) fn on_turn_done(&self) {
         *self
             .prompt_context_boundary
             .lock()
@@ -1033,7 +1088,10 @@ impl SessionEngine for AgentSessionEngine {
         });
     }
 
-    fn run_side_question(
+    /// Run one side question: a second LLM turn over a clone of the
+    /// conversation, excluded from the session history. `signal` aborts;
+    /// `sink` receives partial answers.
+    pub fn run_side_question(
         &self,
         request: SideQuestionRequest,
         signal: &pa_agent::abort::AbortSignal,
@@ -1113,11 +1171,20 @@ impl SessionEngine for AgentSessionEngine {
         }
     }
 
-    fn run_side_ux(&self, request: crate::engine::SideUxRequest) -> crate::engine::SideUxOutcome {
+    /// Run one side-model UX call (a generated session title, a `/rename`
+    /// name, the away summary, a prompt suggestion): blocking, never
+    /// touching the session history. Engines without a model answer
+    /// [`SideUxOutcome::Unsupported`].
+    pub fn run_side_ux(
+        &self,
+        request: crate::engine::SideUxRequest,
+    ) -> crate::engine::SideUxOutcome {
         self.side_ux(request)
     }
 
-    fn rlm_child_snapshots(
+    /// The session's RLM children as wire snapshots (the `get_rlm_children`
+    /// response and the context-tree children).
+    pub fn rlm_child_snapshots(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<Value>> + Send + '_>> {
         let children = self.children.clone();
@@ -1129,7 +1196,9 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn connection_commands(
+    /// The connection-surface command catalog: prompt templates, then
+    /// skills. Engines without a resource surface report none.
+    pub fn connection_commands(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<Value>> + Send + '_>> {
         Box::pin(async move {
@@ -1180,7 +1249,9 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn resource_snapshot(
+    /// The connection resource snapshot: context files, skills, prompts,
+    /// and their diagnostics.
+    pub fn resource_snapshot(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>> {
         Box::pin(async move {
@@ -1265,7 +1336,9 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn system_prompt(
+    /// The session's system prompt. Engines without a prompt report the
+    /// empty string.
+    pub(crate) fn system_prompt(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send + '_>>
     {
@@ -1280,7 +1353,10 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn session_context(
+    /// The session context the first turn carries as a hidden row (the
+    /// volatile context the system prompt no longer holds). Engines without
+    /// one report the empty string.
+    pub(crate) fn session_context(
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send + '_>>
     {
@@ -1293,7 +1369,8 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn tool_definition(
+    /// One tool definition by name, when the engine exposes one.
+    pub fn tool_definition(
         &self,
         name: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Value>> + Send + '_>> {
@@ -1312,7 +1389,14 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn run_refinement(
+    /// Run one refinement (the daemon `refine` command): plan, apply, and
+    /// persist the harness state.
+    ///
+    /// # Errors
+    ///
+    /// Errors when the engine does not support refinement, or model
+    /// resolution, the session build, or the round fails.
+    pub(crate) fn run_refinement(
         &self,
         options: pa_core::session_engine::refine::RefineOptions,
     ) -> anyhow::Result<Value> {
@@ -1343,7 +1427,9 @@ impl SessionEngine for AgentSessionEngine {
             .map_err(|error| anyhow::anyhow!("refinement result conversion failed: {error}"))
     }
 
-    fn rlm_max_depth_status(&self) -> Value {
+    /// The session's RLM max-depth status `{ maxDepth, source }`, with the
+    /// TS source vocabulary (`default` | `env` | `global` | `inherited` | `chat`).
+    pub fn rlm_max_depth_status(&self) -> Value {
         let source = *self.rlm_max_depth_source.lock_or_recover();
         let max_depth = match &self.children {
             Some(children) => children.rlm_max_depth(),
@@ -1352,7 +1438,10 @@ impl SessionEngine for AgentSessionEngine {
         json!({ "maxDepth": max_depth, "source": source })
     }
 
-    fn fork_child_name<'a>(
+    /// The name of this session's fork child running as
+    /// `active_session_id` (the `ask_parent_confirmation` command's
+    /// check); `None` when it is not one.
+    pub fn fork_child_name<'a>(
         &'a self,
         active_session_id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
@@ -1364,7 +1453,9 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn cancel_rlm_child<'a>(
+    /// Cancel one live RLM child run by id (the `cancel_rlm_child`
+    /// command): `true` when a live run was cancelled.
+    pub fn cancel_rlm_child<'a>(
         &'a self,
         child_id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
@@ -1376,7 +1467,11 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn sweep_rlm_children_for_stop(
+    /// End every running RLM child for a sweeping Stop (`sweepChildren` on
+    /// an abort command): the engine reads the `resumeAfterStop` switch and
+    /// answers the stop notices for the parent's next turn. Engines without
+    /// children sweep nothing.
+    pub fn sweep_rlm_children_for_stop(
         &self,
     ) -> std::pin::Pin<
         Box<
@@ -1417,7 +1512,9 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn delete_rlm_subagent<'a>(
+    /// Delete one inactive RLM child by id (TS `deleteInactiveRlmSubagent`).
+    /// Outcomes are TS-verbatim (`"deleted"` | `"not_found"` | `"running"`).
+    pub fn delete_rlm_subagent<'a>(
         &'a self,
         child_id: &'a str,
     ) -> std::pin::Pin<
@@ -1431,7 +1528,13 @@ impl SessionEngine for AgentSessionEngine {
         })
     }
 
-    fn set_rlm_max_depth(&self, max_depth: u64, global: bool) -> anyhow::Result<Value> {
+    /// Returns `{ maxDepth, source, globalSaved }` plus `globalError` when
+    /// the requested global settings write failed.
+    ///
+    /// # Errors
+    ///
+    /// Never errors: the global write failure rides `globalError` instead.
+    pub fn set_rlm_max_depth(&self, max_depth: u64, global: bool) -> anyhow::Result<Value> {
         if let Some(children) = &self.children {
             children.set_rlm_max_depth(max_depth.min(u64::from(u32::MAX)) as u32);
         }
@@ -1457,7 +1560,10 @@ impl SessionEngine for AgentSessionEngine {
         Ok(result)
     }
 
-    fn run_prompt(
+    /// Run one prompt. `prompt_index` counts accepted prompts. `aborted` is
+    /// the worker's cancel probe (checked between retry waits, where no
+    /// events flow to observe it); `emit` returning `false` cancels.
+    pub fn run_prompt(
         &self,
         _prompt_index: usize,
         mut request: PromptRequest,
@@ -1674,7 +1780,10 @@ impl SessionEngine for AgentSessionEngine {
         self.clear_image_route();
     }
 
-    fn abort_in_flight_turn(&self) -> bool {
+    /// Abort the in-flight turn eagerly: the live run's provider fetch
+    /// cancels immediately, not at the next streamed event. Returns whether
+    /// a run was active. Engines without a real agent loop no-op (`false`).
+    pub fn abort_in_flight_turn(&self) -> bool {
         // The active run aborts and the in-flight fetch cancels; none in flight: nothing.
         let agent = self
             .built_handles()
@@ -1685,7 +1794,7 @@ impl SessionEngine for AgentSessionEngine {
     /// `set_steering_mode` / `set_follow_up_mode`: the queue delivery modes
     /// switch live — the slot feeds any later build, and the agent drains
     /// by the new mode from the next boundary.
-    fn set_queue_modes(&self, steering: Option<&str>, follow_up: Option<&str>) {
+    pub fn set_queue_modes(&self, steering: Option<&str>, follow_up: Option<&str>) {
         {
             let mut modes = self.queue_modes.lock_or_recover();
             if let Some(mode) = steering {

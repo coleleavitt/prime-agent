@@ -185,14 +185,10 @@ impl RavoModel for SessionModel {
     }
 }
 
-/// Builds a session's run model (tests script it).
-pub type ModelFactory = Arc<dyn Fn(&SessionFeatureContext) -> Arc<dyn RavoModel> + Send + Sync>;
-
 /// The run services of every session.
 pub(crate) struct RunHost {
     pub runner: Arc<dyn ReplayRunner>,
     pub replay_sys_path: Vec<String>,
-    pub model: Mutex<ModelFactory>,
     pub services: Mutex<HashMap<String, RavoRunService>>,
 }
 
@@ -219,14 +215,8 @@ impl RunHost {
             .entry(context.session_id.clone())
             .or_insert_with(|| {
                 let session_id = context.session_id.clone();
-                let factory = Arc::clone(
-                    &self
-                        .model
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner),
-                );
                 RavoRunService::new(RunServiceDeps {
-                    model: factory(context),
+                    model: Arc::new(SessionModel::new(context)),
                     runner: Arc::clone(&self.runner),
                     replay_sys_path: self.replay_sys_path.clone(),
                     stores: RunStores {

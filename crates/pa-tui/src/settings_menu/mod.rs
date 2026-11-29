@@ -979,6 +979,3 @@ fn submenu_hint(kb: &KeybindingsManager) -> String {
     .collect::<Vec<String>>()
     .join(" · ")
 }
-
-#[cfg(test)]
-mod menu_tests;

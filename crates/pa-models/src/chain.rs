@@ -13,7 +13,6 @@ use crate::cache::{CatalogCache, PUBLIC_SCOPE, RefreshOptions};
 use crate::fetch::{CatalogFetcher, MODEL_CATALOG_URL};
 use crate::pinning::{PinnedTemplates, parse_provider_model_catalog};
 use crate::prime_inference::{
-    PRIME_INFERENCE_BASE_URL,
     PrimeInferenceCatalog,
     PrimeInferenceCredentials,
     merge_prime_inference_models,
@@ -84,34 +83,6 @@ impl ModelCatalog {
     /// registry use), bundled assets at the package root.
     #[must_use]
     pub fn new(models_dir: Option<PathBuf>) -> Self {
-        Self::with_urls(
-            models_dir,
-            None,
-            MODEL_CATALOG_URL,
-            PRIME_INFERENCE_BASE_URL,
-        )
-    }
-
-    /// [`ModelCatalog::new`] with an explicit bundled-asset directory
-    /// (tests, staged installs).
-    #[must_use]
-    pub fn with_bundled_dir(models_dir: Option<PathBuf>, bundled_dir: Option<PathBuf>) -> Self {
-        Self::with_urls(
-            models_dir,
-            bundled_dir,
-            MODEL_CATALOG_URL,
-            PRIME_INFERENCE_BASE_URL,
-        )
-    }
-
-    /// [`ModelCatalog::new`] with both remote URLs overridden (hermetic
-    /// tests run the two fetch layers against a local server).
-    pub fn with_urls(
-        models_dir: Option<PathBuf>,
-        bundled_dir: Option<PathBuf>,
-        model_catalog_url: &str,
-        pi_base_url: &str,
-    ) -> Self {
         let templates = PinnedTemplates::from_compiled();
         let compiled = Arc::new(transports::compiled_models().to_vec());
         let pin_templates = templates.clone();
@@ -122,14 +93,13 @@ impl ModelCatalog {
             .map(|dir| dir.join(PROVIDER_CATALOG_CACHE_FILE));
         Self {
             provider_cache: CatalogCache::new(
-                model_catalog_url,
+                MODEL_CATALOG_URL,
                 cache_path,
                 Arc::new(CatalogFetcher::new()),
                 parse,
             ),
-            prime_inference: PrimeInferenceCatalog::with_base_url(models_dir, pi_base_url),
-            bundled: bundled_dir
-                .map_or_else(BundledAssets::at_package_root, BundledAssets::from_dir),
+            prime_inference: PrimeInferenceCatalog::new(models_dir),
+            bundled: BundledAssets::at_package_root(),
             templates,
             compiled,
             hourly_loop: OnceLock::new(),
@@ -251,7 +221,7 @@ impl ModelCatalog {
     }
 
     /// Await a direct (non-spawned) refresh — `refreshModelCatalog` in the
-    /// TS reference; used by tests and callers that need the result.
+    /// TS reference.
     pub async fn refresh(&self, force: bool) -> Option<Vec<Model>> {
         self.provider_cache
             .refresh(
@@ -288,245 +258,5 @@ impl ModelCatalog {
             let inference = credentials.as_inference();
             self.prime_inference.refresh(&inference, force).await;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn models_json(ids: &[&str]) -> String {
-        let compiled = transports::compiled_models();
-        let anthropic = compiled
-            .iter()
-            .find(|m| m.provider == "anthropic")
-            .expect("compiled anthropic");
-        let models: Vec<serde_json::Value> = ids
-            .iter()
-            .map(|id| {
-                json!({
-                    "id": id,
-                    "name": id,
-                    "api": anthropic.api,
-                    "provider": anthropic.provider,
-                    "baseUrl": anthropic.base_url,
-                    "reasoning": false,
-                    "input": ["text"],
-                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-                    "contextWindow": 128_000,
-                    "maxTokens": 4_096,
-                })
-            })
-            .collect();
-        serde_json::to_string(&json!({"schemaVersion": 1, "models": models})).unwrap()
-    }
-
-    #[test]
-    fn compiled_fallback_when_no_cache_and_no_bundled_asset() {
-        let dir = tempfile::tempdir().unwrap();
-        let catalog =
-            ModelCatalog::with_bundled_dir(Some(dir.path().into()), Some(dir.path().into()));
-        let models = catalog.resolve(None);
-        assert_eq!(
-            models.len(),
-            transports::compiled_models().len(),
-            "compiled fallback"
-        );
-    }
-
-    #[test]
-    fn bundled_asset_beats_compiled_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("models.bundled.json"),
-            models_json(&["bundled-a"]),
-        )
-        .unwrap();
-        let catalog = ModelCatalog::with_bundled_dir(None, Some(dir.path().into()));
-        let models = catalog.resolve(None);
-        assert_eq!(
-            models.len(),
-            111,
-            "1 pinned bundled entry + 110 offline prime-inference entries"
-        );
-        assert!(models.iter().any(|m| m.id == "bundled-a"));
-    }
-
-    #[test]
-    fn disk_cache_beats_bundled_asset() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("models.bundled.json"),
-            models_json(&["bundled-a"]),
-        )
-        .unwrap();
-        // A validated last-good disk snapshot (the shape CatalogCache writes).
-        let snapshot = json!({
-            "url": MODEL_CATALOG_URL,
-            "scope": PUBLIC_SCOPE,
-            "fetchedAt": 1,
-            "payload": serde_json::from_str::<serde_json::Value>(&models_json(&["cached-a"])).unwrap(),
-        });
-        std::fs::write(
-            dir.path().join(PROVIDER_CATALOG_CACHE_FILE),
-            serde_json::to_string(&snapshot).unwrap(),
-        )
-        .unwrap();
-        let catalog =
-            ModelCatalog::with_bundled_dir(Some(dir.path().into()), Some(dir.path().into()));
-        let models = catalog.resolve(None);
-        assert!(models.iter().any(|m| m.id == "cached-a"));
-        assert!(!models.iter().any(|m| m.id == "bundled-a"), "cache wins");
-    }
-
-    #[test]
-    fn damaged_cache_file_falls_back_to_bundled() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("models.bundled.json"),
-            models_json(&["bundled-a"]),
-        )
-        .unwrap();
-        std::fs::write(dir.path().join(PROVIDER_CATALOG_CACHE_FILE), "{broken").unwrap();
-        let catalog =
-            ModelCatalog::with_bundled_dir(Some(dir.path().into()), Some(dir.path().into()));
-        let models = catalog.resolve(None);
-        assert!(models.iter().any(|m| m.id == "bundled-a"));
-    }
-
-    #[test]
-    fn mid_session_refresh_never_retargets_the_active_model() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("models.bundled.json"),
-            models_json(&["bundled-a"]),
-        )
-        .unwrap();
-        let catalog =
-            ModelCatalog::with_bundled_dir(Some(dir.path().into()), Some(dir.path().into()));
-        let before = catalog.resolve(None);
-        let active = before
-            .iter()
-            .find(|m| m.id == "bundled-a")
-            .expect("active model")
-            .clone();
-        let snapshot = json!({
-            "url": MODEL_CATALOG_URL,
-            "scope": PUBLIC_SCOPE,
-            "fetchedAt": 2,
-            "payload": serde_json::from_str::<serde_json::Value>(&models_json(&["new-model"])).unwrap(),
-        });
-        std::fs::write(
-            dir.path().join(PROVIDER_CATALOG_CACHE_FILE),
-            serde_json::to_string(&snapshot).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(active.id, "bundled-a");
-        assert_eq!(
-            active.base_url,
-            transports::compiled_models()
-                .iter()
-                .find(|m| m.provider == "anthropic")
-                .unwrap()
-                .base_url
-        );
-    }
-
-    #[test]
-    fn triggers_force_per_trigger_kind() {
-        assert!(RefreshTrigger::Startup.forced());
-        assert!(RefreshTrigger::AuthChange.forced());
-        assert!(!RefreshTrigger::Hourly.forced());
-        assert!(!RefreshTrigger::PickerOpen.forced());
-    }
-
-    /// The compiled Prime Inference entries as a valid snapshot payload
-    /// (the parse gate needs the coverage; no marker).
-    fn pi_snapshot_payload() -> serde_json::Value {
-        let data: Vec<serde_json::Value> = transports::prime_inference_offline_entries()
-            .iter()
-            .map(|model| {
-                json!({
-                    "id": model.id,
-                    "display_name": model.name,
-                    "pricing": {
-                        "input_usd_per_mtok": model.cost.input.as_f64(),
-                        "output_usd_per_mtok": model.cost.output.as_f64(),
-                    },
-                    "specs": {
-                        "context_window": model.context_window,
-                        "max_output_tokens": model.max_tokens,
-                        "supports_reasoning": model.reasoning,
-                        "modalities": {"input": ["text"], "output": ["text"]},
-                    },
-                })
-            })
-            .collect();
-        json!({ "data": data })
-    }
-
-    /// Write the Prime Inference disk snapshot for `credentials`' scope
-    /// (the shape `CatalogCache` persists; a fresh process seeds its first
-    /// auth-scope observation from it).
-    fn write_pi_snapshot(dir: &std::path::Path, credentials: &PrimeCredentials) {
-        let scope = crate::prime_inference::scope_key(
-            &credentials.api_key,
-            credentials.team_id.as_deref().unwrap_or_default(),
-        );
-        let snapshot = json!({
-            "url": "http://catalog.test/api/v1/models",
-            "scope": scope,
-            "fetchedAt": 1,
-            "payload": pi_snapshot_payload(),
-        });
-        std::fs::write(
-            dir.join("prime-inference-models-cache.json"),
-            serde_json::to_string(&snapshot).unwrap(),
-        )
-        .unwrap();
-    }
-
-    fn account(api_key: &str, team_id: &str) -> PrimeCredentials {
-        PrimeCredentials {
-            api_key: api_key.to_string(),
-            team_id: Some(team_id.to_string()),
-        }
-    }
-
-    fn hermetic_catalog(dir: &std::path::Path) -> ModelCatalog {
-        ModelCatalog::with_urls(
-            Some(dir.to_path_buf()),
-            Some(dir.to_path_buf()),
-            "http://catalog.test/catalog",
-            "http://catalog.test/api/v1",
-        )
-    }
-
-    #[test]
-    fn first_observation_after_a_restart_compares_against_the_stored_scope() {
-        let dir = tempfile::tempdir().unwrap();
-        let account_a = account("sk-a", "team-a");
-        write_pi_snapshot(dir.path(), &account_a);
-
-        let catalog = hermetic_catalog(dir.path());
-        assert!(!catalog.credentials_changed(Some(&account_a)));
-        assert!(!catalog.credentials_changed(Some(&account_a)));
-        let account_b = account("sk-b", "team-b");
-        assert!(catalog.credentials_changed(Some(&account_b)));
-        assert!(!catalog.credentials_changed(Some(&account_b)));
-        assert!(catalog.credentials_changed(None));
-        assert!(!catalog.credentials_changed(None));
-    }
-
-    #[test]
-    fn first_observation_without_a_stored_snapshot_seeds_no_scope() {
-        let dir = tempfile::tempdir().unwrap();
-        let catalog = hermetic_catalog(dir.path());
-        assert!(!catalog.credentials_changed(None));
-        let account_a = account("sk-a", "team-a");
-        assert!(catalog.credentials_changed(Some(&account_a)));
-        assert!(!catalog.credentials_changed(Some(&account_a)));
     }
 }

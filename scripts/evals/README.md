@@ -1,9 +1,8 @@
 # Prime Agent capability evals
 
 These harnesses measure end-to-end agent capability with a real model.
-They complement the repo's unit tests (which never call a model) and the
-PR performance benchmarks (which measure startup, not capability). Every
-harness has model-free self-tests. Real-model runs are manual.
+They complement the PR performance benchmarks (which measure startup, not
+capability). Real-model runs are manual.
 
 ## swe-fix-loop
 
@@ -42,17 +41,6 @@ uv run --locked python runner.py --fixture fixtures/py-budget --model anthropic/
 
 The runner prints the scored outcome as JSON and exits 0 only when the
 fixture is resolved. `--timeout` (default 1200s) bounds the agent run.
-
-### Self-tests
-
-Validate the harness with the model-free self-tests (fixture integrity,
-golden patches, scorer rubric) - never a model call:
-
-```
-uv run --locked ruff check .
-uv run --locked ruff format --check .
-uv run --locked python -m unittest discover -s tests -v
-```
 
 ### Adding a fixture
 

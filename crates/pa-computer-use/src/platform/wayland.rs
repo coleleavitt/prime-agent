@@ -27,9 +27,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use self::atspi::{Accessibility, AtSpi};
-use self::input::{KeyStroke, PointerTarget, VirtualInput, chord_stroke, keysym_for_char};
-use self::niri::{Niri, NiriTransport, WindowGeometry, WindowRecord};
+use self::atspi::Accessibility;
+use self::bus::{BusAtSpi, BusNode};
+use self::input::{KeyStroke, PointerTarget, chord_stroke, keysym_for_char};
+use self::niri::{Niri, WindowGeometry, WindowRecord};
+use self::wl::WaylandInput;
 use crate::capture::CaptureDir;
 use crate::element::{Observation, Pair, Rect, cap};
 use crate::error::{
@@ -72,6 +74,8 @@ use crate::pyfmt::{casefold, fixed0, repr_float};
 use crate::secure::{Security, refuse_secure_focus};
 use crate::spec::{AppSpec, SpecKey, SpecShape, is_blank};
 
+/// How long input waits for niri to report the focus landed.
+const FOCUS_WAIT: Duration = Duration::from_millis(500);
 const MAX_OBSERVE: Duration = Duration::from_secs(3);
 const MAX_FOCUS_SEARCH: Duration = Duration::from_secs(1);
 /// Inside the App's 0.5 s settle budget.
@@ -92,43 +96,30 @@ fn absolute(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The Wayland backend over its seams.
-pub(crate) struct WaylandPlatform<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> {
-    tools: T,
-    niri: Niri<N>,
-    accessibility: Accessibility<A>,
-    input: I,
+/// The Wayland backend.
+pub(crate) struct WaylandPlatform {
+    tools: Tools,
+    niri: Niri,
+    accessibility: Accessibility,
+    input: WaylandInput,
     capture: CaptureDir,
-    /// How long input waits for niri to report the focus landed.
-    focus_wait: Duration,
     /// Whether niri is the computer-use fork (it renders captures itself),
     /// probed once.
     fork: std::sync::OnceLock<bool>,
 }
 
-impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> WaylandPlatform<T, N, A, I> {
-    pub(crate) fn new(
-        tools: T,
-        niri: N,
-        bus: A,
-        input: I,
-        capture: CaptureDir,
-        focus_wait: Duration,
-    ) -> Self {
+impl WaylandPlatform {
+    pub(crate) fn new(capture: CaptureDir) -> Self {
         Self {
-            tools,
-            niri: Niri { transport: niri },
-            accessibility: Accessibility { bus },
-            input,
+            tools: Tools,
+            niri: Niri,
+            accessibility: Accessibility {
+                bus: BusAtSpi::default(),
+            },
+            input: WaylandInput,
             capture,
-            focus_wait,
             fork: std::sync::OnceLock::new(),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn bus(&self) -> &A {
-        &self.accessibility.bus
     }
 
     /// The bound window, `APP_NOT_RUNNING` when niri no longer has it.
@@ -153,7 +144,7 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> WaylandPlatform<T, N
             return Ok(());
         }
         self.niri.focus(window_id)?;
-        let deadline = Instant::now() + self.focus_wait;
+        let deadline = Instant::now() + FOCUS_WAIT;
         loop {
             if self.niri.focused_window_id()? == Some(window_id) {
                 return Ok(());
@@ -571,9 +562,7 @@ fn app_id(window: &WindowRecord) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> WindowDirectory
-    for WaylandPlatform<T, N, A, I>
-{
+impl WindowDirectory for WaylandPlatform {
     fn list_apps(&self) -> Result<Vec<AppEntry>> {
         let mut apps: Vec<AppEntry> = Vec::new();
         for window in self.niri.windows()? {
@@ -641,9 +630,7 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> WindowDirectory
     }
 }
 
-impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> ElementActions<A::Node>
-    for WaylandPlatform<T, N, A, I>
-{
+impl ElementActions<BusNode> for WaylandPlatform {
     fn default_action(&self, actions: &[String]) -> Option<String> {
         let mut lowered: Vec<(String, &String)> = Vec::new();
         for action in actions {
@@ -661,7 +648,7 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> ElementActions<A::No
         })
     }
 
-    fn perform(&self, element: &A::Node, action: &str) -> Result<()> {
+    fn perform(&self, element: &BusNode, action: &str) -> Result<()> {
         let bus = &self.accessibility.bus;
         let short = || json!({"action": head(action, 32)});
         for index in 0..bus.action_count(element).unwrap_or(0) {
@@ -683,15 +670,15 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> ElementActions<A::No
         Err(unsupported(format!("the element no longer exposes {action}")).with_details(short()))
     }
 
-    fn is_settable(&self, element: &A::Node) -> bool {
+    fn is_settable(&self, element: &BusNode) -> bool {
         self.accessibility.is_settable(element)
     }
 
-    fn current_value(&self, element: &A::Node) -> Option<String> {
+    fn current_value(&self, element: &BusNode) -> Option<String> {
         self.accessibility.current_value(element)
     }
 
-    fn set_value(&self, element: &A::Node, value: &str) -> Result<()> {
+    fn set_value(&self, element: &BusNode, value: &str) -> Result<()> {
         let bus = &self.accessibility.bus;
         if !bus.has_editable_text(element) {
             return Err(
@@ -711,7 +698,7 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> ElementActions<A::No
         }
     }
 
-    fn select_range(&self, element: &A::Node, location: usize, length: usize) -> Result<()> {
+    fn select_range(&self, element: &BusNode, location: usize, length: usize) -> Result<()> {
         let bus = &self.accessibility.bus;
         if !bus.has_text(element) {
             return Err(
@@ -737,30 +724,28 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> ElementActions<A::No
         }
     }
 
-    fn live_security(&self, element: &A::Node) -> Security {
+    fn live_security(&self, element: &BusNode) -> Security {
         if self.accessibility.bus.available().is_err() {
             return Security::Unverifiable;
         }
         Security::from_probe(self.accessibility.bus.is_password(element))
     }
 
-    fn field_focus(&self) -> Option<&dyn FieldFocus<A::Node>> {
+    fn field_focus(&self) -> Option<&dyn FieldFocus<BusNode>> {
         Some(self)
     }
 }
 
-impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> FieldFocus<A::Node>
-    for WaylandPlatform<T, N, A, I>
-{
+impl FieldFocus<BusNode> for WaylandPlatform {
     /// Editable text or a password field: clicking one means focusing it.
-    fn is_text_field(&self, element: &A::Node) -> bool {
+    fn is_text_field(&self, element: &BusNode) -> bool {
         self.accessibility.bus.is_password(element) == Some(true)
             || self.accessibility.is_settable(element)
     }
 
     /// Component.GrabFocus; GTK 4 does not implement it, which sends the
     /// caller to a real pointer click.
-    fn grab_focus(&self, element: &A::Node) -> bool {
+    fn grab_focus(&self, element: &BusNode) -> bool {
         self.accessibility.bus.grab_focus(element) == Some(true)
             && self
                 .accessibility
@@ -769,15 +754,13 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> FieldFocus<A::Node>
                 .is_some_and(|states| states.focused)
     }
 
-    fn wait_focused(&self, element: &A::Node) -> bool {
+    fn wait_focused(&self, element: &BusNode) -> bool {
         self.accessibility
             .wait_focused(element, Duration::from_millis(500))
     }
 }
 
-impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> FocusControl
-    for WaylandPlatform<T, N, A, I>
-{
+impl FocusControl for WaylandPlatform {
     fn activate(&self, target: Target) -> Result<()> {
         self.focus_window(target)
     }
@@ -787,14 +770,8 @@ impl<T: Tools, N: NiriTransport, A: AtSpi, I: VirtualInput> FocusControl
     }
 }
 
-impl<T, N, A, I> Platform for WaylandPlatform<T, N, A, I>
-where
-    T: Tools + 'static,
-    N: NiriTransport + 'static,
-    A: AtSpi + 'static,
-    I: VirtualInput + 'static,
-{
-    type Element = A::Node;
+impl Platform for WaylandPlatform {
+    type Element = BusNode;
 
     fn kind(&self) -> PlatformKind {
         PlatformKind::Wayland
@@ -885,7 +862,7 @@ where
     /// niri's title, the absolute logical rect while the window is on screen
     /// (only for a floating one on a niri without `WindowGeometry`), and the
     /// AT-SPI frame's showing descendants (empty for an app off the bus).
-    fn observe(&self, window_id: Target) -> Result<Observation<A::Node>> {
+    fn observe(&self, window_id: Target) -> Result<Observation<BusNode>> {
         let window = self.require_window(window_id)?;
         let window_rect = match self.niri.window_geometry(window_id)? {
             Some(geometry) => geometry.live_rect(),
@@ -923,7 +900,7 @@ where
         })
     }
 
-    fn live_fingerprint(&self, element: &A::Node) -> Result<(Option<String>, Option<String>)> {
+    fn live_fingerprint(&self, element: &BusNode) -> Result<(Option<String>, Option<String>)> {
         Ok(self.accessibility.live_fingerprint(element))
     }
 
@@ -1011,7 +988,7 @@ where
         }
     }
 
-    fn element_actions(&self) -> Option<&dyn ElementActions<A::Node>> {
+    fn element_actions(&self) -> Option<&dyn ElementActions<BusNode>> {
         Some(self)
     }
 
@@ -1025,31 +1002,11 @@ where
 #[cfg(target_os = "linux")]
 pub(crate) mod native {
     use std::path::Path;
-    use std::time::Duration;
 
     use super::WaylandPlatform;
-    use super::bus::BusAtSpi;
-    use super::niri::SocketTransport;
-    use super::wl::{WaylandInput, session_input};
     use crate::capture::CaptureDir;
-    use crate::process::SystemTools;
 
-    pub(crate) type NativeWayland =
-        WaylandPlatform<SystemTools, SocketTransport, BusAtSpi, WaylandInput>;
-
-    pub(crate) fn platform(agent_dir: &Path) -> NativeWayland {
-        WaylandPlatform::new(
-            SystemTools,
-            SocketTransport::default(),
-            BusAtSpi::default(),
-            session_input(),
-            CaptureDir::under_agent_dir(agent_dir),
-            Duration::from_millis(500),
-        )
+    pub(crate) fn platform(agent_dir: &Path) -> WaylandPlatform {
+        WaylandPlatform::new(CaptureDir::under_agent_dir(agent_dir))
     }
 }
-
-#[cfg(test)]
-mod fakes;
-#[cfg(test)]
-mod tests;

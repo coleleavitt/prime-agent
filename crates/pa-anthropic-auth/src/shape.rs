@@ -15,7 +15,7 @@
 //!   account uuid, session id; only when the account uuid is known).
 //!
 //! Pure functions over the request; the identity and the version are the
-//! caller's (see `hooks.rs`). Golden: `tests/fixtures/golden/`.
+//! caller's (see `hooks.rs`).
 
 use anthropic::claude_code::{
     CLAUDE_CODE_STAINLESS_PACKAGE_VERSION,
@@ -379,6 +379,3 @@ pub(crate) fn shape_headers(
     );
     *request.headers = headers;
 }
-
-#[cfg(test)]
-mod tests;

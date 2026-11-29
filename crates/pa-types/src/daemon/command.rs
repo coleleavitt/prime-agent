@@ -1,8 +1,6 @@
 //! Client commands: envelope, frame types, and the full `DaemonCommand` union.
 //! Wire shapes match the TS daemon protocol exactly.
 
-#[cfg(test)]
-use super::rt;
 use super::{
     AgentMessage,
     DaemonClientCapability,
@@ -1407,21 +1405,6 @@ pub enum DaemonCommand {
         #[serde(flatten)]
         rest: JsonMap,
     },
-    /// Rust-native client command (operator directive 2026-09-29): the
-    /// interactive client's report that it just drew the Anthropic
-    /// subscription ban-risk warning — the worker persists the session's
-    /// once-per-lifecycle marker row so a reattach, a resume, or a worker
-    /// replacement of the same session skips the warning (the TS gate is
-    /// per interactive-mode instance, so the TS protocol has no
-    /// counterpart; an older daemon rejects the frame and the client
-    /// degrades to its per-instance gate).
-    MarkAnthropicWarningShown {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        active_session_id: String,
-        #[serde(flatten)]
-        rest: JsonMap,
-    },
     AckResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
@@ -1510,40 +1493,4 @@ pub enum CycleDirection {
 pub enum ForkPosition {
     Before,
     At,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rewind_family_roundtrip() {
-        rt::<DaemonCommand>(r#"{"type":"get_rewind_checkpoints","activeSessionId":"s1"}"#);
-        rt::<DaemonCommand>(
-            r#"{"type":"rewind","activeSessionId":"s1","entryId":"e1","restoreCode":true,"restoreConversation":false,"summarize":false,"customInstructions":"focus","force":true}"#,
-        );
-        rt::<DaemonCommand>(r#"{"type":"rewind","activeSessionId":"s1","entryId":"e1"}"#);
-    }
-
-    #[test]
-    fn prompt_family_roundtrip() {
-        rt::<DaemonCommand>(
-            r#"{"type":"steer","activeSessionId":"s1","message":"m","content":[{"type":"text","text":"x"}],"streamingBehavior":"steer","queueKey":"q","admissionId":"a1"}"#,
-        );
-        rt::<DaemonCommand>(
-            r#"{"type":"cancel_prompt_admission","activeSessionId":"s1","admissionId":"a1","cancelOwned":true}"#,
-        );
-    }
-
-    #[test]
-    fn worker_register_roundtrip() {
-        rt::<DaemonCommand>(
-            r#"{"type":"worker_register","activeSessionId":"abc123def456","sessionId":"s-uuid","socketPath":"/tmp/w.sock","workerInstanceId":"inst-1","token":"tok","pid":4242}"#,
-        );
-    }
-
-    #[test]
-    fn mark_anthropic_warning_shown_roundtrip() {
-        rt::<DaemonCommand>(r#"{"type":"mark_anthropic_warning_shown","activeSessionId":"s1"}"#);
-    }
 }

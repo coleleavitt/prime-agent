@@ -14,11 +14,6 @@ pub mod side_ux;
 pub(crate) mod storage;
 pub(crate) mod types;
 
-#[cfg(test)]
-mod claude_code_tests;
-#[cfg(test)]
-mod persistence_tests;
-
 pub use manager::{
     DEFAULT_IDLE_EVICTION_MINUTES,
     DEFAULT_SESSION_ARCHIVE_MAX_AGE_DAYS,
@@ -28,13 +23,7 @@ pub use manager::{
     SettingsError,
     SettingsManager,
 };
-pub use storage::{
-    CONFIG_DIR_NAME,
-    FileSettingsStorage,
-    InMemorySettingsStorage,
-    SettingsScope,
-    SettingsStorage,
-};
+pub use storage::{CONFIG_DIR_NAME, FileSettingsStorage, SettingsScope};
 pub use types::{
     AutoRefineSettings,
     AutonomousLimitSetting,

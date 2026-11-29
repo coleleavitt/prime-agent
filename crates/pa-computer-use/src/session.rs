@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) use actions::{ActionArg, AppCall, TargetArg, TextArg};
 pub(crate) use app::{AppState, IndexArg, PointArg};
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(target_os = "macos")]
 pub(crate) use bind::expand_user;
 use serde_json::{Value, json};
 
@@ -28,40 +28,27 @@ use crate::platform::{AppEntry, Discovery, Platform};
 use crate::policy::Policy;
 use crate::telemetry::{Outcome, TelemetryEvent, TelemetrySink};
 
-/// The post-action settle and paste timings (shortened by tests).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Timing {
-    pub settle_poll: Duration,
-    pub settle_max: Duration,
-    pub paste_settle: Duration,
-}
-
-impl Default for Timing {
-    fn default() -> Self {
-        Self {
-            settle_poll: Duration::from_millis(50),
-            settle_max: Duration::from_millis(500),
-            paste_settle: Duration::from_millis(100),
-        }
-    }
-}
+/// How often the post-action settle polls the window fingerprint.
+pub(crate) const SETTLE_POLL: Duration = Duration::from_millis(50);
+/// The cap on the post-action settle.
+pub(crate) const SETTLE_MAX: Duration = Duration::from_millis(500);
+/// The pause after the paste chord.
+pub(crate) const PASTE_SETTLE: Duration = Duration::from_millis(100);
 
 /// State shared by every backend's session of one host: the gate, the
 /// telemetry sink, and the once-per-host flags of the Python module.
 pub(crate) struct HostContext {
     pub policy: Policy,
     pub telemetry: Arc<dyn TelemetrySink>,
-    pub timing: Timing,
     session_started: AtomicBool,
     instructions_shown: Mutex<HashSet<String>>,
 }
 
 impl HostContext {
-    pub(crate) fn new(policy: Policy, telemetry: Arc<dyn TelemetrySink>, timing: Timing) -> Self {
+    pub(crate) fn new(policy: Policy, telemetry: Arc<dyn TelemetrySink>) -> Self {
         Self {
             policy,
             telemetry,
-            timing,
             session_started: AtomicBool::new(false),
             instructions_shown: Mutex::new(HashSet::new()),
         }
@@ -155,11 +142,6 @@ impl<P: Platform> Session<P> {
             context,
             registry: Mutex::default(),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn platform(&self) -> &P {
-        &self.platform
     }
 
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry<P::Element>> {
@@ -277,8 +259,3 @@ pub(crate) fn apps_json(apps: &[AppEntry]) -> Value {
 /// Where a bound app's per-app instruction guides live (the skill's
 /// `references/app-instructions`, sent by the kernel client).
 pub(crate) type InstructionsDir = Option<PathBuf>;
-
-#[cfg(test)]
-pub(crate) mod fake;
-#[cfg(test)]
-mod tests;

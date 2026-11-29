@@ -6,7 +6,7 @@
 //! The offset is a fraction keyed on the task id, so a task keeps its offset
 //! across restarts and different tasks spread out.
 
-use super::expr::{CronZone, local_minute, next_fire};
+use super::expr::{SystemZone, local_minute, next_fire};
 
 /// Claude Code's `tengu_kairos_cron_config` defaults, as its `CronCreate`
 /// documentation states them.
@@ -76,7 +76,7 @@ pub fn recurring_fire_at(
     from_ms: i64,
     id: &str,
     config: &JitterConfig,
-    zone: &dyn CronZone,
+    zone: &SystemZone,
 ) -> Option<i64> {
     let first = next_fire(expression, from_ms, zone)?;
     let Some(second) = next_fire(expression, first, zone) else {
@@ -109,7 +109,7 @@ pub fn one_shot_fire_at(
     from_ms: i64,
     id: &str,
     config: &JitterConfig,
-    zone: &dyn CronZone,
+    zone: &SystemZone,
 ) -> Option<i64> {
     let first = next_fire(expression, from_ms, zone)?;
     if !local_minute(first, zone).is_multiple_of(config.one_shot_minute_mod.max(1)) {

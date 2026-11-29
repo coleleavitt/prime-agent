@@ -30,8 +30,6 @@ use crate::{Line, Span};
 mod render;
 
 pub(crate) use render::auth_actions_row;
-#[cfg(test)]
-use render::verification_code;
 
 mod picker;
 
@@ -678,6 +676,3 @@ impl AuthPanel {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

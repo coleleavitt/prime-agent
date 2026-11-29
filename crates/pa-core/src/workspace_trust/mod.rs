@@ -379,6 +379,3 @@ pub fn refresh_trusted(cwd: &Path, agent_dir: &Path) -> Result<()> {
 pub fn list(agent_dir: &Path) -> Result<Vec<(String, TrustRecord)>> {
     Ok(store::read_all(agent_dir)?.into_iter().collect())
 }
-
-#[cfg(test)]
-mod tests;

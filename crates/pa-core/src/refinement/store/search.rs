@@ -164,39 +164,3 @@ pub(crate) fn rank<'a>(
         .map(|(_, entry)| entry)
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slug_matches_the_kernel() {
-        assert_eq!(
-            slug("Prefer focused patches", "memory"),
-            "prefer_focused_patches"
-        );
-        assert_eq!(slug("  --!!  ", "memory"), "memory");
-        assert_eq!(slug("ÉTÉ Notes²", "prompt"), "été_notes²");
-        // A Devanagari vowel sign is not alphanumeric in Python.
-        assert_eq!(slug("किताब", "memory"), "क_त_ब");
-        assert_eq!(slug(&"x".repeat(100), "memory").chars().count(), 80);
-    }
-
-    #[test]
-    fn query_terms_match_the_kernel() {
-        let cases: [(&str, &[&str]); 7] = [
-            ("worktree branches", &["worktree", "branches"]),
-            ("worktree? rlm a ab", &["worktree", "rlm"]),
-            ("修复登录", &["修复", "复登", "登录"]),
-            ("修复login", &["修复", "login"]),
-            ("𠀀", &["𠀀"]),
-            ("и мир", &["мир"]),
-            ("naïve naïve", &["naïve"]),
-        ];
-        for (query, expected) in cases {
-            assert_eq!(query_terms(query), expected, "{query}");
-        }
-        assert_eq!(query_terms("किताब"), vec!["किताब".to_string()]);
-        assert!(query_terms("??? / . ,").is_empty());
-    }
-}

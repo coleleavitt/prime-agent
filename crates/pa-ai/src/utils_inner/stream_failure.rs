@@ -1009,6 +1009,3 @@ pub fn record_stream_failure(
         }),
     );
 }
-
-#[cfg(test)]
-mod tests;

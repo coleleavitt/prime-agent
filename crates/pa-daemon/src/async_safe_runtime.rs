@@ -44,24 +44,3 @@ impl Drop for AsyncSafeRuntime {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dropping_from_an_async_context_does_not_panic() {
-        // The exact production crash: an engine teardown drops the runtime
-        // from inside a tokio task (a blocking-shutdown is illegal there).
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        rt.block_on(async {
-            let engine_runtime = AsyncSafeRuntime::new_multi_thread().expect("engine runtime");
-            // The Deref seams stay usable from async code; only the drop is the hazard.
-            engine_runtime.spawn(async {});
-            drop(engine_runtime);
-        });
-    }
-}

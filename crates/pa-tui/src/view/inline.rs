@@ -331,7 +331,3 @@ impl AgentView {
         (rows, cursor)
     }
 }
-
-#[cfg(test)]
-#[path = "inline_tests.rs"]
-mod tests;

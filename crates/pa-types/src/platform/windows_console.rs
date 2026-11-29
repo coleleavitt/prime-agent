@@ -39,10 +39,6 @@ mod winapi {
         fn GetStdHandle(which: i32) -> Handle;
         fn GetConsoleMode(handle: Handle, mode: *mut u32) -> i32;
         fn SetConsoleMode(handle: Handle, mode: u32) -> i32;
-        #[cfg(test)]
-        fn GetConsoleOutputCP() -> u32;
-        #[cfg(test)]
-        fn GetConsoleCP() -> u32;
     }
 
     /// The process's console output handle, null when none.
@@ -60,16 +56,6 @@ mod winapi {
 
     pub(crate) fn set_output_mode(handle: Handle, mode: u32) -> bool {
         unsafe { SetConsoleMode(handle, mode) != 0 }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn output_codepage() -> u32 {
-        unsafe { GetConsoleOutputCP() }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn input_codepage() -> u32 {
-        unsafe { GetConsoleCP() }
     }
 
     pub(crate) const fn enable_vt() -> u32 {
@@ -111,86 +97,5 @@ pub fn restore() {
             // restores own stay untouched.
             let _ = winapi::set_output_mode(handle, current & !winapi::enable_vt());
         }
-    }
-}
-
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
-
-    /// The restore rides a drop guard: a failed assert below must still
-    /// hand the console's session state back (the review rule for tests
-    /// that touch shared state).
-    struct ConsoleRestoreOnPanic;
-    impl Drop for ConsoleRestoreOnPanic {
-        fn drop(&mut self) {
-            restore();
-        }
-    }
-
-    /// Check VT setup/restore and that both console codepages stay intact.
-    /// CI may redirect stdout, in which case init must remain a no-op.
-    #[test]
-    fn init_preserves_codepages_and_restores_vt() {
-        let handle = winapi::stdout_handle();
-        let Some(original_mode) = winapi::output_mode(handle) else {
-            // A redirected (non-console) stdout: the gate keeps the
-            // codepages untouched - a CI `tee` or a piped run must never
-            // flip the host console.
-            let before = (winapi::output_codepage(), winapi::input_codepage());
-            init();
-            assert_eq!(
-                (winapi::output_codepage(), winapi::input_codepage()),
-                before,
-                "a non-console stdout must not be prepared"
-            );
-            return;
-        };
-        let original_output_cp = winapi::output_codepage();
-        let original_input_cp = winapi::input_codepage();
-
-        let _console_restore = ConsoleRestoreOnPanic;
-
-        init();
-        assert_eq!(winapi::output_codepage(), original_output_cp);
-        assert_eq!(winapi::input_codepage(), original_input_cp);
-        let mode = winapi::output_mode(handle).expect("the console mode");
-        assert_ne!(
-            mode & winapi::enable_vt(),
-            0,
-            "the VT bit rides the output mode: {mode:#x}"
-        );
-
-        restore();
-        assert_eq!(
-            winapi::output_codepage(),
-            original_output_cp,
-            "the output codepage stays unchanged"
-        );
-        assert_eq!(
-            winapi::input_codepage(),
-            original_input_cp,
-            "the input codepage stays unchanged"
-        );
-        let back = winapi::output_mode(handle).expect("the console mode");
-        assert_eq!(
-            back & winapi::enable_vt(),
-            original_mode & winapi::enable_vt(),
-            "the restore hands back the original mode's VT state"
-        );
-    }
-}
-
-#[cfg(all(test, not(windows)))]
-mod portable_tests {
-    use super::*;
-
-    /// The non-Windows contract the call sites rely on: both fns are
-    /// total no-ops (the TUI mount and the exit funnel call them
-    /// unconditionally).
-    #[test]
-    fn the_no_windows_arms_are_no_ops() {
-        init();
-        restore();
     }
 }

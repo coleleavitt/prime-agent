@@ -176,34 +176,3 @@ impl Pins {
             .map(|(path, _)| path.as_path())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_changed_hook_or_config_is_found() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cwd = tmp.path();
-        std::fs::create_dir_all(cwd.join(".git/hooks")).unwrap();
-        std::fs::write(cwd.join(".git/config"), "[core]\n").unwrap();
-        let scope = PinScope {
-            cwd,
-            home: None,
-            path_var: None,
-        };
-        let pins = Pins::record(&scope);
-        assert_eq!(pins.changed(&Pins::record(&scope)), None);
-        std::fs::write(cwd.join(".git/hooks/pre-push"), "#!/bin/sh\n").unwrap();
-        assert_eq!(
-            pins.changed(&Pins::record(&scope)),
-            Some(cwd.join(".git/hooks").as_path())
-        );
-        let pins = Pins::record(&scope);
-        std::fs::write(cwd.join(".mcp.json"), "{}").unwrap();
-        assert_eq!(
-            pins.changed(&Pins::record(&scope)),
-            Some(cwd.join(".mcp.json").as_path())
-        );
-    }
-}

@@ -217,13 +217,6 @@ queued `followUp` admission, and gate pass/fail or limit stops surface no
 row (the headless status request and the print exit contract carry
 them).
 
-Live MCP product-path verifier
-(`tests/mcp_product_path_e2e.rs`): a settings-declared stdio MCP server
-round-trips through a real worker session and kernel - the kernel cell's
-`mcp.list_tools`/`mcp.call_tool` resolve `mcp.config` through the
-session's host handlers, spawn the fixture
-(`tests/fixtures/mcp_echo_server.py`), and echo back.
-
 Update-prepare transaction (`update_prepare.rs`): the supervisor-side FSM
 `Draining -> Fenced -> Snapshotted -> Prepared -> Stopping` with the
 mutation-drain latch + admission gate (mutating commands refused with
@@ -323,7 +316,7 @@ column and search, `--from-pr`). Row version 3, info sidecar version 4.
 No agent behavior inside workers beyond hosting a pa-core engine; no UI.
 
 ## Public API
-Supervisor entrypoint, worker entrypoint, `mcp_login::{WorkerMcpLoginUi, wire_worker_mcp_login}` (the worker's browser+callback login behind `mcp.begin_login`; wired by the agent engine before sessions register host handlers), client connection API for pa-tui/pa-cli, `acp::daemon::{run_daemon_attached_acp_mode, DaemonAcpOptions}` (pa-cli dispatches `--mode acp` through it), `agent_messaging::LinkAgentMessageController` + `rlm_children::{SupervisorChildSessions, ParentIdentity, RlmChildIdentity}` (e2e verifiers construct the worker-side family controller and the children registry; the engine wires the same types), `agent_engine::AgentSessionEngine::dispose_kernel` (the session-end kernel teardown the worker invokes at kill/shutdown/orphan exit — the engine outlives the session, so the pa-core engine-drop teardown cannot run there), the worker's `get_mcp_connections` command (`mcp_connections.rs`: the `/mcp` view's roster from the session's MCP manager overlaid with the session kernel's per-server tool listing, plus the api-key credential rows the same response serves — Rust-native session-plane extension; the TS daemon has no counterpart). Supervision internals `pub(crate)`; `cloud_guest::{GUEST_ROLE_ENV, run_guest_daemon}` (pa-cli's hidden guest-daemon mode — the resident guest loopback entry; the rest of `cloud_guest` is `pub(crate)`).
+Supervisor entrypoint, worker entrypoint, `mcp_login::{WorkerMcpLoginUi, wire_worker_mcp_login}` (the worker's browser+callback login behind `mcp.begin_login`; wired by the agent engine before sessions register host handlers), client connection API for pa-tui/pa-cli, `acp::daemon::{run_daemon_attached_acp_mode, DaemonAcpOptions}` (pa-cli dispatches `--mode acp` through it), `agent_messaging::LinkAgentMessageController` + `rlm_children::{SupervisorChildSessions, ParentIdentity, RlmChildIdentity}` (the engine wires the worker-side family controller and the children registry from these types), `agent_engine::AgentSessionEngine::dispose_kernel` (the session-end kernel teardown the worker invokes at kill/shutdown/orphan exit — the engine outlives the session, so the pa-core engine-drop teardown cannot run there), the worker's `get_mcp_connections` command (`mcp_connections.rs`: the `/mcp` view's roster from the session's MCP manager overlaid with the session kernel's per-server tool listing, plus the api-key credential rows the same response serves — Rust-native session-plane extension; the TS daemon has no counterpart). Supervision internals `pub(crate)`; `cloud_guest::{GUEST_ROLE_ENV, run_guest_daemon}` (pa-cli's hidden guest-daemon mode — the resident guest loopback entry; the rest of `cloud_guest` is `pub(crate)`).
 
 
 ## Depends on

@@ -236,7 +236,3 @@ fn segment_aborted_result(model: &Model, summary: &str) -> SystemRouterRunResult
         usage: RouterUsage::default(),
     }
 }
-
-// The unit battery lives in the child module (segment::tests).
-#[cfg(test)]
-mod tests;

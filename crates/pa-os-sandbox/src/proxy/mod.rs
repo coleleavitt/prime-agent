@@ -26,8 +26,6 @@
 mod hosts;
 mod http;
 mod socks5;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};

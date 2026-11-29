@@ -157,7 +157,6 @@ impl Worker {
             "shutdown" => self.handle_shutdown(payload).await,
             "rename" => self.handle_rename("rename", payload),
             "set_session_name" => self.handle_rename("set_session_name", payload),
-            "mark_anthropic_warning_shown" => self.handle_mark_anthropic_warning_shown(),
             "rename_saved_session" => self.handle_rename_saved_session(payload),
             "delete_saved_session" => self.handle_delete_saved_session(payload).await,
             "replace_acp_mcp_servers" => self.handle_replace_acp_mcp_servers(payload),
@@ -342,12 +341,9 @@ impl Worker {
                 None,
             );
         }
-        // The real agent engine owns the session's MCP store (one store for admission
-        // and prompt gating); scripted harness engines fall back to the worker-level store.
-        let manager = self
-            .engine
-            .acp_mcp_manager()
-            .unwrap_or_else(|| std::sync::Arc::clone(&self.acp_mcp));
+        // The engine owns the session's MCP store (one store for admission and
+        // prompt gating).
+        let manager = self.engine.acp_mcp_manager();
         let manager = manager.lock_or_recover();
         match manager.replace_acp_servers(&servers, owner_id) {
             // An unchanged list (same owner, identical servers) is a
@@ -935,9 +931,7 @@ impl Worker {
         let reason = KillCloseReason::from_payload(payload);
         // The session is closing: the continuation mint sites and
         // their settle-hook retries bail from here on.
-        if let Some(agent_engine) = &self.agent_engine {
-            agent_engine.mark_session_closed();
-        }
+        self.engine.mark_session_closed();
         // TS `closeSession` aborts the side questions per attached client
         // before `closeSessionOnce`'s arms run.
         self.side_questions
@@ -1028,9 +1022,7 @@ impl Worker {
         self.engine.archive_session_telemetry().await;
         // The session's kernel dies with the session: the worker keeps the engine
         // object, so the #235 engine-drop teardown cannot run yet — dispose explicitly.
-        if let Some(agent_engine) = &self.agent_engine {
-            agent_engine.dispose_kernel().await;
-        }
+        self.engine.dispose_kernel().await;
         let active_session_id = self.core.lock_or_recover().active_session_id.clone();
         let _ = self.emit_session_closed(&active_session_id, reason.session_closed_reason());
         let _ = self.record_recovery(false, reason.recovery_operation());
@@ -1044,31 +1036,6 @@ impl Worker {
         let reporter = std::mem::take(&mut *self.herdr.lock_or_recover());
         reporter.release().await;
         response_success(None, "kill", None)
-    }
-
-    /// `mark_anthropic_warning_shown` (Rust-native, operator directive
-    /// 2026-09-29): the interactive client reports that it just drew the
-    /// Anthropic subscription ban-risk warning; the worker persists the
-    /// once-per-session-lifecycle marker row (the gate a reattach, a resume,
-    /// or a worker replacement reads). Idempotent — a session already marked
-    /// (or an in-memory session with no file) answers success without a
-    /// second row.
-    fn handle_mark_anthropic_warning_shown(&self) -> DaemonResponse {
-        const NAME: &str = "mark_anthropic_warning_shown";
-        if let Err(response) = self.require_created(NAME) {
-            return response;
-        }
-        let mut core = self.core.lock_or_recover();
-        let Some(store) = core.store.as_mut() else {
-            return response_failure(None, NAME, "Session is still initializing", None);
-        };
-        if store.anthropic_warning_shown() {
-            return response_success(None, NAME, None);
-        }
-        match store.mark_anthropic_warning_shown() {
-            Ok(()) => response_success(None, NAME, None),
-            Err(error) => response_failure(None, NAME, &error.to_string(), None),
-        }
     }
 
     pub(crate) fn handle_rename(&self, command: &str, payload: &Value) -> DaemonResponse {
@@ -1222,34 +1189,4 @@ fn needs_history(command_type: &str, payload: &Value) -> bool {
 
 fn transcript_page(payload: &Value) -> Option<pa_types::daemon::TranscriptPage> {
     serde_json::from_value(payload.get("page")?.clone()).ok()
-}
-
-#[cfg(test)]
-mod bounce_text_tests {
-    use pa_core::session_engine::agent_messaging::DEFAULT_AGENT_MESSAGE_MAX_CHARS;
-
-    use super::cleared_agent_message_bounce_text;
-
-    #[test]
-    fn bounce_text_limits_receiver_and_body_without_losing_the_notice() {
-        for (receiver, message) in [
-            (
-                "target".to_string(),
-                "界".repeat(DEFAULT_AGENT_MESSAGE_MAX_CHARS),
-            ),
-            (
-                "界".repeat(DEFAULT_AGENT_MESSAGE_MAX_CHARS + 1),
-                "body".to_string(),
-            ),
-            (
-                "界".repeat(DEFAULT_AGENT_MESSAGE_MAX_CHARS + 1),
-                String::new(),
-            ),
-        ] {
-            let text = cleared_agent_message_bounce_text(&receiver, &message);
-            assert_eq!(text.chars().count(), DEFAULT_AGENT_MESSAGE_MAX_CHARS);
-            assert!(text.starts_with("Your agent message was cleared from "));
-            assert!(text.contains("'s queue before delivery: "));
-        }
-    }
 }

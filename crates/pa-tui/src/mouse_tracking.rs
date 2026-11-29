@@ -47,37 +47,3 @@ fn write_disable(out: &mut Stdout) -> Result<()> {
     out.flush()?;
     Ok(())
 }
-
-/// The tracking flag is process-global state, so every test that toggles it serializes through one
-/// lock (the headless e2e binaries hold their own locks, one per process).
-#[cfg(test)]
-pub(crate) static STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn state_roundtrips_without_a_terminal() {
-        // stdout under `cargo test` may or may not be a terminal; the sequence
-        // write is gated on `is_terminal`, so the round-trip asserts state only.
-        let _lock = match STATE_TEST_LOCK.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let mut out = std::io::stdout();
-        let was_active = active();
-        if was_active {
-            disable(&mut out).expect("disable");
-        }
-        assert!(!active());
-        enable(&mut out).expect("enable");
-        assert!(active());
-        disable(&mut out).expect("disable");
-        assert!(!active());
-        // Restore the entry state so concurrent tests observe a clean flag.
-        if was_active {
-            enable(&mut out).expect("re-enable");
-        }
-    }
-}

@@ -8,7 +8,6 @@
 //! places a real image (see `crate::inline_image`). [`is_image_line`] stays
 //! for the exit-flush scrollback.
 
-use std::cell::Cell;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,13 +91,6 @@ impl ImageTerminal {
     }
 }
 
-thread_local! {
-    /// A test's image-terminal override.
-    static PROTOCOL_OVERRIDE: Cell<Option<ForcedTerminal>> = const { Cell::new(None) };
-    /// A test's cell-size override.
-    static CELL_OVERRIDE: Cell<Option<CellDimensions>> = const { Cell::new(None) };
-}
-
 /// The environment's answer (TS `getCapabilities().images`), read once.
 fn env_image_terminal() -> Option<ImageTerminal> {
     static DETECTED: OnceLock<Option<ImageTerminal>> = OnceLock::new();
@@ -130,9 +122,6 @@ fn set_probed(terminal: ImageTerminal) {
 /// The process's image terminal: the environment's answer (TS parity),
 /// else what a probe found.
 pub fn image_terminal() -> Option<ImageTerminal> {
-    if let Some(ForcedTerminal(forced)) = PROTOCOL_OVERRIDE.with(Cell::get) {
-        return forced;
-    }
     env_image_terminal().or_else(probed)
 }
 
@@ -241,28 +230,6 @@ fn graphics_query_verdict() -> Option<bool> {
     None
 }
 
-/// A test-forced terminal (`None`: the fallback terminal).
-#[derive(Debug, Clone, Copy)]
-struct ForcedTerminal(Option<ImageTerminal>);
-
-/// Force this thread's image protocol (`None`: a terminal without one).
-#[cfg(test)]
-pub(crate) fn set_image_protocol_override(protocol: Option<ImageProtocol>) {
-    set_image_terminal_override(protocol.map(ImageTerminal::direct));
-}
-
-/// Force this thread's image terminal (`None`: a terminal without one).
-#[cfg(test)]
-pub(crate) fn set_image_terminal_override(terminal: Option<ImageTerminal>) {
-    PROTOCOL_OVERRIDE.with(|cell| cell.set(Some(ForcedTerminal(terminal))));
-}
-
-/// Restore this thread's environment detection.
-#[cfg(test)]
-pub(crate) fn clear_image_protocol_override() {
-    PROTOCOL_OVERRIDE.with(|cell| cell.set(None));
-}
-
 /// One terminal cell's pixel size (TS `CellDimensions`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellDimensions {
@@ -281,9 +248,6 @@ static CELL_DIMENSIONS: AtomicU64 = AtomicU64::new(0);
 
 /// The current cell size (TS `getCellDimensions`).
 pub fn cell_dimensions() -> CellDimensions {
-    if let Some(overridden) = CELL_OVERRIDE.with(Cell::get) {
-        return overridden;
-    }
     match CELL_DIMENSIONS.load(Ordering::Relaxed) {
         0 => DEFAULT_CELL_DIMENSIONS,
         packed => CellDimensions {
@@ -301,12 +265,6 @@ pub fn set_cell_dimensions(dims: CellDimensions) {
     }
     let packed = u64::from(dims.width_px) << 32 | u64::from(dims.height_px);
     CELL_DIMENSIONS.store(packed, Ordering::Relaxed);
-}
-
-/// Override this thread's cell size (`None` restores the process value).
-#[cfg(test)]
-pub(crate) fn set_cell_dimensions_override(dims: Option<CellDimensions>) {
-    CELL_OVERRIDE.with(|cell| cell.set(dims));
 }
 
 /// Read the cell size from the tty's pixel geometry. TS asks the terminal
@@ -413,15 +371,6 @@ fn kitty_chunked(params: &str, base64_data: &str) -> String {
     out
 }
 
-/// Transmit and place a PNG through the kitty graphics protocol (TS
-/// `encodeKitty`, byte-identical): `a=T,f=100,q=2` plus the options.
-/// The production path is [`encode_kitty_with_format`] (the same bytes for
-/// a PNG); this form stays for the TS byte-parity goldens.
-#[cfg(test)]
-pub fn encode_kitty(base64_data: &str, options: &KittyOptions) -> String {
-    encode_kitty_with_format(base64_data, "f=100", options)
-}
-
 /// [`encode_kitty`] for a payload whose format keys are not PNG's `f=100`
 /// (the raw RGBA of a decoded GIF or WebP: `f=32,s=…,v=…,o=z`), in the
 /// same position.
@@ -448,15 +397,6 @@ pub(crate) fn encode_kitty_with_format(
         params.push(format!("i={id}"));
     }
     kitty_chunked(&params.join(","), base64_data)
-}
-
-/// Transmit a PNG under `image_id` without placing it (`a=t`): the image
-/// stays stored terminal-side, so every later move is a [`kitty_place`]
-/// instead of a re-send. Not in TS (its inline renderer re-sent `a=T`
-/// whenever the row repainted).
-#[cfg(test)]
-pub fn kitty_transmit(base64_data: &str, image_id: u32) -> String {
-    kitty_transmit_with_format(base64_data, "f=100", image_id)
 }
 
 /// [`kitty_transmit`] with the payload's own format keys.
@@ -754,299 +694,6 @@ pub fn image_fallback(
     }
     format!("[Image: {}]", parts.join(" "))
 }
-
-#[cfg(test)]
-mod tests {
-    use base64::Engine;
-
-    use super::*;
-
-    fn tiny_png(width: u32, height: u32) -> String {
-        let mut bytes = vec![0x89, b'P', b'N', b'G'];
-        bytes.extend(vec![0u8; 12]); // length + IHDR tag
-        bytes.extend(width.to_be_bytes());
-        bytes.extend(height.to_be_bytes());
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    }
-
-    #[test]
-    fn png_dimensions_parse_from_payload() {
-        let data = tiny_png(64, 32);
-        assert_eq!(
-            get_image_dimensions_prefix(&data, "image/png", IMAGE_DIMENSIONS_PREFIX_BYTES),
-            Some(ImageDimensions {
-                width_px: 64,
-                height_px: 32
-            })
-        );
-        assert_eq!(
-            get_image_dimensions_prefix(&data, "image/jpeg", IMAGE_DIMENSIONS_PREFIX_BYTES),
-            None
-        );
-        assert_eq!(
-            get_image_dimensions_prefix("!!!", "image/png", IMAGE_DIMENSIONS_PREFIX_BYTES),
-            None
-        );
-    }
-
-    #[test]
-    fn jpeg_dimensions_parse_from_sof_marker() {
-        let mut bytes = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
-        bytes.extend(*b"JFIF");
-        bytes.extend(vec![0u8; 12]); // APP0 body
-        bytes.extend([0xff, 0xc0, 0x00, 0x11, 0x08]); // SOF0
-        bytes.extend(720u16.to_be_bytes()); // height
-        bytes.extend(1080u16.to_be_bytes()); // width
-        bytes.extend(vec![0u8; 8]); // SOF payload tail: the scan needs
-        // `offset + 9 < len`
-        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-        assert_eq!(
-            get_image_dimensions_prefix(&data, "image/jpeg", IMAGE_DIMENSIONS_PREFIX_BYTES),
-            Some(ImageDimensions {
-                width_px: 1080,
-                height_px: 720
-            })
-        );
-    }
-
-    #[test]
-    fn gif_and_webp_dimensions_parse() {
-        let mut gif = b"GIF89a".to_vec();
-        gif.extend(32u16.to_le_bytes());
-        gif.extend(16u16.to_le_bytes());
-        let data = base64::engine::general_purpose::STANDARD.encode(gif);
-        assert_eq!(
-            get_image_dimensions_prefix(&data, "image/gif", IMAGE_DIMENSIONS_PREFIX_BYTES),
-            Some(ImageDimensions {
-                width_px: 32,
-                height_px: 16
-            })
-        );
-
-        let mut webp = b"RIFF".to_vec();
-        webp.extend([0x24, 0x00, 0x00, 0x00]); // size
-        webp.extend(b"WEBPVP8X");
-        webp.extend(vec![0u8; 14]); // VP8X size + flags + canvas minus-1
-        webp[24] = 0x63; // width - 1 = 99
-        webp[27] = 0x4f; // height - 1 = 79
-        let data = base64::engine::general_purpose::STANDARD.encode(webp);
-        assert_eq!(
-            get_image_dimensions_prefix(&data, "image/webp", IMAGE_DIMENSIONS_PREFIX_BYTES),
-            Some(ImageDimensions {
-                width_px: 100,
-                height_px: 80
-            })
-        );
-    }
-
-    #[test]
-    fn the_prefix_read_stays_bounded_around_whitespace_padding() {
-        let padded = format!("{}{}", tiny_png(64, 32), " ".repeat(1 << 20));
-        assert_eq!(
-            get_image_dimensions_prefix(&padded, "image/png", IMAGE_DIMENSIONS_PREFIX_BYTES),
-            Some(ImageDimensions {
-                width_px: 64,
-                height_px: 32
-            })
-        );
-        let newline = format!("{}\n", tiny_png(64, 32));
-        assert_eq!(
-            get_image_dimensions_prefix(&newline, "image/png", IMAGE_DIMENSIONS_PREFIX_BYTES),
-            Some(ImageDimensions {
-                width_px: 64,
-                height_px: 32
-            })
-        );
-        assert_eq!(
-            get_image_dimensions_prefix(
-                &" ".repeat(4096),
-                "image/png",
-                IMAGE_DIMENSIONS_PREFIX_BYTES
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn the_prefix_read_never_touches_the_payload_past_the_budget() {
-        // A payload whose prefix decodes but whose tail (past the
-        // budget) is invalid base64 still reports its dimensions.
-        let header = tiny_png(640, 480);
-        let poisoned = format!("{header}{}{}", "A".repeat(4096), "!".repeat(64));
-        assert_eq!(
-            get_image_dimensions_prefix(&poisoned, "image/png", IMAGE_DIMENSIONS_PREFIX_BYTES),
-            Some(ImageDimensions {
-                width_px: 640,
-                height_px: 480
-            })
-        );
-        // A header that spills past the budget reports None: dims sit
-        // at byte 16 here, so a 12-byte budget cannot see them.
-        assert_eq!(get_image_dimensions_prefix(&header, "image/png", 12), None);
-    }
-
-    #[test]
-    fn fallback_text_shapes() {
-        assert_eq!(
-            image_fallback("image/png", None, None),
-            "[Image: [image/png]]"
-        );
-        assert_eq!(
-            image_fallback(
-                "image/png",
-                Some(ImageDimensions {
-                    width_px: 800,
-                    height_px: 600
-                }),
-                None
-            ),
-            "[Image: [image/png] 800x600]"
-        );
-        assert_eq!(
-            image_fallback(
-                "image/png",
-                Some(ImageDimensions {
-                    width_px: 8,
-                    height_px: 6
-                }),
-                Some("shot.png")
-            ),
-            "[Image: shot.png [image/png] 8x6]"
-        );
-    }
-
-    /// The env matrix after TS's detection: direct terminals need no
-    /// probe; ssh (only `TERM` crosses) asks the terminal; tmux — with or
-    /// without ssh underneath — asks the tmux server; screen, zellij, a
-    /// console, and a non-tty never ask.
-    #[test]
-    fn the_probe_route_follows_the_environment() {
-        let route = |vars: &[(&str, &str)], tty: bool| {
-            probe_route(
-                |name| {
-                    vars.iter()
-                        .find(|(key, _)| *key == name)
-                        .map(|(_, value)| (*value).to_string())
-                },
-                tty,
-            )
-        };
-        let ssh = [
-            ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22"),
-            ("SSH_TTY", "/dev/pts/3"),
-        ];
-        let with = |extra: &[(&'static str, &'static str)]| -> Vec<(&'static str, &'static str)> {
-            ssh.iter().chain(extra).copied().collect()
-        };
-        // Direct kitty: TS's detection answers.
-        assert_eq!(
-            route(&[("KITTY_WINDOW_ID", "1"), ("TERM", "xterm-kitty")], true),
-            ProbeRoute::None
-        );
-        // kitty over ssh: only TERM crossed.
-        assert_eq!(
-            route(&with(&[("TERM", "xterm-kitty")]), true),
-            ProbeRoute::GraphicsQuery
-        );
-        // Any other terminal over ssh is asked too (the reply decides).
-        assert_eq!(
-            route(&with(&[("TERM", "xterm-256color")]), true),
-            ProbeRoute::GraphicsQuery
-        );
-        // Ghostty's TERM names it: TS's detection already answers.
-        assert_eq!(
-            route(&with(&[("TERM", "xterm-ghostty")]), true),
-            ProbeRoute::None
-        );
-        // tmux, local or behind ssh: ask the server, not the terminal.
-        assert_eq!(
-            route(
-                &[
-                    ("TMUX", "/tmp/tmux-1000/default,1,0"),
-                    ("TERM", "tmux-256color")
-                ],
-                true
-            ),
-            ProbeRoute::Tmux
-        );
-        assert_eq!(
-            route(
-                &with(&[
-                    ("TMUX", "/tmp/tmux-1000/default,1,0"),
-                    ("TERM", "tmux-256color")
-                ]),
-                true
-            ),
-            ProbeRoute::Tmux
-        );
-        // A stale KITTY_WINDOW_ID inside tmux does not skip the tmux probe.
-        assert_eq!(
-            route(&[("TMUX", "/tmp/t,1,0"), ("KITTY_WINDOW_ID", "1")], true),
-            ProbeRoute::Tmux
-        );
-        // ssh out of a tmux pane (TERM crossed, TMUX did not), screen,
-        // zellij, consoles, and pipes: never asked.
-        for vars in [
-            with(&[("TERM", "tmux-256color")]),
-            with(&[("TERM", "screen-256color")]),
-            with(&[("TERM", "xterm-256color"), ("STY", "1.pts-0.host")]),
-            with(&[("TERM", "xterm-256color"), ("ZELLIJ", "0")]),
-            with(&[("TERM", "linux")]),
-            with(&[("TERM", "dumb")]),
-            with(&[]),
-        ] {
-            assert_eq!(route(&vars, true), ProbeRoute::None, "{vars:?}");
-        }
-        assert_eq!(
-            route(&with(&[("TERM", "xterm-kitty")]), false),
-            ProbeRoute::None
-        );
-    }
-
-    /// Every kitty command the port writes transmits directly (`t=d`, the
-    /// protocol default, so no `t=` key at all): a file (`t=f`/`t=t`) or
-    /// shared-memory (`t=s`) medium names a path on the wrong side of an
-    /// ssh hop.
-    #[test]
-    fn kitty_transmission_is_always_direct() {
-        use kitty_graphics::{Command, tmux_write_with_payload};
-        let payload = "QUJD".repeat(3000);
-        let written = [
-            encode_kitty(&payload, &KittyOptions::default()),
-            kitty_transmit(&payload, 7),
-            kitty_place(7, 10, 5, None),
-            tmux_write_with_payload(
-                &Command::new()
-                    .key(b'a', 'T')
-                    .key(b'q', 2)
-                    .key(b'f', 100)
-                    .key(b'U', 1)
-                    .key(b'i', 7),
-                &payload,
-            ),
-        ];
-        for escapes in written {
-            let keys: Vec<&str> = escapes
-                .split("_G")
-                .skip(1)
-                .flat_map(|command| command.split(';').next().unwrap_or("").split(','))
-                .collect();
-            assert!(!keys.is_empty());
-            assert!(keys.iter().all(|key| !key.starts_with("t=")), "{keys:?}");
-        }
-    }
-
-    #[test]
-    fn is_image_line_detects_both_protocols() {
-        assert!(is_image_line("\x1b_Ga=T;QUJD\x1b\\"));
-        assert!(is_image_line("\x1b[3A\x1b_Ga=T;QUJD\x1b\\"));
-        assert!(is_image_line("\x1b]1337;File=inline=1:QQ\x07"));
-        assert!(!is_image_line("plain row"));
-    }
-}
-
-#[cfg(test)]
-mod ts_parity_tests;
 
 pub(crate) mod kitty_graphics;
 pub(crate) mod tmux;

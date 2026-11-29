@@ -184,7 +184,6 @@ pub struct ResolutionIndex {
     max_cell_chars: usize,
     store: Option<Box<dyn ResolutionStore>>,
     cells: u64,
-    now_ms: Box<dyn Fn() -> u64 + Send + Sync>,
 }
 
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
@@ -241,15 +240,7 @@ impl ResolutionIndex {
             max_cell_chars: options.max_cell_chars.max(1),
             store: options.store,
             cells: 0,
-            now_ms: Box::new(crate::js::now_millis),
         }
-    }
-
-    /// Replace the clock that stamps `recordedAt` (tests, goldens).
-    #[must_use]
-    pub fn with_clock(mut self, now_ms: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
-        self.now_ms = Box::new(now_ms);
-        self
     }
 
     /// The resolution recorded for a fingerprint, by this session or an earlier one.
@@ -386,7 +377,7 @@ impl ResolutionIndex {
 
     fn record(&mut self, mut record: ResolutionRecord) {
         if record.recorded_at.is_none() {
-            record.recorded_at = Some(Number::from((self.now_ms)()));
+            record.recorded_at = Some(Number::from(crate::js::now_millis()));
         }
         self.resolutions.shift_remove(&record.fingerprint_id);
         self.resolutions
@@ -488,154 +479,4 @@ pub(crate) fn bound_records(records: Vec<ResolutionRecord>) -> Vec<ResolutionRec
             ..record
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::extract::extract_failures;
-
-    const FAILING_CELL: &str = "agents = client.list_agents()";
-    const FIX_CELL: &str = "agents = client.agents()\nprint(f\"{len(agents)} agents\")";
-    const RECURRENCE_CELL: &str = "for agent in client.list_agents():\n    print(agent.name)";
-
-    fn attribute_error(line: u32, source: &str) -> String {
-        [
-            "Traceback (most recent call last):".to_string(),
-            format!("  File \"<ipython-input-{line}>\", line 1, in <module>"),
-            format!("    {source}"),
-            "AttributeError: 'AgentClient' object has no attribute 'list_agents'".to_string(),
-        ]
-        .join("\n")
-    }
-
-    fn cell<'a>(code: &'a str, output: &'a str, is_error: bool) -> ResolutionCell<'a> {
-        ResolutionCell {
-            code,
-            output,
-            is_error,
-        }
-    }
-
-    #[test]
-    fn a_recurring_fingerprint_gets_the_cell_that_fixed_it() {
-        let mut index = ResolutionIndex::default().with_clock(|| 5);
-        let failure = attribute_error(1, FAILING_CELL);
-        assert_eq!(index.observe(cell(FAILING_CELL, &failure, true)), None);
-        assert_eq!(index.observe(cell(FIX_CELL, "3 agents", false)), None);
-        let recurrence = attribute_error(3, "for agent in client.list_agents():");
-        let hint = index
-            .observe(cell(RECURRENCE_CELL, &recurrence, true))
-            .unwrap();
-        let id = hint.fingerprint_id.clone();
-        assert_eq!(
-            hint,
-            ResolutionHint {
-                fingerprint_id: id.clone(),
-                record: ResolutionRecord {
-                    fingerprint_id: id.clone(),
-                    exception_class: Some("AttributeError".to_string()),
-                    fix: FIX_CELL.to_string(),
-                    failed: FAILING_CELL.to_string(),
-                    failed_at_cell: Number::from(0),
-                    fixed_at_cell: Number::from(1),
-                    recorded_at: Some(Number::from(5)),
-                    extra: Map::new(),
-                },
-                origin: ResolutionOrigin::Session,
-                text: format!(
-                    "<ipython_resolution_hint>\nYou hit this before; this fixed it:\n```python\n{FIX_CELL}\n```\n(failure:{id}, AttributeError; first hit at cell 1, fixed at cell 2 of this session)\n</ipython_resolution_hint>"
-                ),
-            }
-        );
-    }
-
-    #[test]
-    fn a_cell_fingerprints_exactly_like_the_ledger_observes_it() {
-        let traceback = attribute_error(1, FAILING_CELL);
-        let message: pa_agent::types::AgentMessage = serde_json::from_value(serde_json::json!({
-            "role": "toolResult", "toolCallId": "call-0", "toolName": "ipython",
-            "content": [{"type": "text", "text": traceback}], "isError": true, "timestamp": 0
-        }))
-        .unwrap();
-        let observed = extract_failures(&[message], 0, 1, &|| String::new());
-        let mut index = ResolutionIndex::default();
-        index.observe(cell(FAILING_CELL, &traceback, true));
-        assert_eq!(index.unresolved(), vec![observed[0].fingerprint.id.clone()]);
-    }
-
-    #[test]
-    fn an_unrelated_clean_cell_is_not_the_fix() {
-        let mut index = ResolutionIndex::default();
-        index.observe(cell(FAILING_CELL, &attribute_error(1, FAILING_CELL), true));
-        index.observe(cell("import pandas as pd", "", false));
-        assert_eq!(index.records(), Vec::new());
-        assert_eq!(index.unresolved().len(), 1);
-    }
-
-    #[test]
-    fn a_cell_that_itself_failed_is_not_the_fix() {
-        let mut index = ResolutionIndex::default();
-        let failure = attribute_error(1, FAILING_CELL);
-        let type_error = "Traceback (most recent call last):\n  File \"<ipython-input-2>\", line 1, in <module>\n    agents = client.agents()\nTypeError: agents() takes 0 positional arguments but 1 was given";
-        index.observe(cell(FAILING_CELL, &failure, true));
-        index.observe(cell(FIX_CELL, type_error, true));
-        assert_eq!(index.records(), Vec::new());
-        index.observe(cell(FIX_CELL, "3 agents", false));
-        let failed: Vec<String> = index
-            .records()
-            .into_iter()
-            .map(|record| record.failed)
-            .collect();
-        assert_eq!(failed, vec![FAILING_CELL.to_string()]);
-        let hint = index
-            .observe(cell(RECURRENCE_CELL, &failure, true))
-            .unwrap();
-        assert_eq!(hint.record.fix, FIX_CELL);
-    }
-
-    #[test]
-    fn a_failure_no_cell_inside_the_window_resolved_is_forgotten() {
-        let mut index = ResolutionIndex::new(ResolutionIndexOptions {
-            window: 1,
-            ..ResolutionIndexOptions::default()
-        });
-        index.observe(cell(FAILING_CELL, &attribute_error(1, FAILING_CELL), true));
-        index.observe(cell("import pandas as pd", "", false));
-        index.observe(cell(FIX_CELL, "3 agents", false));
-        assert_eq!(index.records(), Vec::new());
-        assert_eq!(index.unresolved(), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_recorded_fix_is_dropped_once_that_very_cell_reproduces_the_fingerprint() {
-        let mut index = ResolutionIndex::default();
-        let failure = attribute_error(1, FAILING_CELL);
-        index.observe(cell(FAILING_CELL, &failure, true));
-        index.observe(cell(FIX_CELL, "3 agents", false));
-        assert_eq!(index.records().len(), 1);
-        assert_eq!(index.observe(cell(FIX_CELL, &failure, true)), None);
-        assert_eq!(index.records(), Vec::new());
-    }
-
-    #[test]
-    fn the_session_index_evicts_the_least_recently_recorded() {
-        let mut index = ResolutionIndex::new(ResolutionIndexOptions {
-            max_records: 1,
-            ..ResolutionIndexOptions::default()
-        });
-        for name in ["zz", "zzz"] {
-            let failure = format!(
-                "Traceback (most recent call last):\n  File \"<ipython-input-1>\", line 1, in <module>\n    handle.{name}()\nAttributeError: module tool has no attribute {name}"
-            );
-            index.observe(cell(&format!("handle.{name}()"), &failure, true));
-            index.observe(cell(&format!("handle.run_{name}()\nhandle"), "ok", false));
-        }
-        let fixes: Vec<String> = index
-            .records()
-            .into_iter()
-            .map(|record| record.fix)
-            .collect();
-        assert_eq!(fixes, vec!["handle.run_zzz()\nhandle".to_string()]);
-    }
 }

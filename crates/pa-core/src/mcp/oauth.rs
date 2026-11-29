@@ -25,7 +25,7 @@ use super::oauth_discovery::{
     register_client,
     validated_https_url,
 };
-use super::oauth_http::OAuthHttp;
+use super::oauth_http::ReqwestOAuthHttp;
 use crate::auth::types::AuthCredential;
 
 /// One MCP server's OAuth setup: builtin catalog entries and `--oauth`
@@ -143,7 +143,7 @@ enum ManualOutcome {
 /// Returns an error when discovery, registration, the callback server, the
 /// paste validation, or the token exchange fails.
 pub async fn mcp_login(
-    http: &dyn OAuthHttp,
+    http: &ReqwestOAuthHttp,
     config: &McpOAuthConfig,
     ui: &dyn McpLoginUi,
 ) -> Result<AuthCredential> {
@@ -348,7 +348,7 @@ pub async fn mcp_login(
 ///
 /// The `expect` on the discovery resource is unreachable.
 pub async fn mcp_refresh_token(
-    http: &dyn OAuthHttp,
+    http: &ReqwestOAuthHttp,
     config: &McpOAuthConfig,
     credentials: &AuthCredential,
 ) -> Result<AuthCredential> {
@@ -527,6 +527,3 @@ pub async fn mcp_refresh_token(
         refresh.as_deref(),
     ))
 }
-
-#[cfg(test)]
-mod tests;

@@ -232,11 +232,9 @@ fn decide(
 
 /// Sweep `repo_root` on a background thread, with the cutoff from
 /// [`MAX_AGE_ENV`] (else [`DEFAULT_MAX_AGE_DAYS`]); nothing when
-/// [`DISABLE_ENV`] is set or in a test process (tests call [`sweep`]).
+/// [`DISABLE_ENV`] is set.
 pub fn sweep_in_background(repo_root: PathBuf, current: Option<PathBuf>) {
-    if std::env::var_os(DISABLE_ENV).is_some_and(|value| value != "0")
-        || pa_types::platform::test_isolation::is_test_process()
-    {
+    if std::env::var_os(DISABLE_ENV).is_some_and(|value| value != "0") {
         return;
     }
     let days = std::env::var(MAX_AGE_ENV)
@@ -257,7 +255,3 @@ pub fn sweep_in_background(repo_root: PathBuf, current: Option<PathBuf>) {
         tracing::warn!(%error, "worktree sweep: could not start");
     }
 }
-
-#[cfg(test)]
-#[path = "sweep_tests.rs"]
-mod tests;

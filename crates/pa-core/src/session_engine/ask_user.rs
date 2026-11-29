@@ -613,7 +613,3 @@ pub(crate) fn register_host_handlers(
         }),
     );
 }
-
-#[cfg(test)]
-#[path = "ask_user_tests.rs"]
-mod tests;

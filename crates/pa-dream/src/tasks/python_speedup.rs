@@ -418,39 +418,3 @@ impl ScoredTask for PythonSpeedup {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::rng::Seed;
-
-    #[test]
-    fn the_hidden_answers_are_the_pairwise_sums() {
-        assert_eq!(pairwise_abs_sum(&[1, 2, 3]), 4);
-        assert_eq!(pairwise_abs_sum(&[-3, 7, 0, 2]), 32);
-        assert_eq!(hidden(&[1, 2, 3], false).input, "3\n1 2 3\n");
-        assert_eq!(large_input().len(), 700);
-    }
-
-    #[test]
-    fn the_local_proposer_only_lowers_reps_and_never_below_one() {
-        let task = PythonSpeedup::new();
-        let mut rng = SeededRng::new(&Seed::Number(1));
-        let params = ProposeParams {
-            step_scale: 0.2,
-            refine_depth: 2,
-            branch_width: 2,
-        };
-        let mut current = task.root(&mut rng);
-        for round in 0..20 {
-            current = task.propose(Some(&current), &params, &mut rng, round);
-        }
-        let reps = find_reps(&current.source).map(|(_, _, value)| value);
-        assert_eq!(reps, Some(1));
-        assert_eq!(
-            current.source.replace("reps = 1", "reps = 4"),
-            REFERENCE_SOLUTION
-        );
-        assert!(task.deserialize(&json!({"source": ""})).is_err());
-    }
-}

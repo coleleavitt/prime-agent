@@ -65,8 +65,7 @@ pub async fn ensure_daemon_running(socket_path: &Path, spawn_cwd: &Path) -> Resu
     ensure_daemon_running_with(&exe, socket_path, spawn_cwd).await
 }
 
-/// [`ensure_daemon_running`] with an explicit supervisor executable (the
-/// product path uses this process's own binary).
+/// [`ensure_daemon_running`] with an explicit supervisor executable.
 ///
 /// # Errors
 /// Returns an error when the supervisor cannot be spawned or no current

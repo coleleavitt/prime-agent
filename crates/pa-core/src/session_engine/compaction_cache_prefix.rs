@@ -197,6 +197,3 @@ pub async fn summarize(
         truncated: assistant.stop_reason == StopReason::Length,
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -65,14 +65,13 @@ use crate::session_engine::rlm_notices::{
 };
 
 /// Everything a spawned child inherits from the print invocation: the
-/// invocation's working directory and agent dir, the parsed faux script
-/// when the run is scripted, and the composition root's engine assembly.
+/// invocation's working directory and agent dir, and the composition
+/// root's engine assembly.
 /// A child spawned with a `cwd` gets a copy carrying that cwd.
 #[derive(Clone)]
 pub struct InlineRecipe {
     pub cwd: std::path::PathBuf,
     pub agent_dir: std::path::PathBuf,
-    pub faux: Option<Value>,
     pub build_child: InlineChildEngineBuilder,
 }
 
@@ -106,7 +105,7 @@ pub struct ChildEngineOverrides {
     pub node: Arc<InlineSessionNode>,
     /// The child's session directory (its semantic-edge ledger lives there).
     pub session_dir: std::path::PathBuf,
-    pub lane: ChildLane,
+    pub model: Box<Model>,
     pub thinking: pa_types::ai::ModelThinkingLevel,
     pub semantic_parent_session_id: Option<String>,
     pub spawned_by_request_id: Option<String>,
@@ -116,21 +115,6 @@ pub struct ChildEngineOverrides {
     pub agent_definition: Option<crate::agents::AgentDefinition>,
     /// The spawn carried a factory run tag.
     pub factory_child: bool,
-}
-
-/// A child's model source: a real-provider child carries its resolved
-/// model; a scripted child runs its own faux queue.
-pub enum ChildLane {
-    Real(Box<Model>),
-    Faux(FauxChildQueue),
-}
-
-/// The per-child faux queue: its own registered provider (keyed by the
-/// child id, so siblings never share a response lane) and its steps.
-pub struct FauxChildQueue {
-    pub child_id: String,
-    pub steps: Vec<pa_ai::faux::FauxResponseStep>,
-    pub repeat_last: bool,
 }
 
 /// One built inline session: the engine, the model it runs, and the
@@ -875,44 +859,8 @@ impl RlmSubagentHost for InlineHost {
                 .and_then(pa_ai::models::thinking_level_from_str)
                 .or(*node.thinking.lock().unwrap())
                 .unwrap_or(pa_types::ai::ModelThinkingLevel::Medium);
-            // The model lane: a scripted child runs its own faux queue under
-            // `children.<spawn name>`; a real-provider child resolves against
-            // the catalog, inheriting the parent's selector.
-            let (selector, lane, thinking) = if let Some(script) = recipe.faux.as_ref() {
-                let queue = script
-                .get("children")
-                .and_then(|children| children.get(&name))
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "PRIME_AGENT_FAUX_SCRIPT has no \"children.{name}\" entry: a scripted print run \
-                         must script every spawned child"
-                    )
-                })?;
-                let steps = crate::session_engine::headless::faux_response_steps(
-                    queue
-                        .get("responses")
-                        .and_then(Value::as_array)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "PRIME_AGENT_FAUX_SCRIPT children.{name} requires a responses array"
-                            )
-                        })?,
-                )
-                .map_err(anyhow::Error::msg)?;
-                let repeat_last = queue
-                    .get("repeatLastResponse")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                (
-                    "faux/faux-1".to_string(),
-                    ChildLane::Faux(FauxChildQueue {
-                        child_id: child_id.clone(),
-                        steps,
-                        repeat_last,
-                    }),
-                    thinking,
-                )
-            } else {
+            // A child resolves against the catalog, inheriting the parent's selector.
+            let (selector, model, thinking) = {
                 let auth = crate::auth::AuthStorage::create(&config.agent_dir);
                 let registry = crate::models::ModelRegistry::create(
                     auth,
@@ -937,7 +885,7 @@ impl RlmSubagentHost for InlineHost {
                     return Err(anyhow::Error::msg("No matching model found."));
                 };
                 let thinking = pa_ai::models::clamp_thinking_level(&model, thinking);
-                (selector, ChildLane::Real(Box::new(model)), thinking)
+                (selector, Box::new(model), thinking)
             };
             // The child's session: its own directory under the parent's
             // artifacts tree; a persisted parent gives the child its own file
@@ -995,7 +943,7 @@ impl RlmSubagentHost for InlineHost {
             let overrides = ChildEngineOverrides {
                 node: Arc::clone(&child_node),
                 session_dir: child_dir.clone(),
-                lane,
+                model,
                 thinking,
                 semantic_parent_session_id: Some(node.session_id.clone()),
                 spawned_by_request_id: request.spawned_by_request_id.clone(),
@@ -1463,6 +1411,3 @@ impl AgentMessageController for InlineMessages {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

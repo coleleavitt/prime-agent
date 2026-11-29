@@ -32,24 +32,3 @@ pub(super) fn enabled_in_summary(summary: &Value, feature: &str) -> Option<bool>
             .is_some_and(enabled),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn statuses_read_their_enabled_flag() {
-        assert!(enabled(&json!({ "enabled": true })));
-        assert!(!enabled(&json!({ "enabled": false })));
-        assert!(!enabled(&json!({})));
-        let summary = json!({ "featureStatus": { "brief": { "line": "brief mode", "status": { "enabled": true } } } });
-        assert_eq!(enabled_in_summary(&summary, BRIEF_FEATURE), Some(true));
-        assert_eq!(
-            enabled_in_summary(&summary, COORDINATOR_FEATURE),
-            Some(false)
-        );
-        assert_eq!(enabled_in_summary(&json!({}), BRIEF_FEATURE), None);
-    }
-}

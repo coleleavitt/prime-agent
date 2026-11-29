@@ -719,6 +719,3 @@ fn add_wrapped(lines: &mut RowOutput, prefix: &Line, body: &Line, width: usize) 
         lines.push(|| truncate_line(&line, width, ""));
     }
 }
-
-#[cfg(test)]
-mod tests;

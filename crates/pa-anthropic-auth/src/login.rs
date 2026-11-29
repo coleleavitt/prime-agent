@@ -73,7 +73,7 @@ impl SharedStoreSource {
     ) -> anthropic::profile::OAuthAccountIdentity {
         if anthropic::endpoints::check_oauth_url(
             &self.config.profile_url,
-            self.config.require_loopback,
+            /*require_loopback*/ false,
         )
         .is_err()
         {

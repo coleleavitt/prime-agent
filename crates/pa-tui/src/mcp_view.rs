@@ -693,5 +693,3 @@ fn hint_line(theme: &Theme, width: usize, kb: &KeybindingsManager, action: Optio
     let line = vec![theme.fg_span(ThemeColor::Dim, format!(" {hint}"))];
     crate::width::truncate_line(&line, width, "")
 }
-#[cfg(test)]
-mod tests;

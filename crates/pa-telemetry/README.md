@@ -17,8 +17,7 @@ pseudonymous installation identity for Prime Agent product analytics.
   `{installation_id, events: [{id, name, timestamp, properties}]}`, no
   credentials, 1.5s timeout; the platform backend forwards to PostHog),
   `FileSink` (local JSONL transparency mirror at `<agentDir>/telemetry.jsonl`),
-  `NoopSink` (opt-out fast path), `MockSink` (tests, also re-exported for
-  downstream crate tests).
+  `NoopSink` (opt-out fast path).
 - `install_id`: `<agentDir>/telemetry.json` `{version, installationId}`,
   exclusive 0600 create, validated on load (TS parity).
 - `rename_onto`: the shared rename-onto-destination primitive for durable
@@ -54,10 +53,8 @@ pseudonymous installation identity for Prime Agent product analytics.
 - `install_id(agent_dir)`
 - `rename_onto(from, to)`
 - `parse_bool_override(value)`, `existing_install_id(agent_dir)`
-- Sinks: `AnalyticsSink` (+ `ANALYTICS_ENDPOINT`), `FileSink`, `NoopSink`, `MockSink`
-  (+ `RecordedBatch`)
-- `AnalyticsSink::new(endpoint)` and `with_timeout(endpoint, duration)` retain
-  their default HTTP clients. `with_http_builder(endpoint, builder)` lets the
+- Sinks: `AnalyticsSink` (+ `ANALYTICS_ENDPOINT`), `FileSink`, `NoopSink`
+- `AnalyticsSink::new(endpoint)` retains its default HTTP client. `with_http_builder(endpoint, builder)` lets the
   caller supply its trust configuration while retaining the product timeout;
   pa-core composition supplies the shared extra-CA builder without adding a
   workspace dependency to this leaf crate.

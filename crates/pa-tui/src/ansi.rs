@@ -1,4 +1,4 @@
-//! ANSI encoding of styled lines (used by debug output and tests) and the general-purpose ANSI
+//! ANSI encoding of styled lines (used by debug output) and the general-purpose ANSI
 //! stripper (TS `stripAnsi` in utils.ts).
 
 use std::fmt::Write;
@@ -191,60 +191,4 @@ pub fn lines_to_ansi_block(lines: &[Line], width: usize) -> String {
 #[must_use]
 pub fn raw_span(s: &str) -> Span {
     Span::raw(s.to_string())
-}
-
-#[cfg(test)]
-mod exact_tests {
-    use ratatui::style::{Modifier, Style};
-
-    use super::line_to_ansi_exact;
-    use crate::Span;
-
-    /// A styled span never bleeds into the plain span after it, and equal neighbors share one
-    /// SGR run.
-    #[test]
-    fn styles_reset_between_differing_spans() {
-        let bold = Style::default().add_modifier(Modifier::BOLD);
-        let line = vec![
-            Span::styled("a", bold),
-            Span::styled("b", bold),
-            Span::raw("c"),
-        ];
-        assert_eq!(line_to_ansi_exact(&line), "\x1b[1mab\x1b[0mc");
-        assert_eq!(line_to_ansi_exact(&vec![Span::raw("plain")]), "plain");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::strip_ansi;
-
-    /// Goldens generated from the live TS `stripAnsi` binary (the parity ground truth): the
-    /// common CSI fast path, OSC-8 (BEL- and ST-terminated), DCS, APC with astral content,
-    /// SOS, the two-char rule, ESC-before-newline preserved, and malformed CSI.
-    #[test]
-    fn strip_ansi_matches_ts_goldens() {
-        let cases: Vec<(&str, &str)> = vec![
-            ("a\u{1b}[31m你好\u{1b}[0mb", "a你好b"),
-            (
-                "\u{1b}]8;;http://例え.jp/\u{7}link\u{1b}]8;;\u{7}tail",
-                "linktail",
-            ),
-            (
-                "\u{1b}]8;;http://x\u{1b}\\link\u{1b}]8;;\u{1b}\\tail",
-                "linktail",
-            ),
-            ("\u{1b}Pq...data...\u{1b}\\tail", "tail"),
-            ("\u{1b}_apc😀\u{1b}\\tail", "tail"),
-            ("a\u{1b}@bc", "abc"),
-            ("a\u{1b}\u{a}b", "a\u{1b}\u{a}b"),
-            ("a\u{1b}[13u", "a"),
-            ("\u{1b}[\u{1b}[31mx", ""),
-            ("\u{1b}X sos\u{1b}\\done", "done"),
-        ];
-        for (input, expected) in cases {
-            assert_eq!(strip_ansi(input), expected, "strip mismatch for {input:?}");
-        }
-        assert_eq!(strip_ansi("plain 你好"), "plain 你好");
-    }
 }

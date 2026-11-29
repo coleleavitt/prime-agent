@@ -63,9 +63,6 @@ crates/pa-structural/
     ast_grep.rs                # wraps ast-grep-core; dry_run default true
     symbols.rs                 # Range, Symbol, SymbolKind — the shared vocabulary
     telemetry.rs               # counters: structural_outline_calls, structural_edit_symbol_commits, ...
-  tests/
-    outline_rust.rs  outline_python.rs  outline_typescript.rs
-    zoom_ambiguity.rs  edit_symbol_rollback.rs  imports_organize.rs  ast_grep_dryrun.rs
 ```
 
 Dependencies (from `crates/aft/Cargo.toml` heritage; pin versions, respect 7-day release-age rule):
@@ -189,30 +186,6 @@ wrap in our `StructuralAstGrepRequest` shape. Not a workspace-root dep; gated be
   reminder path if the edit triggers one.
 - **ripgrep via bash** stays the text-search path; AFT's trigram-indexed grep is out of scope.
 - **pa-bash's sleep guard** is orthogonal and must not be touched by this port.
-
-## 8. Test plan
-
-Unit (per crate): one per language per tool — e.g. `pa_structural::outline::tests::rust_struct_with_impls`,
-`::python_class_with_methods`, `::typescript_interface_and_type_alias`. Deterministic fixtures in
-`crates/pa-structural/tests/fixtures/<lang>/`.
-
-Integration (kernel-backed): `crates/pa-core/tests/kernel_structural.rs` — one golden test per tool through the
-real kernel, following the `kernel_bash_*` / `kernel_web_*` pattern. Needs the sandboxed kernel venv (see
-`CLAUDE.md` → Validation).
-
-`rlm/test/test_structural.py` — Python contract tests (shape, error classes, `AmbiguousSymbolError` surface).
-Runs under `prime-agent-runtime`'s existing `unittest` discovery.
-
-**Prompt-guard admission:** add `"rlm.outline"`, `"rlm.zoom"`, `"rlm.edit_symbol"`, `"rlm.organize_imports"`,
-`"rlm.ast_grep"` to the registered surface the way the port adds any new rlm function; `prompt_guards.rs` admits
-them. Document the five entry points in a new `SKILL.md`-style section in `rlm/repl.md`.
-
-**Golden system prompt:** regenerate exactly once (`PA_UPDATE_GOLDEN=1 cargo test -p pa-core --test
-golden_system_prompt`). Expected delta: five tool lines in the core prompt layer. Review the diff is exactly those
-lines before commit.
-
-Full gate per `CLAUDE.md`: fmt, clippy, windows-gnu clippy, workspace build + bootstrap, workspace tests, deny,
-Python unittest + ruff.
 
 ## 9. Fan-out plan — 4 disjoint teams
 

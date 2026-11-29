@@ -25,11 +25,6 @@ mod self_match;
 mod sleep;
 mod sudo;
 
-#[cfg(test)]
-mod corpus_tests;
-#[cfg(test)]
-mod tests;
-
 /// What one rule decides about a script.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -87,27 +82,6 @@ pub(crate) fn judge(guard: GuardKind, check: &Check<'_>) -> Verdict {
         GuardKind::Sleep => verdict::<sleep::Sleep>(check),
         GuardKind::Grep => verdict::<grep::Grep>(check),
         GuardKind::Sed => verdict::<sed::Sed>(check),
-    }
-}
-
-/// One guard's verdict on `script` (its own model build).
-#[cfg(test)]
-pub(crate) fn check(
-    guard: GuardKind,
-    script: &Script<'_>,
-    context: &GuardContext,
-) -> Result<(), Refusal> {
-    let model = Model::build(script, context);
-    match judge(
-        guard,
-        &Check {
-            model: &model,
-            script,
-            context,
-        },
-    ) {
-        Verdict::Allow => Ok(()),
-        Verdict::Refuse(refusal) => Err(refusal),
     }
 }
 

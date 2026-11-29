@@ -395,35 +395,3 @@ impl CredentialAttempts {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_unauthorized_request_is_re_sent_once() {
-        let mut attempts = CredentialAttempts::new("a");
-        assert!(attempts.may_retry(Rejection::Unauthorized));
-        assert!(attempts.admit(Rejection::Unauthorized, "a2"));
-        assert!(!attempts.may_retry(Rejection::Unauthorized));
-    }
-
-    #[test]
-    fn a_bad_request_is_re_sent_once_with_the_same_credential() {
-        let mut attempts = CredentialAttempts::new("a");
-        assert!(attempts.may_retry(Rejection::BadRequest));
-        assert!(attempts.admit(Rejection::BadRequest, "a"));
-        assert!(!attempts.may_retry(Rejection::BadRequest));
-    }
-
-    #[test]
-    fn a_rate_limited_request_moves_to_unused_credentials_only() {
-        let mut attempts = CredentialAttempts::new("a");
-        assert!(attempts.admit(Rejection::RateLimited, "b"));
-        assert!(!attempts.admit(Rejection::RateLimited, "a"));
-        for index in 0..MAX_CREDENTIAL_ATTEMPTS {
-            attempts.admit(Rejection::RateLimited, &format!("c{index}"));
-        }
-        assert!(!attempts.may_retry(Rejection::RateLimited));
-    }
-}

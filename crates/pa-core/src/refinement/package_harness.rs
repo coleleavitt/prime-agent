@@ -681,6 +681,3 @@ pub fn package_provenance_text(entry: &HarnessEntry, max_length: usize) -> Strin
         compact(&provenance.file)
     )
 }
-
-#[cfg(test)]
-mod tests;

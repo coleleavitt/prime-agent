@@ -15,15 +15,11 @@
 //! where skill discovery finds it, the kernel bootstrap editable-installs it
 //! and binds it in every later session.
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pa_core::kernel::bootstrap::{
     PythonSkillPackageInstall,
-    PythonSkillPackageInstallResult,
     install_python_skill_package,
     installed_kernel_python,
 };
@@ -61,25 +57,6 @@ pub struct PublishRequest {
     pub exit_test: String,
 }
 
-/// The step a promotion runs under the installer's lock.
-pub type PromoteStep = Box<dyn FnOnce() -> anyhow::Result<()> + Send>;
-/// The future an installer returns.
-pub type InstallFuture =
-    Pin<Box<dyn Future<Output = anyhow::Result<PythonSkillPackageInstallResult>> + Send>>;
-/// Promote and install one accepted package: run the promotion step, then
-/// make the package importable. The default is the kernel-venv installer;
-/// tests substitute one that never touches the shared venv.
-pub type PackageInstaller =
-    Arc<dyn Fn(PythonSkillPackageInstall, PromoteStep) -> InstallFuture + Send + Sync>;
-
-/// The kernel-venv installer.
-#[must_use]
-pub fn kernel_venv_installer() -> PackageInstaller {
-    Arc::new(|request, promote_step| {
-        Box::pin(async move { install_python_skill_package(&request, promote_step).await })
-    })
-}
-
 /// Where a publish writes and what it runs with.
 #[derive(Clone)]
 pub struct PublishOptions {
@@ -95,7 +72,6 @@ pub struct PublishOptions {
     pub python: Option<PathBuf>,
     /// Import names already bound in this kernel; a publish may not shadow one.
     pub loaded_import_names: Vec<String>,
-    pub installer: PackageInstaller,
     pub timeout: Duration,
     pub session_id: Option<String>,
 }
@@ -110,7 +86,6 @@ impl PublishOptions {
             staging_dir: toolforge_dir(agent_dir).join("staging"),
             python: None,
             loaded_import_names: Vec::new(),
-            installer: kernel_venv_installer(),
             timeout: DEFAULT_GATE_TIMEOUT,
             session_id: None,
         }
@@ -388,12 +363,12 @@ async fn stage_gate_install(
     }
     let promote_from = attempt.staged.to_path_buf();
     let promote_to = attempt.target.to_path_buf();
-    let installed = (options.installer)(
-        PythonSkillPackageInstall {
+    let installed = install_python_skill_package(
+        &PythonSkillPackageInstall {
             package_path: attempt.target.to_path_buf(),
             import_name: attempt.import_name.to_string(),
         },
-        Box::new(move || Ok(promote(&promote_from, &promote_to)?)),
+        move || Ok(promote(&promote_from, &promote_to)?),
     )
     .await?;
     result.installed = installed.installed;

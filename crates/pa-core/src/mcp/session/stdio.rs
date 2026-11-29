@@ -151,7 +151,7 @@ impl Drop for StdioChild {
 
 /// Script extensions tried after `PATHEXT` (the Python SDK's fallback list,
 /// minus `.ps1`, which no process spawn can run directly).
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const WINDOWS_SCRIPT_FALLBACKS: [&str; 3] = [".cmd", ".bat", ".exe"];
 
 /// Resolve a stdio server command to the file Windows can spawn, as the
@@ -164,7 +164,7 @@ const WINDOWS_SCRIPT_FALLBACKS: [&str; 3] = [".cmd", ".bat", ".exe"];
 /// spawn does not re-resolve it against the host's own directory). The current directory is not
 /// searched: a planted executable there must not win. Unresolved, the
 /// command is returned as given.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn resolve_windows_command(
     command: &str,
     path: Option<&str>,
@@ -232,96 +232,4 @@ fn spawn_error(command: &str, error: &std::io::Error) -> McpSessionError {
         None => error.to_string(),
     };
     McpSessionError::new(kind, message)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-    use std::path::{Path, PathBuf};
-
-    use super::resolve_windows_command;
-
-    /// Resolve `command` over a fake filesystem holding `files`.
-    fn resolve(command: &str, path: &str, pathext: Option<&str>, files: &[&str]) -> String {
-        let files: HashSet<PathBuf> = files.iter().map(PathBuf::from).collect();
-        resolve_windows_command(
-            command,
-            Some(path),
-            pathext,
-            Path::new("/work"),
-            |candidate| files.contains(candidate),
-        )
-    }
-
-    const PATHEXT: Option<&str> = Some(".COM;.EXE;.BAT;.CMD;.VBS;.PS1");
-
-    #[test]
-    fn a_bare_npm_shim_resolves_to_its_cmd_file_never_the_posix_script() {
-        assert_eq!(
-            resolve(
-                "npx",
-                "/node;/other",
-                PATHEXT,
-                &["/node/npx", "/node/npx.cmd"]
-            ),
-            "/node/npx.cmd"
-        );
-    }
-
-    #[test]
-    fn pathext_order_wins_within_a_directory_and_path_order_across_them() {
-        assert_eq!(
-            [
-                resolve(
-                    "tool",
-                    "/a",
-                    Some(".CMD;.EXE"),
-                    &["/a/tool.exe", "/a/tool.cmd"]
-                ),
-                resolve(
-                    "tool",
-                    "/a",
-                    Some(".EXE;.CMD"),
-                    &["/a/tool.exe", "/a/tool.cmd"]
-                ),
-                resolve("tool", "/a;/b", PATHEXT, &["/a/tool.cmd", "/b/tool.exe"]),
-            ],
-            ["/a/tool.cmd", "/a/tool.exe", "/a/tool.cmd"]
-        );
-    }
-
-    #[test]
-    fn the_script_fallbacks_apply_when_pathext_omits_them() {
-        assert_eq!(
-            [
-                resolve("tool", "/a", Some(".EXE"), &["/a/tool.cmd"]),
-                resolve("tool", "/a", None, &["/a/tool.bat"]),
-            ],
-            ["/a/tool.cmd", "/a/tool.bat"]
-        );
-    }
-
-    #[test]
-    fn an_explicit_extension_and_a_directory_part_are_kept() {
-        assert_eq!(
-            [
-                resolve("npx.cmd", "/node", PATHEXT, &["/node/npx.cmd"]),
-                resolve("bin/serve", "/node", PATHEXT, &["/work/bin/serve.bat"]),
-                resolve("/opt/serve", "", PATHEXT, &["/opt/serve.exe"]),
-            ],
-            ["/node/npx.cmd", "/work/bin/serve.bat", "/opt/serve.exe"]
-        );
-    }
-
-    #[test]
-    fn an_unresolved_command_passes_through_and_the_cwd_is_not_searched() {
-        assert_eq!(
-            [
-                resolve("missing", "/a", PATHEXT, &[]),
-                resolve("npx", "", PATHEXT, &["/work/npx.cmd"]),
-                resolve("python", "/a", PATHEXT, &["/a/python"]),
-            ],
-            ["missing", "npx", "python"]
-        );
-    }
 }

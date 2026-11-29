@@ -63,15 +63,3 @@ None on disk. It reads the plugin directories and manifests; plugins write only 
 
 None.
 
-## Tests
-
-- `src/tests.rs`: one instance over the fixture component. It covers every export, the declared tool and command,
-  both host imports, the deadline, the memory cap, recovery after a trap, verdict composition, and project plugins
-  behind trust. `src/declared.rs` covers declaration checks, signatures and `/wasm` parsing.
-- `tests/session.rs`: the feature in a real session (a refused prompt, a refused tool, the tool announcement and
-  context row, `/wasm`, the held status), and over a real kernel a refused destructive `bash()`, an asked one the
-  test allows, the after-run notes on the cell's result, `plugin.list`, and `plugin.call` with schema validation.
-- `tests/example_plugin.rs`: the Rust example (`examples/plugins/command-guard`) loaded and exercised; it runs when
-  `PA_PLUGINS_EXAMPLE_WASM` names the built component (`examples/plugins/command-guard/check.sh`).
-- The fixture is hand-written against the canonical ABI (`tests/fixtures/fixture-plugin.core.wat`). `regenerate.sh`
-  wraps it into the component text the tests load, so no wasm toolchain is needed.

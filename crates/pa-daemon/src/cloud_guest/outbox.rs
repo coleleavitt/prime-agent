@@ -114,7 +114,6 @@ pub struct GuestEventOutbox {
     session_id: String,
     meta: OutboxMeta,
     events: Vec<CloudEvent>,
-    max_records: usize,
     max_event_bytes: usize,
 }
 
@@ -128,20 +127,6 @@ impl GuestEventOutbox {
     /// corrupt (digest, envelope, or sequence gap), or the repair write
     /// of a crash-truncated tail fails.
     pub fn open(directory: &Path, session_id: &str) -> Result<Self> {
-        Self::open_with_records(directory, session_id, DEFAULT_OUTBOX_RECORDS)
-    }
-
-    /// Same as [`open`](Self::open) with an explicit record cap (the
-    /// tests shrink the window; production wiring uses the TS constant).
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`open`](Self::open).
-    pub fn open_with_records(
-        directory: &Path,
-        session_id: &str,
-        max_records: usize,
-    ) -> Result<Self> {
         fs::create_dir_all(directory).with_context(|| format!("create {}", directory.display()))?;
         let mut outbox = Self {
             directory: directory.to_path_buf(),
@@ -153,7 +138,6 @@ impl GuestEventOutbox {
                 acked_sequence: 0,
             },
             events: Vec::new(),
-            max_records,
             max_event_bytes: pa_types::daemon::cloud::CLOUD_MAX_MESSAGE_BYTES,
         };
         outbox.load_meta()?;
@@ -177,16 +161,6 @@ impl GuestEventOutbox {
         }
     }
 
-    /// The acknowledged-cursor position.
-    #[must_use]
-    #[cfg(test)]
-    pub fn acknowledged_cursor(&self) -> CloudCursor {
-        CloudCursor {
-            generation: self.meta.generation,
-            sequence: self.meta.acked_sequence,
-        }
-    }
-
     /// Append one event durably: the sequence is assigned, the event is
     /// validated, canonicalized, size checked, written, and fsynced
     /// before it is returned. Only after this returns may a caller treat
@@ -197,10 +171,9 @@ impl GuestEventOutbox {
     /// Returns an error when the log is full (the TS stall), the event is
     /// invalid or over the frame bound, or the durable append fails.
     pub fn append(&mut self, input: GuestEventInput) -> Result<CloudEvent> {
-        if self.events.len() >= self.max_records {
+        if self.events.len() >= DEFAULT_OUTBOX_RECORDS {
             return Err(anyhow!(
-                "Cloud event outbox reached {} records",
-                self.max_records
+                "Cloud event outbox reached {DEFAULT_OUTBOX_RECORDS} records"
             ));
         }
         let event = input.compose(tail_sequence(&self.events) + 1);

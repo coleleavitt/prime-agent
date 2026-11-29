@@ -13,7 +13,6 @@ use serde_json::json;
 
 use super::session_cwd::SESSION_CWD_STATE_CUSTOM_TYPE;
 use super::{EventPump, SessionCore, emit_worker_event_with};
-use crate::engine::SessionEngine as _;
 use crate::worktree_host::{
     WORKTREE_SESSION_STATE_CUSTOM_TYPE,
     WorktreeSession,

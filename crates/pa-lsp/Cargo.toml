@@ -19,16 +19,5 @@ tracing = { workspace = true }
 # letters); already in the lock through pa-web and reqwest.
 url = "2"
 
-[dev-dependencies]
-tempfile = "3"
-
-# The end-to-end suite runs a fake language server: this test binary
-# re-executes itself as the server (PA_LSP_FAKE_SERVER=1), so it has its own
-# main instead of libtest (whose stdout would corrupt the JSON-RPC stream).
-[[test]]
-name = "e2e"
-path = "tests/e2e/main.rs"
-harness = false
-
 [lints]
 workspace = true

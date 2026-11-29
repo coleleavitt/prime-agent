@@ -7,10 +7,13 @@ description = "Anthropic subscription auth through the shared anthropic-rs accou
 
 [dependencies]
 # The shared store, its claimed refresh and the Claude Code link: the SDK the
-# opencode and pi plugins use through anthropic-napi (vendor/anthropic, pinned;
-# see vendor/anthropic/PRIME_AGENT_PATCH.md). `store` + `client` only: no
-# loopback login server, federation, keyring or device keys.
-anthropic = { path = "/home/cole/RustProjects/active/anthropic", default-features = false, features = ["store", "client"] }
+# opencode and pi plugins use through anthropic-napi. It is the private
+# anthropic-rs repo, expected as a sibling checkout next to `forks/`
+# (`<root>/active/anthropic`, this checkout at `<root>/forks/prime-agent`); a
+# git dependency is not possible (private repo, empty allow-git in deny.toml).
+# `store` + `client` only: no loopback login server, federation, keyring or
+# device keys.
+anthropic = { path = "../../../../active/anthropic", default-features = false, features = ["store", "client"] }
 pa-core = { path = "../pa-core" }
 # The provider request hooks (pa_ai::request_hooks): the store's token per
 # request and the 401 recovery.
@@ -35,12 +38,6 @@ tracing.workspace = true
 # The id of an imported login without an identity (`account-<8 hex>`, as
 # anthropic-napi names it).
 uuid = { version = "1", features = ["v4"] }
-
-[dev-dependencies]
-# The custody tests implement pa-core's `AuthStorageBackend`, whose methods
-# return `anyhow::Result`.
-anyhow.workspace = true
-tempfile = "3"
 
 [lints]
 workspace = true

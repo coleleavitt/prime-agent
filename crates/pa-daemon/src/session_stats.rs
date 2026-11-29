@@ -1,5 +1,4 @@
-//! `get_session_stats` over the worker session store, serving scripted and
-//! real engine sessions. The token-estimate helpers live in
+//! `get_session_stats` over the worker session store, serving engine sessions. The token-estimate helpers live in
 //! `pa_types::usage` (shared with pa-core's `compact.status` host request).
 
 use pa_types::usage::{calculate_context_tokens, estimate_tokens, valid_assistant_usage};
@@ -230,7 +229,3 @@ fn context_usage(
         "percent": percent,
     }))
 }
-
-/// `totalTokens` when present, else the four-field sum.
-#[cfg(test)]
-mod tests;

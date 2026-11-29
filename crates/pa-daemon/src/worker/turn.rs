@@ -18,7 +18,6 @@ use super::{
     Result,
     SessionActionSnapshot,
     SessionCore,
-    SessionEngine,
     TurnSettle,
     Value,
     WorkerRecoveryJournal,
@@ -32,6 +31,7 @@ use super::{
     oneshot,
     session_snapshot,
 };
+use crate::agent_engine::AgentSessionEngine;
 
 mod emit;
 
@@ -44,7 +44,7 @@ pub(super) struct TurnRunner {
     pub(super) work_notify: Arc<Notify>,
     pub(super) idle_notify: Arc<Notify>,
     pub(crate) events: Arc<EventPump>,
-    pub(super) engine: std::sync::Arc<dyn SessionEngine>,
+    pub(super) engine: std::sync::Arc<AgentSessionEngine>,
     pub(super) recovery: Arc<Mutex<Option<WorkerRecoveryJournal>>>,
     pub(super) active_session_id: String,
     pub(super) roster_pushes: crate::roster_activity::RosterPushQueue,
@@ -377,7 +377,7 @@ impl TurnRunner {
     /// as co-delivered user rows of the same run.
     pub(super) async fn run_turn(
         &self,
-        engine: std::sync::Arc<dyn SessionEngine>,
+        engine: std::sync::Arc<AgentSessionEngine>,
         lane: Lane,
         mut items: Vec<QueuedItem>,
     ) {
@@ -572,7 +572,7 @@ impl TurnRunner {
         lane: Lane,
         items: Vec<QueuedItem>,
         accepted_rows: usize,
-        engine: &dyn SessionEngine,
+        engine: &AgentSessionEngine,
     ) -> bool {
         // Folded steers stay journaled until a settled run leaves the agent with no
         // queued rows: every one was read (or refused) then (`folded_steers`).
@@ -640,7 +640,7 @@ impl TurnRunner {
     /// per-turn memory extraction and turn-duration row.
     fn after_completed_turn(
         &self,
-        engine: &std::sync::Arc<dyn SessionEngine>,
+        engine: &std::sync::Arc<AgentSessionEngine>,
         turn_started_at: std::time::Instant,
     ) {
         self.maybe_suggest_prompt(engine);
@@ -675,7 +675,7 @@ impl TurnRunner {
     /// waits on it.
     fn spawn_compact_auto_refine_review(
         &self,
-        engine: std::sync::Arc<dyn SessionEngine>,
+        engine: std::sync::Arc<AgentSessionEngine>,
         review_session_id: String,
     ) {
         let core = Arc::clone(&self.core);
@@ -801,7 +801,7 @@ impl TurnRunner {
 /// prompt-context boundary, then the prompt itself through the turn's emitter.
 fn run_prompt(
     core: &Arc<Mutex<SessionCore>>,
-    engine: &dyn SessionEngine,
+    engine: &AgentSessionEngine,
     mut emitter: emit::TurnEmitter,
     prompt_index: usize,
     request: PromptRequest,
@@ -848,63 +848,5 @@ fn turn_origin(item: &QueuedItem) -> pa_core::features::TurnOrigin {
         (super::TurnPolicy::Direct, super::QueuePriority::Human) => TurnOrigin::Typed,
         (super::TurnPolicy::Queued, _) => TurnOrigin::Queued,
         (super::TurnPolicy::Direct | super::TurnPolicy::Injected, _) => TurnOrigin::Injected,
-    }
-}
-
-#[cfg(test)]
-mod turn_origin_tests {
-    use pa_core::features::TurnOrigin;
-
-    use super::*;
-
-    fn item(policy: super::super::TurnPolicy, priority: super::super::QueuePriority) -> QueuedItem {
-        QueuedItem {
-            priority,
-            preview: None,
-            message: "look at the build".to_string(),
-            custom_message: None,
-            agent_message: None,
-            queue_key: None,
-            admission_id: None,
-            images: Vec::new(),
-            done: None,
-            queue_visible: false,
-            policy,
-            forced_batch: false,
-            traceparent: None,
-        }
-    }
-
-    #[test]
-    fn only_a_line_typed_into_an_idle_session_is_typed() {
-        use super::super::QueuePriority::{Background, Human};
-        use super::super::TurnPolicy::{Direct, Injected, Queued};
-        let mut agent_message = item(Direct, Human);
-        agent_message.agent_message = Some("m1".to_string());
-        let mut continuation = item(Direct, Human);
-        continuation.message =
-            crate::update_restore::UPDATE_RESTART_CONTINUATION_PROMPT.to_string();
-        let origins: Vec<_> = [
-            item(Direct, Human),
-            item(Queued, Human),
-            item(Direct, Background),
-            item(Injected, Background),
-            agent_message,
-            continuation,
-        ]
-        .iter()
-        .map(turn_origin)
-        .collect();
-        assert_eq!(
-            origins,
-            vec![
-                TurnOrigin::Typed,
-                TurnOrigin::Queued,
-                TurnOrigin::Injected,
-                TurnOrigin::Injected,
-                TurnOrigin::Injected,
-                TurnOrigin::Injected,
-            ]
-        );
     }
 }

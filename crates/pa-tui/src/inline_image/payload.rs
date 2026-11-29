@@ -52,17 +52,6 @@ pub(crate) enum KittyPayloadState {
     Unavailable,
 }
 
-/// Where the painter reads image bytes from. The process implementation is
-/// [`GlobalSource`]; tests substitute fixed payloads. Implementations must
-/// return immediately: they run on the paint path.
-pub(crate) trait PayloadSource {
-    /// iTerm2's base64 file bytes for the image (`None` while a transcode
-    /// runs, or for an unknown image).
-    fn file(&self, key: u64) -> Option<Arc<str>>;
-    /// kitty's payload for the image.
-    fn kitty(&self, key: u64) -> KittyPayloadState;
-}
-
 struct Registered {
     data: Weak<str>,
     mime_type: String,
@@ -179,8 +168,10 @@ impl GlobalSource {
     }
 }
 
-impl PayloadSource for GlobalSource {
-    fn file(&self, key: u64) -> Option<Arc<str>> {
+impl GlobalSource {
+    /// iTerm2's base64 file bytes for the image (`None` while a transcode
+    /// runs, or for an unknown image). Returns immediately: it runs on the paint path.
+    pub(crate) fn file(key: u64) -> Option<Arc<str>> {
         let (data, mime_type) = Self::registered(key)?;
         if mime_type != "image/webp" {
             return Some(data);
@@ -191,7 +182,8 @@ impl PayloadSource for GlobalSource {
         }
     }
 
-    fn kitty(&self, key: u64) -> KittyPayloadState {
+    /// kitty's payload for the image.
+    pub(crate) fn kitty(key: u64) -> KittyPayloadState {
         let Some((data, mime_type)) = Self::registered(key) else {
             return KittyPayloadState::Unavailable;
         };

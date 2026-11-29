@@ -146,17 +146,6 @@ fn push_rows(out: &mut Vec<Block>, sep_blank: bool, rows: Vec<ArtRow>) {
 /// paragraph ends there: the next block starts after a blank line, so following text never
 /// joins the last row. Anything else passes through untouched.
 pub(super) fn apply(blocks: Vec<Block>, width: usize, style: &MarkdownStyle) -> Vec<Block> {
-    apply_with(blocks, width, style, &crate::mermaid::layout)
-}
-
-/// [`apply`] with the fences laid out by `layout` (source, width, streaming; tests replay
-/// recorded layouts).
-pub(super) fn apply_with(
-    blocks: Vec<Block>,
-    width: usize,
-    style: &MarkdownStyle,
-    layout: &dyn Fn(&str, usize, bool) -> Layout,
-) -> Vec<Block> {
     let Some(render) = style.mermaid else {
         return blocks;
     };
@@ -174,7 +163,7 @@ pub(super) fn apply_with(
             out.push(block);
             continue;
         };
-        let shown = layout(&source, width, streaming);
+        let shown = crate::mermaid::layout(&source, width, streaming);
         if !streaming {
             crate::diagram::settled(&source, Outcome::of(&shown));
         }

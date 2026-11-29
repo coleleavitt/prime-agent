@@ -17,8 +17,5 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["system", "fs"] }
 
-[dev-dependencies]
-tempfile = "3"
-
 [lints]
 workspace = true

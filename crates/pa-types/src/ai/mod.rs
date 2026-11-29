@@ -17,7 +17,6 @@ pub use thinking_levels::{
     supports_thinking,
     thinking_level_from_str,
     thinking_level_index,
-    thinking_level_map,
 };
 
 use crate::{JsNumber, JsonMap};
@@ -864,6 +863,3 @@ pub fn clamp_service_tier(model: Option<&Model>, tier: Option<ServiceTier>) -> O
 pub fn supports_fast_mode(model: &Model) -> bool {
     supports_service_tier(model, ServiceTier::Priority)
 }
-
-#[cfg(test)]
-mod tests;

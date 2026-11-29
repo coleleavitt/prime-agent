@@ -128,13 +128,6 @@ impl KeepAlive {
         }
     }
 
-    /// Claim `version` from here on, below the floor too (goldens recorded
-    /// at an older version).
-    #[cfg(test)]
-    pub(crate) fn pin_version(&self, version: &str) {
-        *self.version.lock_or_recover() = ClaudeCodeVersionTracker::with_floor(version);
-    }
-
     /// Read the live version once per process, on the caller's thread;
     /// concurrent callers wait for the one read.
     pub(crate) fn read_version_once(&self) {
@@ -387,6 +380,3 @@ fn log_rotation(
         "the keep-alive refreshed a shared store login"
     );
 }
-
-#[cfg(test)]
-mod tests;

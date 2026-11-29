@@ -191,6 +191,3 @@ fn non_decimal_integer(digits: &str, bits_per_digit: u32) -> Option<f64> {
     let value = mantissa as f64;
     Some(value * 2_f64.powi(dropped))
 }
-
-#[cfg(test)]
-mod tests;

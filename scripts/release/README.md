@@ -8,8 +8,7 @@ payload locally; the Makefile targets drive them:
   `verify_decoders.py` and `verify_release.py` for the host target.
 - `make package`: the same staged layout through `scripts/package_release.py`.
 - `make catalog-assets-gates`, `make fold-gates`, `make legacy-upgrade-gates`:
-  the scripts' own contract tests.
+  the scripts' own contract gates.
 
 `assemble_source.py` builds the source tarball the Homebrew formula
-(`packaging/homebrew/`) builds from. `test_legacy_upgrade.py` runs old
-installers against a payload by hand (see its usage text).
+(`packaging/homebrew/`) builds from.

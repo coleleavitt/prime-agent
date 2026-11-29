@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::{InstructionsDir, Session};
+use super::{InstructionsDir, SETTLE_MAX, SETTLE_POLL, Session};
 use crate::element::{Element, Observation, Pair, Rect, flatten};
 use crate::error::{
     ComputerUseError,
@@ -444,13 +444,12 @@ impl<P: Platform> Session<P> {
     /// window's fingerprint until two consecutive reads agree, the read
     /// fails, or the cap passes.
     pub(crate) fn settle(&self, target: Target) {
-        let timing = self.context.timing;
-        let deadline = Instant::now() + timing.settle_max;
-        let Some(mut previous) = self.platform.window_fingerprint(target, timing.settle_max) else {
+        let deadline = Instant::now() + SETTLE_MAX;
+        let Some(mut previous) = self.platform.window_fingerprint(target, SETTLE_MAX) else {
             return;
         };
         while Instant::now() < deadline {
-            std::thread::sleep(timing.settle_poll);
+            std::thread::sleep(SETTLE_POLL);
             let budget = deadline
                 .saturating_duration_since(Instant::now())
                 .max(Duration::from_millis(50));

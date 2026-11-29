@@ -216,13 +216,9 @@ impl AgentSessionEngine {
             .map_or_else(|| model.clone(), |route| route.target.model);
         // One registry for the turn's preflight, failover chain and
         // fallback chain (each used to build its own, re-reading
-        // models.json and auth.json); faux-script sessions use none.
-        let mut turn_registry = self
-            .config
-            .faux_script
-            .is_none()
-            .then(|| self.session_model_registry());
-        if let Err(error) = self.preflight_auth(&preflight_model, turn_registry.as_mut()) {
+        // models.json and auth.json).
+        let mut turn_registry = self.session_model_registry();
+        if let Err(error) = self.preflight_auth(&preflight_model, &mut turn_registry) {
             return TurnResult::Error {
                 error,
                 assistant: None,
@@ -261,11 +257,11 @@ impl AgentSessionEngine {
         // image model (a fallback could not see the images).
         let routed_model = self.armed_image_route().map(|route| route.target.model);
         let serving_model = routed_model.as_ref().unwrap_or(&model);
-        let candidates = self.failover_candidates(serving_model, turn_registry.as_ref());
+        let candidates = self.failover_candidates(serving_model, &turn_registry);
         let fallback_models = if routed_model.is_some() {
             Vec::new()
         } else {
-            self.fallback_models(&model, turn_registry.as_ref())
+            self.fallback_models(&model, &turn_registry)
         };
         drop(turn_registry);
         let overflow_window = serving_model.context_window;
@@ -434,12 +430,8 @@ impl AgentSessionEngine {
     fn preflight_auth(
         &self,
         preflight_model: &pa_types::ai::Model,
-        registry: Option<&mut pa_core::models::ModelRegistry>,
+        registry: &mut pa_core::models::ModelRegistry,
     ) -> Result<(), String> {
-        let Some(registry) = registry else {
-            // Faux-script sessions have no registry and no preflight.
-            return Ok(());
-        };
         // A broken prime CLI directory context (a malformed
         // `.prime/context.json`, or one naming a missing saved context)
         // fails a Prime Inference run instead of billing the stored team,

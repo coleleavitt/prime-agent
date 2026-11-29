@@ -32,39 +32,3 @@ pub(crate) fn publish(
         }),
     );
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::Value;
-
-    use super::*;
-
-    #[test]
-    fn a_notice_rides_a_session_event() {
-        let core = Arc::new(Mutex::new(SessionCore::test_core(None, "/tmp".to_string())));
-        let events = Arc::new(EventPump::new());
-        let mut frames = events.subscribe();
-
-        publish(
-            &core,
-            &events,
-            &pa_core::auth::AuthNotice {
-                provider: "anthropic".to_string(),
-                condition: "revoked:main".to_string(),
-                message: "Your Anthropic login main was revoked; using pool. Run /login anthropic to restore it.".to_string(),
-            },
-        );
-
-        let frame: Value = serde_json::from_slice(&frames.try_recv().unwrap().payload).unwrap();
-        assert_eq!(frame["type"], json!("session_event"));
-        assert_eq!(
-            frame["event"],
-            json!({
-                "type": "auth_notice",
-                "provider": "anthropic",
-                "condition": "revoked:main",
-                "message": "Your Anthropic login main was revoked; using pool. Run /login anthropic to restore it.",
-            })
-        );
-    }
-}

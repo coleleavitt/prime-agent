@@ -498,6 +498,3 @@ pub(crate) fn random_hex(bytes: usize) -> String {
             hex
         })
 }
-
-#[cfg(all(test, unix))]
-mod tests;

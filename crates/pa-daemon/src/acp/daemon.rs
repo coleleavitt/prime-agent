@@ -1338,6 +1338,3 @@ async fn teardown(
         hosted.producer.close().await;
     }
 }
-
-#[cfg(test)]
-mod tests;

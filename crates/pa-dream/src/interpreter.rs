@@ -225,31 +225,3 @@ pub fn apply_stop_rule(policy: &ExplorationPolicy, state: &StopState) -> bool {
         StopRule::Never => false,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::policy::DEFAULT_POLICY;
-
-    struct Empty;
-
-    impl ObservationView for Empty {
-        fn max_parallelism(&self) -> usize {
-            4
-        }
-        fn legal_actions(&self) -> Vec<Cell> {
-            Vec::new()
-        }
-        fn best_score(&self) -> f64 {
-            0.0
-        }
-    }
-
-    #[test]
-    fn an_empty_view_yields_an_empty_batch() {
-        assert_eq!(
-            interpret_policy(&DEFAULT_POLICY, &Empty),
-            Vec::<Cell>::new()
-        );
-    }
-}

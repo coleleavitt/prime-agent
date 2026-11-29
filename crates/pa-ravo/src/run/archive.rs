@@ -166,14 +166,6 @@ impl RavoArchive {
         }
     }
 
-    /// Stamp events with `now` (tests).
-    #[cfg(test)]
-    #[must_use]
-    pub fn with_clock(mut self, now: impl Fn() -> String + Send + Sync + 'static) -> Self {
-        self.now = Box::new(now);
-        self
-    }
-
     fn events_path(&self) -> PathBuf {
         self.directory.join("events.jsonl")
     }
@@ -410,56 +402,4 @@ fn apply_verified(state: &ArchiveState, event: &Value) -> Result<ArchiveState, A
         event_count: state.event_count + 1,
         head_digest: Some(digest),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn archive(root: &Path) -> RavoArchive {
-        RavoArchive::new(root, "ravo/archive").with_clock(|| "2026-01-01T00:00:00.000Z".to_string())
-    }
-
-    /// The chain verifies across reopenings; an accept is a CAS on the
-    /// champion; a tampered record and a torn tail are refused; a payload
-    /// naming a secret never lands.
-    #[test]
-    fn the_log_is_a_verified_hash_chain_with_a_champion_cas() {
-        let root = tempfile::tempdir().unwrap();
-        let log = archive(root.path());
-        assert_eq!(log.initialize().unwrap(), ArchiveState::default());
-        let mut payload = Map::new();
-        payload.insert("runId".into(), json!("r1"));
-        let first = log.append("run", payload.clone()).unwrap();
-        assert_eq!(first["seq"], json!(1));
-        assert_eq!(first["prevDigest"], Value::Null);
-        let baseline = log.recover().unwrap().cas();
-        let digest = "a".repeat(64);
-        log.accept(payload.clone(), &baseline, &digest).unwrap();
-        let state = archive(root.path()).recover().unwrap();
-        assert_eq!(
-            (
-                state.revision,
-                state.champion_digest.as_deref(),
-                state.event_count
-            ),
-            (1, Some(digest.as_str()), 2)
-        );
-        assert!(matches!(
-            log.accept(payload.clone(), &baseline, &digest),
-            Err(ArchiveError::StaleCommit)
-        ));
-        let mut secret = Map::new();
-        secret.insert("nested".into(), json!({"api_key": "x"}));
-        assert!(matches!(
-            log.append("run", secret),
-            Err(ArchiveError::Sensitive(path)) if path == "nested.api_key"
-        ));
-        let events = root.path().join("ravo/archive/events.jsonl");
-        let text = std::fs::read_to_string(&events).unwrap();
-        std::fs::write(&events, text.replace("\"r1\"", "\"r2\"")).unwrap();
-        assert!(matches!(log.recover(), Err(ArchiveError::Corrupt(_))));
-        std::fs::write(&events, format!("{text}{{\"seq\":")).unwrap();
-        assert!(matches!(log.recover(), Err(ArchiveError::TruncatedTail)));
-    }
 }

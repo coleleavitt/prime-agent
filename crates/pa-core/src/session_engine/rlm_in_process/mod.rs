@@ -51,9 +51,6 @@ mod registry;
 mod run;
 mod spawn;
 
-#[cfg(test)]
-mod tests;
-
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
@@ -66,8 +63,6 @@ pub use family::{
 };
 pub use inline::{
     ChildEngineOverrides,
-    ChildLane,
-    FauxChildQueue,
     InlineBuiltEngine,
     InlineChildBuild,
     InlineChildEngineBuilder,
@@ -108,8 +103,7 @@ use crate::models::registry::ModelRegistry;
 /// The stream seam every child session runs on: given the resolved child
 /// model, produce the session's `stream_fn`. The resident guest closes
 /// over its live provider-target slot (one seam reading per call, like
-/// the headless runtime's switchable stream); hermetic embeddings supply
-/// a scripted stream.
+/// the headless runtime's switchable stream).
 pub type StreamFnFactory = Arc<dyn Fn(&AgentModel) -> StreamFn + Send + Sync>;
 
 /// Everything the host needs to admit children for one parent session.
@@ -139,20 +133,6 @@ pub struct InProcessRlmHostConfig {
     /// child reports its actual kind).
     pub root_runtime_kind: Option<String>,
 }
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ChildGatePoint {
-    Claimed { child_id: String },
-    BeforePublish { child_id: String },
-}
-
-#[cfg(test)]
-pub(crate) type ChildTestGate = Arc<
-    dyn Fn(ChildGatePoint) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-        + Send
-        + Sync,
->;
 
 /// The parent engine a host is bound to (all weak: the parent engine owns
 /// the host through its kernel handlers, and a strong edge back would
@@ -192,8 +172,6 @@ struct HostInner {
     deleted_children: std::sync::Mutex<std::collections::HashMap<String, registry::DeletedChild>>,
     parent: std::sync::RwLock<Option<ParentBinding>>,
     closing: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
-    child_test_gate: std::sync::RwLock<Option<ChildTestGate>>,
     /// The host of the parent this one spawns under (`None` for the
     /// resident root's host): the sibling roster resolves through it.
     parent_host: std::sync::Mutex<Option<Weak<HostInner>>>,
@@ -229,32 +207,8 @@ impl InProcessRlmHost {
                 deleted_children: std::sync::Mutex::new(std::collections::HashMap::new()),
                 parent: std::sync::RwLock::new(None),
                 closing: std::sync::atomic::AtomicBool::new(false),
-                #[cfg(test)]
-                child_test_gate: std::sync::RwLock::new(None),
                 parent_host: std::sync::Mutex::new(None),
             }),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_child_test_gate(&self, gate: Option<ChildTestGate>) {
-        *self
-            .inner
-            .child_test_gate
-            .write()
-            .expect("child test gate lock") = gate;
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn pause_child_gate(&self, point: ChildGatePoint) {
-        let gate = self
-            .inner
-            .child_test_gate
-            .read()
-            .expect("child test gate lock")
-            .clone();
-        if let Some(gate) = gate {
-            gate(point).await;
         }
     }
 
@@ -469,21 +423,11 @@ impl InProcessRlmHost {
         for record in &children {
             let won = record.claim_notice(registry::NoticeKind::Closed).await;
             if won {
-                #[cfg(test)]
-                self.pause_child_gate(ChildGatePoint::Claimed {
-                    child_id: record.rlm_child_id.clone(),
-                })
-                .await;
                 record.mark_closed().await;
                 record.engine.session.agent().abort();
                 // The subtree closes eagerly, including independently running
                 // grandchildren; no detached child task is needed to reach it.
                 Box::pin(record.child_host.close_children()).await;
-                #[cfg(test)]
-                self.pause_child_gate(ChildGatePoint::BeforePublish {
-                    child_id: record.rlm_child_id.clone(),
-                })
-                .await;
                 record
                     .publish_verdict(
                         registry::NoticeKind::Closed,

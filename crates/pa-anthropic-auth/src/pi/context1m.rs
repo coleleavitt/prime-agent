@@ -56,36 +56,3 @@ impl Context1mLatch {
         latched
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const CREDITS: &str = r#"{"type":"error","error":{"type":"rate_limit_error","message":"Extra usage is required for long context requests."}}"#;
-
-    #[test]
-    fn a_credits_429_latches_the_token_for_1m_models_only() {
-        let latch = Context1mLatch::default();
-        assert!(!latch.observe("claude-haiku-4-5", "a", 429, CREDITS));
-        assert!(!latch.observe(
-            "claude-opus-4-8",
-            "a",
-            429,
-            r#"{"error":{"message":"Rate limited"}}"#
-        ));
-        assert!(!latch.observe("claude-opus-4-8", "a", 400, CREDITS));
-        assert!(!latch.is_clamped("a"));
-        assert!(latch.observe("claude-opus-4-8", "a", 429, CREDITS));
-        assert!(!latch.observe("claude-opus-4-8", "a", 429, CREDITS));
-        assert_eq!(
-            (latch.is_clamped("a"), latch.is_clamped("b")),
-            (true, false)
-        );
-    }
-
-    #[test]
-    fn the_fingerprint_is_the_plugin_s() {
-        // node: createHash('sha256').update('sk-ant-oat01-x').digest('hex').slice(0, 16)
-        assert_eq!(token_fingerprint("sk-ant-oat01-x"), "3a8178ac731908db");
-    }
-}

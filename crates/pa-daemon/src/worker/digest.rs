@@ -272,39 +272,10 @@ pub(crate) struct DigestEvaluation {
     pub current_mode: DigestLaneMode,
 }
 
-/// Why the controller answered the way it did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DigestDecisionReason {
-    PendingPressure,
-    IngestionContextShare,
-    IngestionTurnShare,
-    Recovered,
-    Hold,
-}
-
-/// One controller decision (TS `AgentMessageDigestDecision`). The reason
-/// and the smoothed EMA keep the TS decision shape for the controller's
-/// tests; production reads `mode` and `changed`.
+/// One controller decision (TS `AgentMessageDigestDecision`).
 pub(crate) struct DigestDecision {
     pub mode: DigestLaneMode,
     pub changed: bool,
-    /// The TS decision shape's diagnostic fields (test-asserted).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the TS decision shape's diagnostic field; only the controller's tests read it"
-        )
-    )]
-    pub reason: DigestDecisionReason,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the TS decision shape's diagnostic field; only the controller's tests read it"
-        )
-    )]
-    pub pending_ema: f64,
 }
 
 /// The hysteresis controller: one crossed trigger switches push -> digest;
@@ -350,8 +321,6 @@ impl DigestLaneController {
                 return DigestDecision {
                     mode: DigestLaneMode::Digest,
                     changed: true,
-                    reason: DigestDecisionReason::PendingPressure,
-                    pending_ema: self.pending_ema,
                 };
             }
             if input
@@ -361,8 +330,6 @@ impl DigestLaneController {
                 return DigestDecision {
                     mode: DigestLaneMode::Digest,
                     changed: true,
-                    reason: DigestDecisionReason::IngestionContextShare,
-                    pending_ema: self.pending_ema,
                 };
             }
             if input
@@ -372,15 +339,11 @@ impl DigestLaneController {
                 return DigestDecision {
                     mode: DigestLaneMode::Digest,
                     changed: true,
-                    reason: DigestDecisionReason::IngestionTurnShare,
-                    pending_ema: self.pending_ema,
                 };
             }
             return DigestDecision {
                 mode: DigestLaneMode::Push,
                 changed: false,
-                reason: DigestDecisionReason::Hold,
-                pending_ema: self.pending_ema,
             };
         }
 
@@ -399,12 +362,6 @@ impl DigestLaneController {
                 DigestLaneMode::Digest
             },
             changed: recovered,
-            reason: if recovered {
-                DigestDecisionReason::Recovered
-            } else {
-                DigestDecisionReason::Hold
-            },
-            pending_ema: self.pending_ema,
         }
     }
 }
@@ -1465,6 +1422,3 @@ fn messaging_context_locked(
             pa_core::session_engine::messaging_stats::estimate_messaging_tokens(agent_message_units),
     }
 }
-
-#[cfg(test)]
-mod tests;

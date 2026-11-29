@@ -5,8 +5,8 @@
 //! [`crate::launch`]) never reaches the hook: the exec'd launcher confines
 //! itself through the safe `restrict_self` and `apply_filter` calls, and
 //! the spawn is a `posix_spawn` instead of a fork of the host. The hook
-//! remains for library hosts with no launcher binary (test binaries of
-//! other crates): `landlock::RulesetCreated::restrict_self` confines the
+//! remains for library hosts with no launcher binary (library
+//! embedders): `landlock::RulesetCreated::restrict_self` confines the
 //! *calling* process, so without a fresh process image to call it in, the
 //! only place is between fork and exec, and
 //! `std::os::unix::process::CommandExt` offers no confinement hook other

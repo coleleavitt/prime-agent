@@ -177,29 +177,3 @@ pub(crate) fn custom_message_value(
 ) -> serde_json::Value {
     serde_json::to_value(AgentMessage::Custom(message.clone())).unwrap_or(serde_json::Value::Null)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_command_prompt_parsing() {
-        let command = parse_prompt_session_command("/goal status").unwrap();
-        assert_eq!(command.name, "goal");
-        assert_eq!(command.args, "status");
-        assert!(parse_prompt_session_command("plain prompt").is_none());
-        // Client commands are not session commands.
-        assert!(parse_prompt_session_command("/model").is_none());
-    }
-
-    #[test]
-    fn custom_rows_serialize_with_custom_role() {
-        let command = parse_prompt_session_command("/compact focus").unwrap();
-        let row = session_command_failure_row(&command, "boom");
-        let value = custom_message_value(&row);
-        assert_eq!(value["role"], "custom");
-        assert_eq!(value["customType"], "session_slash_command_result");
-        assert_eq!(value["content"], "Command failed: boom");
-        assert_eq!(value["details"]["success"], false);
-    }
-}

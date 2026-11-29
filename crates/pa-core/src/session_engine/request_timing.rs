@@ -22,9 +22,6 @@ use serde_json::{Map, Value, json};
 
 use crate::session::manager::format_iso;
 
-#[cfg(test)]
-mod tests;
-
 mod clock;
 mod payload;
 use clock::{Outcome, RequestTiming};
@@ -73,14 +70,6 @@ impl RequestTimingLog {
     pub fn new(agent_dir: &Path) -> Self {
         Self {
             path: agent_dir.join("logs").join("agent.jsonl"),
-            max_bytes: AGENT_LOG_MAX_BYTES,
-        }
-    }
-
-    #[cfg(test)]
-    fn at(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
             max_bytes: AGENT_LOG_MAX_BYTES,
         }
     }

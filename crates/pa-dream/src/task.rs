@@ -4,8 +4,8 @@
 //! root artifact, perturbs a parent into a child, and scores an artifact by
 //! INDEPENDENTLY recomputing validity. A rollout over such a task spends zero
 //! model tokens and touches no network. The rollout drivers hold tasks as
-//! [`DynTask`] trait objects with type-erased [`Artifact`]s, so a test or a
-//! later in-session caller can bring its own task.
+//! [`DynTask`] trait objects with type-erased [`Artifact`]s, so a later
+//! in-session caller can bring its own task.
 
 use std::any::Any;
 

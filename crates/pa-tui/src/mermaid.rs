@@ -23,6 +23,4 @@ mod policy;
 mod render;
 
 pub(crate) use policy::{Layout, Notice, NoticeLevel, layout};
-#[cfg(test)]
-pub(crate) use render::Art;
 pub(crate) use render::{ArtSpan, Role};

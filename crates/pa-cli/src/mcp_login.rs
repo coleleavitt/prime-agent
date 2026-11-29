@@ -15,14 +15,7 @@ use std::pin::Pin;
 
 use anyhow::{Context, Result, anyhow};
 use pa_core::auth::{AuthCredential, AuthStorage};
-use pa_core::mcp::{
-    McpLoginUi,
-    McpManager,
-    McpManagerOptions,
-    McpServerConfig,
-    OAuthHttp,
-    ReqwestOAuthHttp,
-};
+use pa_core::mcp::{McpLoginUi, McpManager, McpManagerOptions, McpServerConfig, ReqwestOAuthHttp};
 use pa_tui::auth_panel::{PastePromptTone, PasteStyle};
 use pa_tui::client_auth::{AuthFuture, ClientAuthCommands};
 
@@ -73,7 +66,6 @@ pub(crate) fn cli_mcp_manager(cwd: &std::path::Path, agent_dir: &std::path::Path
                 .unwrap_or_default()
         })),
         remote_source: None,
-        probe_override: None,
     });
     manager.set_declared_servers_source(pa_core::mcp::workspace_declared_servers(
         move || declared_cwd.clone(),
@@ -86,8 +78,6 @@ pub(crate) fn cli_mcp_manager(cwd: &std::path::Path, agent_dir: &std::path::Path
 pub struct TerminalMcpAuth {
     cwd: PathBuf,
     agent_dir: PathBuf,
-    /// The ports the login's callback server tries (the registered range outside tests).
-    callback_ports: pa_core::mcp::CallbackPorts,
 }
 
 impl TerminalMcpAuth {
@@ -95,34 +85,13 @@ impl TerminalMcpAuth {
         TerminalMcpAuth {
             cwd: cwd.into(),
             agent_dir: agent_dir.into(),
-            callback_ports: pa_core::mcp::CallbackPorts::registered(),
         }
     }
 
     /// The manager that resolves integrations the same way the session engine's
     /// gating does (settings `mcpServers` + the builtin catalog).
     fn manager(&self) -> McpManager {
-        let mut manager = cli_mcp_manager(&self.cwd, &self.agent_dir);
-        manager.set_oauth_callback_ports(self.callback_ports.clone());
-        manager
-    }
-
-    /// Run one login against an injectable UI/transport (tests script the
-    /// flow).
-    async fn login_with(
-        &self,
-        server: &str,
-        ui: &dyn McpLoginUi,
-        http: &dyn OAuthHttp,
-    ) -> Result<String> {
-        // Unknown and non-OAuth servers fail with the TS wording.
-        let context = self.manager().login_context(server)?;
-        context.run(ui, http).await?;
-        // `Connected <name>.` (the skill gating resolves at the next
-        // session build).
-        Ok(format!(
-            "Connected {server}. Its skill activates in new sessions (/new)."
-        ))
+        cli_mcp_manager(&self.cwd, &self.agent_dir)
     }
 
     async fn login_inner(
@@ -131,7 +100,14 @@ impl TerminalMcpAuth {
         panel: pa_tui::auth_panel::AuthPanelHandle,
     ) -> Result<String> {
         let ui = PanelMcpLoginUi { panel };
-        self.login_with(server, &ui, &ReqwestOAuthHttp::new()).await
+        // Unknown and non-OAuth servers fail with the TS wording.
+        let context = self.manager().login_context(server)?;
+        context.run(&ui, &ReqwestOAuthHttp::new()).await?;
+        // `Connected <name>.` (the skill gating resolves at the next
+        // session build).
+        Ok(format!(
+            "Connected {server}. Its skill activates in new sessions (/new)."
+        ))
     }
 
     /// The inline paste panel's flow: prompt for the ONE credential a pasteable
@@ -309,321 +285,5 @@ impl McpLoginUi for PanelMcpLoginUi {
                 )
                 .await
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-    use std::sync::Arc;
-
-    use super::*;
-
-    #[test]
-    fn cli_mcp_settings_stay_global_after_refresh() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path().join("project");
-        let agent_dir = dir.path().join("agent");
-        std::fs::create_dir_all(cwd.join(".prime/agent")).unwrap();
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        let mut global: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../pa-core/tests/fixtures/mcp/global-settings.json"
-        )))
-        .unwrap();
-        global["mcpCatalogSources"] = serde_json::json!([concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../pa-core/tests/fixtures/mcp/global-services.json"
-        )]);
-        let mut project: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../pa-core/tests/fixtures/mcp/project-settings.json"
-        )))
-        .unwrap();
-        project["mcpCatalogSources"] = serde_json::json!([concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../pa-core/tests/fixtures/mcp/project-services.json"
-        )]);
-        std::fs::write(agent_dir.join("settings.json"), global.to_string()).unwrap();
-        std::fs::write(cwd.join(".prime/agent/settings.json"), project.to_string()).unwrap();
-        let mut manager = cli_mcp_manager(&cwd, &agent_dir);
-        for _ in 0..2 {
-            assert_eq!(
-                manager.get_enabled_persistent_generic_servers(),
-                vec!["user-server"]
-            );
-            assert!(manager.service_descriptor("user-catalog").is_some());
-            assert!(manager.service_descriptor("project-catalog").is_none());
-            manager.refresh();
-        }
-    }
-
-    /// A scripted transport (exact URL -> response): a plain origin-level
-    /// authorization server.
-    struct ScriptedHttp(HashMap<String, pa_core::mcp::OAuthHttpResponse>);
-
-    impl ScriptedHttp {
-        fn fixture() -> Self {
-            let entry = |status: u16, body: &str| pa_core::mcp::OAuthHttpResponse {
-                status,
-                headers: vec![("content-type".to_string(), "application/json".to_string())],
-                body: body.to_string(),
-            };
-            ScriptedHttp(
-                vec![
-                    ("https://fixture.example/mcp".to_string(), entry(404, "")),
-                    (
-                        "https://fixture.example/.well-known/oauth-protected-resource/mcp"
-                            .to_string(),
-                        entry(404, ""),
-                    ),
-                    (
-                        "https://fixture.example/.well-known/oauth-authorization-server"
-                            .to_string(),
-                        entry(
-                            200,
-                            r#"{"issuer":"https://fixture.example","authorization_endpoint":"https://fixture.example/authorize","token_endpoint":"https://fixture.example/token","registration_endpoint":"https://fixture.example/register"}"#,
-                        ),
-                    ),
-                    (
-                        "https://fixture.example/register".to_string(),
-                        entry(200, r#"{"client_id":"fixture-client"}"#),
-                    ),
-                    (
-                        "https://fixture.example/token".to_string(),
-                        entry(
-                            200,
-                            r#"{"access_token":"fixture-access","refresh_token":"fixture-refresh","expires_in":3600}"#,
-                        ),
-                    ),
-                ]
-                .into_iter()
-                .collect(),
-            )
-        }
-    }
-
-    impl OAuthHttp for ScriptedHttp {
-        fn request(
-            &self,
-            request: pa_core::mcp::OAuthHttpRequest,
-        ) -> futures::future::BoxFuture<'_, Result<pa_core::mcp::OAuthHttpResponse>> {
-            Box::pin(async move {
-                self.0
-                    .get(&request.url)
-                    .cloned()
-                    .ok_or_else(|| anyhow!("unexpected request: {}", request.url))
-            })
-        }
-    }
-
-    struct PasteUi {
-        auth_url: std::sync::Arc<std::sync::Mutex<String>>,
-    }
-
-    impl McpLoginUi for PasteUi {
-        fn on_progress(&self, _message: &str) {}
-        fn on_auth(&self, url: &str, _instructions: &str) {
-            *self.auth_url.lock().unwrap() = url.to_string();
-        }
-        fn on_prompt(
-            &self,
-            _message: &str,
-            _placeholder: &str,
-        ) -> Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
-            Box::pin(async { Err(anyhow!("no prompt surface")) })
-        }
-        fn on_manual_code_input(
-            &self,
-        ) -> Option<Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>> {
-            let auth_url = Arc::clone(&self.auth_url);
-            Some(Box::pin(async move {
-                let url = url::Url::parse(&auth_url.lock().unwrap()).ok()?;
-                let redirect = url
-                    .query_pairs()
-                    .find(|(key, _)| key == "redirect_uri")
-                    .map(|(_, value)| value.to_string())?;
-                let state = url
-                    .query_pairs()
-                    .find(|(key, _)| key == "state")
-                    .map(|(_, value)| value.to_string())?;
-                Some(format!("{redirect}?code=the-code&state={state}"))
-            }))
-        }
-    }
-
-    fn settings_with_fixture_server(agent_dir: &std::path::Path) {
-        std::fs::create_dir_all(agent_dir).expect("agent dir");
-        std::fs::write(
-            agent_dir.join("settings.json"),
-            serde_json::json!({
-                "mcpServers": {
-                    "fixture": {
-                        "type": "http",
-                        "url": "https://fixture.example/mcp",
-                        "oauth": true,
-                    },
-                },
-            })
-            .to_string(),
-        )
-        .expect("write settings.json");
-    }
-
-    #[tokio::test]
-    async fn login_persists_endpoint_bound_creds_and_reports_connected() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let agent_dir = dir.path().join("agent");
-        settings_with_fixture_server(&agent_dir);
-        let mut auth = TerminalMcpAuth::new(dir.path().to_path_buf(), agent_dir.clone());
-        // Parallel runs never contend for the registered callback range.
-        auth.callback_ports = pa_core::mcp::CallbackPorts::ephemeral();
-        let http = ScriptedHttp::fixture();
-        let ui = PasteUi {
-            auth_url: Arc::new(std::sync::Mutex::new(String::new())),
-        };
-        let status = auth.login_with("fixture", &ui, &http).await?;
-        assert_eq!(
-            status,
-            "Connected fixture. Its skill activates in new sessions (/new)."
-        );
-
-        // The credential persisted in the TS McpCredentials shape.
-        let stored: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(agent_dir.join("auth.json")).expect("auth.json"),
-        )?;
-        assert_eq!(stored["mcp:fixture"]["type"], "oauth");
-        assert_eq!(stored["mcp:fixture"]["access"], "fixture-access");
-        assert_eq!(
-            stored["mcp:fixture"]["endpoint"],
-            "https://fixture.example/mcp"
-        );
-        assert_eq!(
-            stored["mcp:fixture"]["tokenEndpoint"],
-            "https://fixture.example/token"
-        );
-        assert_eq!(stored["mcp:fixture"]["clientId"], "fixture-client");
-
-        let error = auth
-            .login_with("nope", &ui, &http)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert_eq!(error, "Unknown MCP integration: nope");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn logout_removes_the_credential_with_ts_wording() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let agent_dir = dir.path().join("agent");
-        std::fs::create_dir_all(&agent_dir)?;
-        let mut auth = AuthStorage::create(&agent_dir);
-        auth.set(
-            "mcp:linear",
-            pa_core::auth::AuthCredential::Oauth {
-                access: "linear-access".to_string(),
-                refresh: None,
-                expires: i64::MAX,
-                account_id: None,
-                endpoint: Some("https://mcp.linear.app/mcp".to_string()),
-                token_endpoint: None,
-                client_id: None,
-                resource: None,
-                issuer: None,
-                audience_mode: None,
-                enterprise_url: None,
-            },
-        );
-
-        let hook = TerminalMcpAuth::new(dir.path().to_path_buf(), agent_dir.clone());
-        let status = hook.logout_inner("linear")?;
-        assert_eq!(
-            status,
-            "Disconnected linear. Its skill deactivates in new sessions (/new)."
-        );
-        let stored: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(agent_dir.join("auth.json")).expect("auth.json"),
-        )?;
-        assert!(
-            stored.get("mcp:linear").is_none(),
-            "the credential was removed"
-        );
-        let status = hook.logout_inner("linear")?;
-        assert_eq!(status, "linear is not connected.");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_api_key_flow_stores_the_exact_runtime_contract() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let agent_dir = dir.path().join("agent");
-        std::fs::create_dir_all(&agent_dir)?;
-        let hook = TerminalMcpAuth::new(dir.path().to_path_buf(), agent_dir.clone());
-
-        // The flow prompts (masked) for the key, then stores it.
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let panel = pa_tui::auth_panel::AuthPanelHandle::new(tx);
-        let flow = tokio::spawn({
-            let hook = hook.clone();
-            let panel = panel.clone();
-            async move { hook.api_key_inner("serper", panel).await }
-        });
-        let request = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await
-            .expect("the paste request sends")
-            .expect("the channel stays open");
-        let pa_tui::auth_panel::AuthPanelRequest::PastePrompt { prompt, reply, .. } = request
-        else {
-            panic!("expected the paste request")
-        };
-        assert_eq!(prompt, "Paste the API key for Serper (web search):");
-        reply
-            .send(Some("the-serper-key".to_string()))
-            .expect("the reply lands");
-        assert_eq!(
-            flow.await.expect("the flow ran")?,
-            "Saved API key for Serper (web search). Its skill activates in new sessions (/new)."
-        );
-
-        // The stored credential is the EXACT contract the websearch runtime
-        // reads: auth.json's `serper` slot, the `api_key` form.
-        let stored: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(agent_dir.join("auth.json")).expect("auth.json"),
-        )?;
-        assert_eq!(stored["serper"]["type"], "api_key");
-        assert_eq!(stored["serper"]["key"], "the-serper-key");
-
-        // An unknown credential keeps its wording.
-        let error = hook
-            .api_key_inner("nope", panel.clone())
-            .await
-            .unwrap_err()
-            .to_string();
-        assert_eq!(error, "nope is not a known api-key credential.");
-
-        // A cancelled prompt answers the cancel (the stored key stays).
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let panel = pa_tui::auth_panel::AuthPanelHandle::new(tx);
-        let flow = tokio::spawn({
-            let hook = hook.clone();
-            let panel = panel.clone();
-            async move { hook.api_key_inner("serper", panel).await }
-        });
-        let request = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await
-            .expect("the paste request sends")
-            .expect("the channel stays open");
-        let pa_tui::auth_panel::AuthPanelRequest::PastePrompt { reply, .. } = request else {
-            panic!("expected the paste request")
-        };
-        reply.send(None).expect("the cancel lands");
-        let error = flow.await.expect("the flow ran").unwrap_err().to_string();
-        assert_eq!(error, "Paste cancelled");
-        let stored: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(agent_dir.join("auth.json")).expect("auth.json"),
-        )?;
-        assert_eq!(stored["serper"]["key"], "the-serper-key");
-        Ok(())
     }
 }

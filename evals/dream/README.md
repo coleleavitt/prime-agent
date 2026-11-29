@@ -218,30 +218,6 @@ round 1 is shared by construction, and the arms' stores are separate directories
   tree files are byte-identical anyway.
 - An experiment with fewer than three rounds is labelled too short to show a curve.
 
-## Tests
-
-```sh
-python3 -m unittest evals/dream/test_plot_experiment.py                                  # data layer; render test skips
-~/Documents/AISpecies/.venv/bin/python -m unittest evals/dream/test_plot_experiment.py   # renders the six PNGs and the report
-```
-
-The tests use a synthetic result set (three arms, three rounds, two seeds, including a `not
-reached` and a `not comparable` case), plus fixtures for the across-seeds honesty rule (a ratio
-defined in 1 of 3, 2 of 3, all, and no seeds), the below-1 wording (`1.20x MORE calls (72 vs 60)`
-and no `0.83x fewer` anywhere on the page), the refusal to pool files with different objectives, a
-headline naming a reference arm that did not run, a file whose optional fields are all
-malformed, and the provenance cases (a file carrying the per-round provenance fields, a legacy
-file without them, the two pooled, a local-path file recording all zeros, an unlisted reject
-reason, a tally that does not add up, and malformed provenance fields), the noise-floor verdict
-(one seed, exceeds, mixed signs, a mean inside the spread, negative, inert in every seed and in
-one seed), the efficiency verdict (one seed, target not reached in one of three seeds, one
-sign with a mean above and inside the fixed spread, more probes in every seed, mixed signs, a zero
-delta, exact vs rollout-granular selection, not reached on the exact basis, inert, no reference
-arm), the dreaming audit (verdicts, dreamer and lever scan read; an older file's fallback;
-malformed entries; pooled with an older seed), the exact headline (recomputed from
-`improvements`, the file's numbers winning, not recorded vs not reached, the exact noise floor)
-and the other optional fields; the render tests are skipped, not failed, where matplotlib is
-missing. `basedpyright evals/dream/plot_experiment.py`
-reports no errors when run with an interpreter that has matplotlib
+`basedpyright evals/dream/plot_experiment.py` reports no errors when run with an interpreter that has matplotlib
 (`--pythonpath ~/Documents/AISpecies/.venv/bin/python`). The files are formatted with
 `ruff format --line-length 120`.

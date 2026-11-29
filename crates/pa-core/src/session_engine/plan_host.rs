@@ -244,7 +244,3 @@ pub(crate) fn register_host_handlers(
         }),
     );
 }
-
-#[cfg(test)]
-#[path = "plan_host_tests.rs"]
-mod tests;

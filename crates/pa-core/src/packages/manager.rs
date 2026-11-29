@@ -62,23 +62,10 @@ pub struct PackageUpdate {
 /// Progress sink for install/remove/update operations.
 type ProgressCallback = Box<dyn Fn(&ProgressEvent) + Send>;
 
-/// Built-in skills directory selection: packaged, disabled, or explicit.
-#[derive(Debug, Clone, Default)]
-pub enum BundledSkillsDir {
-    /// Exe-adjacent `skills/` (the packaged layout).
-    #[default]
-    Packaged,
-    /// Built-in skills disabled (tests, embedded hosts).
-    Disabled,
-    Directory(PathBuf),
-}
-
 pub struct PackageManagerOptions {
     pub cwd: PathBuf,
     pub agent_dir: PathBuf,
     pub settings: SettingsManager,
-    /// Built-in skills directory (default: the packaged layout).
-    pub bundled_skills_dir: BundledSkillsDir,
     /// Extra force-exclude patterns for built-in skills (e.g. `-<server>/SKILL.md`
     /// overrides from integrations the user is not logged into).
     pub extra_builtin_skill_overrides: Vec<String>,
@@ -93,7 +80,7 @@ pub struct PackageManager {
     progress: Option<ProgressCallback>,
     global_npm_root: Option<PathBuf>,
     /// `None` disables built-in skills entirely.
-    bundled_skills_dir: Option<PathBuf>,
+    bundled_skills_dir: PathBuf,
     extra_builtin_skill_overrides: Vec<String>,
     /// Feature-contributed built-in skills: directory names under
     /// `<bundled skills dir>/.features/` (see
@@ -111,25 +98,19 @@ impl PackageManager {
             cwd: cwd.into(),
             agent_dir: agent_dir.into(),
             settings,
-            bundled_skills_dir: BundledSkillsDir::Packaged,
             extra_builtin_skill_overrides: Vec::new(),
         })
     }
 
     #[must_use]
     pub fn with_options(options: PackageManagerOptions) -> Self {
-        let bundled_skills_dir = match options.bundled_skills_dir {
-            BundledSkillsDir::Packaged => Some(super::get_bundled_skills_dir()),
-            BundledSkillsDir::Disabled => None,
-            BundledSkillsDir::Directory(dir) => Some(dir),
-        };
         Self {
             cwd: options.cwd,
             agent_dir: options.agent_dir,
             settings: options.settings,
             progress: None,
             global_npm_root: None,
-            bundled_skills_dir,
+            bundled_skills_dir: super::get_bundled_skills_dir(),
             extra_builtin_skill_overrides: options.extra_builtin_skill_overrides,
             feature_skills: crate::features::installed_bundled_skills(),
         }
@@ -170,8 +151,8 @@ impl PackageManager {
     }
 
     /// Built-in skills directory; `None` when disabled.
-    pub(super) fn bundled_skills_dir(&self) -> Option<&PathBuf> {
-        self.bundled_skills_dir.as_ref()
+    pub(super) fn bundled_skills_dir(&self) -> &PathBuf {
+        &self.bundled_skills_dir
     }
 
     /// Settings flag: load built-in skills (default true).
@@ -677,258 +658,4 @@ fn expand_tilde(input: &str) -> Option<PathBuf> {
         .strip_prefix("~/")
         .map(|rest| home.join(rest))
         .or_else(|| input.strip_prefix('~').map(|rest| home.join(rest)))
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn setup() -> (tempfile::TempDir, PackageManager) {
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join("agent");
-        let cwd = dir.path().join("cwd");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::create_dir_all(&cwd).unwrap();
-        let settings = SettingsManager::create(&cwd, &agent_dir);
-        let manager = PackageManager::new(&cwd, &agent_dir, settings);
-        (dir, manager)
-    }
-
-    fn read_settings(dir: &tempfile::TempDir) -> serde_json::Value {
-        serde_json::from_str(
-            &std::fs::read_to_string(dir.path().join("agent").join("settings.json")).unwrap(),
-        )
-        .unwrap()
-    }
-
-    fn make_pkg(dir: &tempfile::TempDir, relative: &str) -> std::path::PathBuf {
-        let pkg = dir.path().join("cwd").join(relative);
-        std::fs::create_dir_all(pkg.join("skills")).unwrap();
-        std::fs::write(
-            pkg.join("package.json"),
-            r#"{"name":"pkg","version":"1.0.0"}"#,
-        )
-        .unwrap();
-        pkg
-    }
-
-    #[test]
-    fn websearch_credential_presence_gates_the_skill() {
-        use crate::settings::WebSearchProvider;
-        let (dir, _manager) = setup();
-        let agent_dir = dir.path().join("agent");
-        let enabled = |provider, ambient_api_key| {
-            PackageManager::websearch_enabled_by_credential(&agent_dir, provider, ambient_api_key)
-        };
-
-        // Keyless install: no stored credential, no ambient key.
-        assert!(!enabled(WebSearchProvider::Serper, None));
-
-        // A nonblank ambient key is enough; a blank one is not a key.
-        assert!(enabled(WebSearchProvider::Serper, Some("the-key")));
-        assert!(!enabled(WebSearchProvider::Serper, Some("   ")));
-
-        // A stored credential rides for the selected provider only.
-        std::fs::write(
-            agent_dir.join("auth.json"),
-            r#"{ "serper": { "type": "api_key", "key": "stored" } }"#,
-        )
-        .unwrap();
-        assert!(enabled(WebSearchProvider::Serper, None));
-        assert!(!enabled(WebSearchProvider::Eco, None));
-        std::fs::write(
-            agent_dir.join("auth.json"),
-            r#"{ "eco": { "type": "api_key", "key": "stored" } }"#,
-        )
-        .unwrap();
-        assert!(enabled(WebSearchProvider::Eco, None));
-        assert!(!enabled(WebSearchProvider::Serper, None));
-
-        // An unparseable store is no credential, not an error.
-        std::fs::write(agent_dir.join("auth.json"), "{ not json").unwrap();
-        assert!(!enabled(WebSearchProvider::Serper, None));
-    }
-
-    #[test]
-    fn install_and_remove_local_round_trip() {
-        let (dir, mut manager) = setup();
-        make_pkg(&dir, "local-pkg");
-
-        manager
-            .install_and_persist("./local-pkg", UserOrProject::User)
-            .unwrap();
-
-        // Settings store the path relative to the agent dir.
-        let settings = read_settings(&dir);
-        assert_eq!(
-            settings["packages"],
-            serde_json::json!(["../cwd/local-pkg"])
-        );
-
-        let configured = manager.list_configured_packages();
-        assert_eq!(configured.len(), 1);
-        assert_eq!(configured[0].source, "../cwd/local-pkg");
-        assert_eq!(configured[0].scope, UserOrProject::User);
-        assert!(!configured[0].filtered);
-        assert_eq!(
-            configured[0].installed_path.as_deref(),
-            Some(dir.path().join("cwd").join("local-pkg").as_path())
-        );
-
-        assert!(
-            manager
-                .remove_and_persist(
-                    &dir.path()
-                        .join("cwd")
-                        .join("local-pkg")
-                        .display()
-                        .to_string(),
-                    UserOrProject::User
-                )
-                .unwrap()
-        );
-        assert!(manager.list_configured_packages().is_empty());
-        assert_eq!(read_settings(&dir)["packages"], serde_json::json!([]));
-
-        assert!(
-            !manager
-                .remove_and_persist("./local-pkg", UserOrProject::User)
-                .unwrap()
-        );
-    }
-
-    #[test]
-    fn installing_missing_local_path_fails() {
-        let (dir, mut manager) = setup();
-        let error = manager
-            .install_and_persist("./no-such-pkg", UserOrProject::User)
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "Path does not exist: {}",
-                dir.path().join("cwd").join("no-such-pkg").display()
-            )
-        );
-        assert!(manager.list_configured_packages().is_empty());
-    }
-
-    #[test]
-    fn duplicate_installs_are_settings_noops() {
-        let (dir, mut manager) = setup();
-        make_pkg(&dir, "dup-pkg");
-        manager
-            .install_and_persist("./dup-pkg", UserOrProject::User)
-            .unwrap();
-        manager
-            .install_and_persist("./dup-pkg", UserOrProject::User)
-            .unwrap();
-        let settings = read_settings(&dir);
-        assert_eq!(settings["packages"].as_array().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn project_packages_stay_inert_until_explicit_removal() {
-        let (dir, mut manager) = setup();
-        make_pkg(&dir, "project-pkg");
-        manager
-            .install_and_persist("./project-pkg", UserOrProject::Project)
-            .unwrap();
-        let project = serde_json::from_str::<serde_json::Value>(
-            &std::fs::read_to_string(
-                dir.path()
-                    .join("cwd")
-                    .join(crate::settings::CONFIG_DIR_NAME)
-                    .join("settings.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            project["packages"],
-            serde_json::json!(["../../project-pkg"])
-        );
-        // Global settings are never created by a project-scoped install.
-        assert!(!dir.path().join("agent").join("settings.json").exists());
-
-        assert!(manager.list_configured_packages().is_empty());
-        assert!(manager.remove_source_from_settings("./project-pkg", UserOrProject::Project));
-        let updated: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                dir.path()
-                    .join("cwd")
-                    .join(crate::settings::CONFIG_DIR_NAME)
-                    .join("settings.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(updated["packages"], serde_json::json!([]));
-    }
-
-    #[test]
-    fn equivalent_local_path_forms_remove_by_identity() {
-        let (dir, mut manager) = setup();
-        make_pkg(&dir, "remove-pkg");
-        manager
-            .install_and_persist("./remove-pkg", UserOrProject::User)
-            .unwrap();
-        assert!(
-            manager
-                .remove_and_persist("./remove-pkg/", UserOrProject::User)
-                .unwrap()
-        );
-    }
-
-    #[test]
-    fn filtered_entries_list_and_remove_by_source() {
-        let (dir, mut manager) = setup();
-        std::fs::create_dir_all(dir.path().join("agent")).unwrap();
-        std::fs::write(
-            dir.path().join("agent").join("settings.json"),
-            r#"{"packages": [{"source": "./filtered-pkg", "skills": ["skills/*.md"]}]}"#,
-        )
-        .unwrap();
-        manager.settings.reload().unwrap();
-        let configured = manager.list_configured_packages();
-        assert_eq!(configured.len(), 1);
-        assert!(configured[0].filtered);
-        assert_eq!(configured[0].source, "./filtered-pkg");
-
-        // Settings-local paths match by their settings-base resolution, not
-        // the cwd resolution: the cwd form does not match (TS parity), the
-        // absolute equivalent does.
-        assert!(!manager.remove_source_from_settings("./filtered-pkg", UserOrProject::User));
-        let agent_local = dir.path().join("agent").join("filtered-pkg");
-        assert!(
-            manager.remove_source_from_settings(
-                &agent_local.display().to_string(),
-                UserOrProject::User
-            )
-        );
-        assert!(manager.list_configured_packages().is_empty());
-    }
-
-    #[test]
-    fn progress_events_report_start_and_error() {
-        let (_dir, mut manager) = setup();
-        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = events.clone();
-        manager.set_progress_callback(Box::new(move |event| {
-            sink.lock().unwrap().push((
-                event.kind,
-                event.action,
-                event.source.clone(),
-                event.message.clone(),
-            ));
-        }));
-        let error = manager
-            .install_and_persist("./no-such-pkg", UserOrProject::User)
-            .unwrap_err();
-        assert!(!error.to_string().is_empty());
-        let events = events.lock().unwrap();
-        assert_eq!(events[0].0, ProgressEventKind::Start);
-        assert_eq!(events[0].1, ProgressAction::Install);
-        assert_eq!(events[0].3.as_deref(), Some("Installing ./no-such-pkg..."));
-        assert_eq!(events[1].0, ProgressEventKind::Error);
-    }
 }

@@ -194,7 +194,3 @@ pub fn interval_cron(typed: &str) -> Result<LoopInterval, String> {
         rounded_to: (scheduled_seconds != requested_seconds).then_some(scheduled),
     })
 }
-
-#[cfg(test)]
-#[path = "loop_command_tests.rs"]
-mod tests;

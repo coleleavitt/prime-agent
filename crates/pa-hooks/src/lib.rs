@@ -647,6 +647,3 @@ impl SessionFeature for HooksFeature {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

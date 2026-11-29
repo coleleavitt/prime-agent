@@ -87,7 +87,7 @@ time per session; a failure backs off 10 minutes, three in a row back off an hou
 
 `tier(index, importance, pressure)`: `F = 2^((imp-50)/25)`, `H = 24F/p`, `z = (index-1)/H`; P1 below 0.201, P2
 below 0.729, P3 below 1.322, P4 below 2.587, else archived (not rendered). Pressure `p` is the natural cost (tier
-costs 322/109/35/20 tokens) over the history budget (15% of the window). Golden-tested against the TS reference.
+costs 322/109/35/20 tokens) over the history budget (15% of the window).
 
 ## Model surface (`ctx` skill, host requests)
 

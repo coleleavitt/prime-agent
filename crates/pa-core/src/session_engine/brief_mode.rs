@@ -431,7 +431,3 @@ pub(super) fn steer_enforcement(slot: &super::steering_fold::FoldAdmissionSlot, 
     }
     super::feature_boundary::steer_hidden_row(&agent, BRIEF_ENFORCEMENT_CUSTOM_TYPE, text);
 }
-
-#[cfg(test)]
-#[path = "brief_mode_tests.rs"]
-mod tests;

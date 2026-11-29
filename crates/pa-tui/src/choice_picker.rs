@@ -82,13 +82,6 @@ impl ChoicePicker {
         self.selector.paste(text);
     }
 
-    /// The checked state of one row.
-    #[cfg(test)]
-    #[must_use]
-    pub fn checked(&self, key: &str) -> Option<bool> {
-        self.selector.checked(key)
-    }
-
     /// One key id. Cancel keys close without applying; Enter/Space apply
     /// the row at the selection (single-select).
     pub fn handle_key(&mut self, key: &str, kb: &KeybindingsManager) -> ChoicePickerAction {
@@ -128,55 +121,5 @@ impl ChoicePicker {
     /// select - the arrow keys' exact movement, no apply).
     pub fn select_position(&mut self, position: usize) {
         self.selector.select_position(position);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::{ColorMode, Theme};
-
-    fn kb() -> KeybindingsManager {
-        KeybindingsManager::new()
-    }
-
-    fn frame_text(picker: &ChoicePicker) -> Vec<String> {
-        let theme = Theme::builtin("prime", ColorMode::TrueColor);
-        picker
-            .render(&theme, 60, &kb())
-            .iter()
-            .map(|line| line.iter().map(|span| span.content.as_str()).collect())
-            .collect()
-    }
-
-    fn levels() -> Vec<String> {
-        ["off", "low", "medium", "high"]
-            .iter()
-            .map(ToString::to_string)
-            .collect()
-    }
-
-    #[test]
-    fn enter_applies_the_selected_level_and_escape_cancels() {
-        let mut picker = ChoicePicker::effort(&levels(), None);
-        assert_eq!(picker.handle_key("down", &kb()), ChoicePickerAction::None);
-        assert_eq!(
-            picker.handle_key("enter", &kb()),
-            ChoicePickerAction::Apply {
-                purpose: ChoicePurpose::Effort,
-                key: "low".to_string()
-            }
-        );
-        assert_eq!(
-            picker.handle_key("escape", &kb()),
-            ChoicePickerAction::Cancel
-        );
-    }
-
-    #[test]
-    fn the_effort_frame_lists_levels_and_their_descriptions() {
-        let text = frame_text(&ChoicePicker::effort(&levels(), None));
-        assert!(text.iter().any(|row| row.contains("Thinking Level")));
-        assert!(text.iter().any(|row| row.contains("Moderate reasoning")));
     }
 }

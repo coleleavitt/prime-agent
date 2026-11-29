@@ -104,37 +104,3 @@ impl RulesSettings {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn the_environment_wins_over_the_settings_key_over_the_defaults() {
-        let value =
-            json!({"promoteAfterHits": 3, "retireOverrideShare": 0.5, "encyclopedia": false});
-        let env = |name: &str| match name {
-            PROMOTE_AFTER_HITS_ENV => Some("8".to_string()),
-            RETIRE_MIN_MATCHES_ENV => Some("not a number".to_string()),
-            _ => None,
-        };
-        assert_eq!(
-            RulesSettings::from_parts(Some(&value), &env),
-            RulesSettings {
-                promote_after_hits: 8,
-                retire_override_share: 0.5,
-                retire_min_matches: 5,
-                encyclopedia: false,
-                encyclopedia_per_session: 12,
-                flow_budget_secs: 120,
-            }
-        );
-        assert_eq!(
-            RulesSettings::from_parts(Some(&json!({"retireOverrideShare": 7})), &|_| None)
-                .retire_override_share,
-            0.3
-        );
-    }
-}

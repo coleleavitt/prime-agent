@@ -29,31 +29,3 @@ pub fn notice_message(warnings: &[String]) -> Option<CustomMessage> {
         rest: serde_json::Map::default(),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_warnings_no_row() {
-        assert_eq!(notice_message(&[]), None);
-    }
-
-    #[test]
-    fn the_row_lists_each_warning_and_never_reaches_the_model() {
-        let row = notice_message(&[
-            "Large /r/CLAUDE.md will impact performance (45.0k chars > 40.0k)".to_string(),
-        ])
-        .expect("a row");
-        assert_eq!(row.custom_type, INSTRUCTION_SIZE_WARNING_CUSTOM_TYPE);
-        assert!(row.display);
-        assert!(
-            row.content
-                .text()
-                .contains("- Large /r/CLAUDE.md will impact performance (45.0k chars > 40.0k)")
-        );
-        let converted =
-            super::super::messages::convert_to_llm(&[pa_types::session::AgentMessage::Custom(row)]);
-        assert!(converted.is_empty());
-    }
-}

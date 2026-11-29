@@ -152,7 +152,7 @@ pub struct CommandSessionOptions {
     /// Permit plain `http://` for loopback gateway URLs.
     pub allow_insecure_localhost: bool,
     /// Exponential retry backoff base for unary control RPCs; default
-    /// 500 ms. Tests shrink it.
+    /// 500 ms.
     pub unary_retry_base_delay: Option<Duration>,
 }
 
@@ -162,8 +162,7 @@ pub struct CommandSessionOptions {
 pub struct StreamOptions {
     /// Reattach budget for recoverable stream faults; default 5.
     pub max_reconnects: Option<u32>,
-    /// Exponential backoff base: `base * 2^(n-1)`; default 500 ms. Tests
-    /// shrink it.
+    /// Exponential backoff base: `base * 2^(n-1)`; default 500 ms.
     pub reconnect_base_delay: Option<Duration>,
     /// In-memory event backlog bound; default 1024.
     pub max_pending_events: Option<usize>,

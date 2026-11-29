@@ -33,15 +33,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboar
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
-use super::input::{
-    Availability,
-    FIRST_KEYCODE,
-    KeyStroke,
-    PointerTarget,
-    VirtualInput,
-    groups,
-    keymap_text,
-};
+use super::input::{Availability, FIRST_KEYCODE, KeyStroke, PointerTarget, groups, keymap_text};
 use crate::element::Pair;
 use crate::error::{ComputerUseError, ERROR_LIMIT, Result, head, injection_failed, unsupported};
 use crate::platform::{MouseButton, ScrollDirection};
@@ -212,22 +204,10 @@ fn now_ms() -> u32 {
     millis
 }
 
-/// The virtual-input client over a connector (one stream per session).
-pub(crate) struct WireInput<C: Fn() -> Result<UnixStream> + Send + Sync> {
-    connect: C,
-    clock: fn() -> u32,
-}
-
-/// The host's virtual input: the session's compositor socket.
-pub(crate) type WaylandInput = WireInput<fn() -> Result<UnixStream>>;
-
-/// The virtual input of this process's Wayland session.
-pub(crate) fn session_input() -> WaylandInput {
-    WireInput {
-        connect: connect_env,
-        clock: now_ms,
-    }
-}
+/// The virtual-input client of this process's Wayland session (one stream
+/// per call).
+#[derive(Default)]
+pub(crate) struct WaylandInput;
 
 fn connect_env() -> Result<UnixStream> {
     let path = socket_path(
@@ -248,7 +228,6 @@ struct Pointer<'a> {
     session: &'a mut Session,
     device: ZwlrVirtualPointerV1,
     target: PointerTarget,
-    clock: fn() -> u32,
 }
 
 impl Pointer<'_> {
@@ -266,7 +245,7 @@ impl Pointer<'_> {
             u32::try_from(self.target.height).unwrap_or(0),
         );
         self.device.motion_absolute(
-            (self.clock)(),
+            now_ms(),
             clamp(x, self.target.width),
             clamp(y, self.target.height),
             width,
@@ -281,7 +260,7 @@ impl Pointer<'_> {
         } else {
             wl_pointer::ButtonState::Released
         };
-        self.device.button((self.clock)(), code, state);
+        self.device.button(now_ms(), code, state);
         self.device.frame();
     }
 
@@ -297,7 +276,7 @@ impl Pointer<'_> {
         for _ in 0..clicks {
             self.device.axis_source(wl_pointer::AxisSource::Wheel);
             self.device
-                .axis_discrete((self.clock)(), axis, f64::from(sign) * WHEEL_STEP, sign);
+                .axis_discrete(now_ms(), axis, f64::from(sign) * WHEEL_STEP, sign);
             self.device.frame();
         }
     }
@@ -316,19 +295,18 @@ fn button_code(button: MouseButton) -> u32 {
     }
 }
 
-impl<C: Fn() -> Result<UnixStream> + Send + Sync> WireInput<C> {
-    #[cfg(test)]
-    pub(crate) fn new(connect: C, clock: fn() -> u32) -> Self {
-        Self { connect, clock }
-    }
-
-    fn session(&self) -> Result<Session> {
-        Session::open((self.connect)()?)
+#[expect(
+    clippy::unused_self,
+    reason = "`WaylandInput` is a zero-sized handle to the compositor named by the environment"
+)]
+impl WaylandInput {
+    fn session() -> Result<Session> {
+        Session::open(connect_env()?)
     }
 
     /// Run `send` on one virtual pointer mapped onto the target's output.
     fn with_pointer(&self, target: &PointerTarget, send: impl FnOnce(&Pointer<'_>)) -> Result<()> {
-        let mut session = self.session()?;
+        let mut session = Self::session()?;
         let manager_version = session
             .advertised(POINTER_MANAGER)
             .ok_or_else(|| missing(POINTER_MANAGER))?;
@@ -385,7 +363,6 @@ impl<C: Fn() -> Result<UnixStream> + Send + Sync> WireInput<C> {
             session: &mut session,
             device,
             target: target.clone(),
-            clock: self.clock,
         };
         send(&pointer);
         pointer.finish()
@@ -407,9 +384,14 @@ fn keymap_fd(text: &str) -> Result<std::os::fd::OwnedFd> {
     Ok(std::os::fd::OwnedFd::from(file))
 }
 
-impl<C: Fn() -> Result<UnixStream> + Send + Sync> VirtualInput for WireInput<C> {
-    fn available(&self) -> Result<Availability> {
-        let session = self.session()?;
+#[expect(
+    clippy::unused_self,
+    reason = "`WaylandInput` is a zero-sized handle to the compositor named by the environment"
+)]
+impl WaylandInput {
+    /// Which managers are advertised (no input is sent).
+    pub(crate) fn available(&self) -> Result<Availability> {
+        let session = Self::session()?;
         let seat = session.advertised("wl_seat").is_some();
         Ok(Availability {
             pointer: seat && session.advertised(POINTER_MANAGER).is_some(),
@@ -417,7 +399,8 @@ impl<C: Fn() -> Result<UnixStream> + Send + Sync> VirtualInput for WireInput<C> 
         })
     }
 
-    fn click(
+    /// Move to `point` (target-logical) and click `count` times.
+    pub(crate) fn click(
         &self,
         target: &PointerTarget,
         point: Pair,
@@ -434,7 +417,8 @@ impl<C: Fn() -> Result<UnixStream> + Send + Sync> VirtualInput for WireInput<C> 
         })
     }
 
-    fn drag(&self, target: &PointerTarget, start: Pair, end: Pair) -> Result<()> {
+    /// Press at `start`, move through intermediate points to `end`, release.
+    pub(crate) fn drag(&self, target: &PointerTarget, start: Pair, end: Pair) -> Result<()> {
         const STEPS: u32 = 12;
         let code = button_code(MouseButton::Left);
         self.with_pointer(target, |pointer| {
@@ -451,7 +435,8 @@ impl<C: Fn() -> Result<UnixStream> + Send + Sync> VirtualInput for WireInput<C> 
         })
     }
 
-    fn scroll(
+    /// Move to `point`, then send `clicks` discrete wheel clicks.
+    pub(crate) fn scroll(
         &self,
         target: &PointerTarget,
         point: Pair,
@@ -464,11 +449,12 @@ impl<C: Fn() -> Result<UnixStream> + Send + Sync> VirtualInput for WireInput<C> 
         })
     }
 
-    fn send_keys(&self, strokes: &[KeyStroke]) -> Result<()> {
+    /// Deliver the strokes to whatever surface holds keyboard focus.
+    pub(crate) fn send_keys(&self, strokes: &[KeyStroke]) -> Result<()> {
         if strokes.is_empty() {
             return Ok(());
         }
-        let mut session = self.session()?;
+        let mut session = Self::session()?;
         let manager: ZwpVirtualKeyboardManagerV1 = session
             .globals
             .bind(&session.handle, 1..=1, ())
@@ -497,8 +483,8 @@ impl<C: Fn() -> Result<UnixStream> + Send + Sync> VirtualInput for WireInput<C> 
                 if stroke.modifiers != 0 {
                     keyboard.modifiers(stroke.modifiers, 0, 0, 0);
                 }
-                keyboard.key((self.clock)(), code, 1);
-                keyboard.key((self.clock)(), code, 0);
+                keyboard.key(now_ms(), code, 1);
+                keyboard.key(now_ms(), code, 0);
                 if stroke.modifiers != 0 {
                     keyboard.modifiers(0, 0, 0, 0);
                 }
@@ -513,6 +499,3 @@ impl<C: Fn() -> Result<UnixStream> + Send + Sync> VirtualInput for WireInput<C> 
         delivered.and(closed)
     }
 }
-
-#[cfg(test)]
-mod tests;

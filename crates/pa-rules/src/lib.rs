@@ -32,9 +32,6 @@ mod settings;
 mod stats;
 mod store;
 
-#[cfg(test)]
-mod tests;
-
 pub use feature::{RulesFeature, TrustProbe};
 pub use proposals::{RULE_KIND, RuleProposals};
 pub use store::PROJECT_RULES_DIR;

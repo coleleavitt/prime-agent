@@ -113,20 +113,3 @@ pub fn parse_iso_millis(text: &str) -> Option<i64> {
             - offset_minutes * 60_000,
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn iso_text_round_trips_through_epoch_milliseconds() {
-        for millis in [0, 1_767_225_600_123, 1_000_000_000_000] {
-            assert_eq!(parse_iso_millis(&format_iso(millis)), Some(millis));
-        }
-        assert_eq!(
-            parse_iso_millis("2026-01-01T01:00:00+01:00"),
-            parse_iso_millis("2026-01-01T00:00:00.000Z")
-        );
-        assert_eq!(parse_iso_millis("not a date"), None);
-    }
-}

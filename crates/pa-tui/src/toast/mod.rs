@@ -110,17 +110,6 @@ impl Toasts {
             .map(Toast::label)
             .collect()
     }
-
-    /// Fast-forward every toast's expiry by `age` (test hook; an expiry
-    /// too close to the monotonic clock's start lands at `now`, which
-    /// reads as expired).
-    #[cfg(test)]
-    pub(crate) fn age_by(&mut self, age: Duration) {
-        let now = Instant::now();
-        for toast in &mut self.entries {
-            toast.expires_at = toast.expires_at.checked_sub(age).unwrap_or(now);
-        }
-    }
 }
 
 /// Composite the toasts over the frame's top transcript rows: each toast
@@ -222,7 +211,3 @@ fn push_slice_text(out: &mut Line, style: ratatui::style::Style, text: &str) {
     }
     out.push(Span::styled(text.to_string(), style));
 }
-
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;

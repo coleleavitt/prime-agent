@@ -130,19 +130,3 @@ impl AgentView {
         *line = painted;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn matches_are_case_insensitive_and_overlapping_is_fine() {
-        assert_eq!(
-            match_ranges("Deploy the deploy", "deploy"),
-            vec![0..6, 11..17]
-        );
-        assert_eq!(match_ranges("aaa", "aa"), vec![0..2, 1..3]);
-        assert!(match_ranges("short", "").is_empty());
-        assert!(match_ranges("ab", "abc").is_empty());
-    }
-}

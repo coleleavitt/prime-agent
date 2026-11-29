@@ -398,7 +398,7 @@ The crates touch native code only through these generic seams (details in each c
 Files: the `ravo` and `trustWindows` keys of `<sessionArtifactDir>/harness/harness_state.json` and
 `<agentDir>/harness/harness_state.json` (`pa-ravo`), their `failures` key and
 `<agentDir>/resolution/<basename>.<hash>.json` (`pa-ledger`), and `<agentDir>/learning/` (`pa-learning`). All are
-byte-compatible with the TS fork, proven by node-generated goldens in each crate's `tests/`. `PRIME_AGENT_RAVO=0`
+byte-compatible with the TS fork. `PRIME_AGENT_RAVO=0`
 turns the gate off at run time; building `pa-cli` without the `ravo` feature removes it entirely.
 
 ## Differences from the TS fork

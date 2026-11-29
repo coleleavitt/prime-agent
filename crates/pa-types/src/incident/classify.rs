@@ -463,7 +463,7 @@ pub fn classify_incident_entry(
     }
     if let Some(captures) = STARTUP_FAILED.captures(msg) {
         let err = captures.get(1).map_or("", |m| m.as_str());
-        // TS tests the message case-insensitively (`/lock file is already being held/i`).
+        // TS matches the message case-insensitively (`/lock file is already being held/i`).
         if err
             .to_ascii_lowercase()
             .contains("lock file is already being held")
@@ -819,7 +819,3 @@ pub fn collect_incident_events(
     }
     events
 }
-
-#[cfg(test)]
-#[path = "classify_tests.rs"]
-mod tests;

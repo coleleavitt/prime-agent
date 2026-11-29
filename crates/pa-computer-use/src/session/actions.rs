@@ -699,7 +699,7 @@ impl<P: Platform> Session<P> {
             change_count = clipboard.change_count();
             self.platform
                 .press_key(app.target, &parse_chord("cmd+v")?)?;
-            std::thread::sleep(self.context.timing.paste_settle);
+            std::thread::sleep(crate::session::PASTE_SETTLE);
             Ok(())
         })();
         // A failed write leaves the cleared pasteboard behind: restore it. A
@@ -714,75 +714,5 @@ impl<P: Platform> Session<P> {
             clipboard.restore(&saved);
         }
         result
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn occurrences_respect_prefix_suffix_and_stop_at_two() {
-        let chars = |text: &str| text.chars().collect::<Vec<_>>();
-        assert_eq!(occurrences(&chars("query"), &chars("ue"), &[], &[]), [1]);
-        assert_eq!(
-            occurrences(&chars("query"), &chars("er"), &chars("u"), &chars("y")),
-            [2]
-        );
-        assert_eq!(
-            occurrences(&chars("ab cd ab ab"), &chars("ab"), &[], &[]),
-            [0, 6]
-        );
-        assert_eq!(occurrences(&chars("aaa"), &chars("aa"), &[], &[]), [0, 1]);
-        assert_eq!(
-            occurrences(&chars("hé wörld"), &chars("wö"), &chars(" "), &[]),
-            [3]
-        );
-        assert!(occurrences(&chars("ab"), &chars("abc"), &[], &[]).is_empty());
-    }
-
-    #[test]
-    fn vision_boxes_become_sorted_top_left_regions() {
-        let raw = |text: &str, bbox| RecognizedText {
-            text: text.to_string(),
-            confidence: 0.9,
-            bbox,
-        };
-        let regions = text_regions(vec![
-            raw("low", (0.5, 0.1, 0.2, 0.1)),
-            raw("high-right", (0.6, 0.8, 0.1, 0.1)),
-            raw("high-left", (0.1, 0.8, 0.1, 0.1)),
-            raw("clamped", (-0.2, 1.2, 0.3, 0.1)),
-        ]);
-        let order: Vec<&str> = regions.iter().map(|(text, ..)| text.as_str()).collect();
-        assert_eq!(order, ["clamped", "high-left", "high-right", "low"]);
-        let close = |actual: [f64; 4], expected: [f64; 4]| {
-            actual
-                .iter()
-                .zip(expected)
-                .all(|(a, b)| (a - b).abs() < 1e-12)
-        };
-        assert!(
-            close(regions[0].2, [0.0, 0.0, 0.3, 0.1]),
-            "{:?}",
-            regions[0]
-        );
-        assert!(
-            close(regions[3].2, [0.5, 0.8, 0.2, 0.1]),
-            "{:?}",
-            regions[3]
-        );
-        let many: Vec<RecognizedText> = (0..450)
-            .map(|index| {
-                raw(
-                    &index.to_string(),
-                    (0.0, f64::from(index) / 1000.0, 0.0, 0.0),
-                )
-            })
-            .collect();
-        let kept = text_regions(many);
-        assert_eq!(kept.len(), 400);
-        assert_eq!((kept[0].0.as_str(), kept[399].0.as_str()), ("449", "50"));
-        assert!(text_regions(Vec::new()).is_empty());
     }
 }

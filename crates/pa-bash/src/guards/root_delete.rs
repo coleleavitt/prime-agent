@@ -14,7 +14,7 @@
 //!
 //! The 2026-11-21 corpus (1,022 `rm` commands over 457 sessions) had no
 //! command this rule refuses; the near misses it must allow (under the home
-//! folder, under `/tmp`, under `/etc/nginx`, `$VAR/sub`) are its tests.
+//! folder, under `/tmp`, under `/etc/nginx`, `$VAR/sub`) are the cases it must allow.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

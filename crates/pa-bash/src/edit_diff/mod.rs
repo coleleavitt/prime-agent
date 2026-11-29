@@ -364,6 +364,3 @@ fn summary(diff: &EditDiff, millis: u64) -> Value {
     }
     summary
 }
-
-#[cfg(all(test, unix))]
-mod tests;

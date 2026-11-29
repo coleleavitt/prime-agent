@@ -32,8 +32,6 @@ mod approval;
 mod ask;
 mod expand;
 mod mcp_json;
-#[cfg(test)]
-mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

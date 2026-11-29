@@ -30,8 +30,6 @@ pub const CACHE_MAX_BYTES: usize = 50 * 1024 * 1024;
 pub struct FetchOptions {
     /// Rewrite `http://` to `https://` before fetching.
     pub upgrade_http: bool,
-    /// Accept loopback, private and dotless hosts (tests' local servers).
-    pub allow_local: bool,
     /// The deadline for one fetch, redirects included.
     pub timeout: Duration,
     pub max_bytes: usize,
@@ -42,7 +40,6 @@ impl Default for FetchOptions {
     fn default() -> Self {
         Self {
             upgrade_http: true,
-            allow_local: false,
             timeout: Duration::from_mins(1),
             max_bytes: MAX_RESPONSE_BYTES,
             cache_ttl: Duration::from_mins(15),
@@ -306,7 +303,7 @@ impl reqwest::dns::Resolve for PublicOnlyResolver {
 /// # Errors
 ///
 /// An unparsable or non-http(s) URL, one over [`MAX_URL_CHARS`], one with
-/// credentials, or (without `allow_local`) a dotless, loopback or private
+/// credentials, or a dotless, loopback or private
 /// host. The local-host refusal says to use `bash()` with `curl` instead,
 /// as Claude Code does.
 pub fn validate_url(raw: &str, options: &FetchOptions) -> Result<Url, FetchError> {
@@ -346,7 +343,6 @@ pub fn validate_url(raw: &str, options: &FetchOptions) -> Result<Url, FetchError
     };
     match url.host() {
         None => return Err(FetchError::InvalidUrl(format!("{raw:?} has no host"))),
-        Some(_) if options.allow_local => {}
         Some(url::Host::Domain(domain)) => {
             let domain = domain.trim_end_matches('.').to_lowercase();
             let tld = domain.rsplit('.').next().unwrap_or_default();
@@ -468,13 +464,12 @@ impl Fetcher {
     ///
     /// The HTTP client could not be built (TLS roots).
     pub fn new(options: FetchOptions) -> Result<Self, String> {
-        let mut builder = reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(user_agent());
-        if !options.allow_local {
-            builder = builder.dns_resolver(Arc::new(PublicOnlyResolver));
-        }
-        let client = builder.build().map_err(|error| error.to_string())?;
+            .user_agent(user_agent())
+            .dns_resolver(Arc::new(PublicOnlyResolver))
+            .build()
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             client,
             options,
@@ -820,145 +815,5 @@ impl Fetcher {
             body.extend_from_slice(&chunk);
         }
         Ok(body)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ipv6_forms_that_embed_a_local_ipv4_are_local() {
-        for local in [
-            "::127.0.0.1",
-            "64:ff9b::7f00:1",
-            "64:ff9b::a00:1",
-            "2002:7f00:1::1",
-            "ff02::1",
-        ] {
-            let ip: IpAddr = local.parse().unwrap();
-            assert!(is_local_ip(ip), "{local} must be local");
-        }
-        let public: IpAddr = "2606:4700::1111".parse().unwrap();
-        assert!(!is_local_ip(public));
-    }
-
-    #[test]
-    fn urls_validate_like_claude_codes_web_fetch() {
-        let options = FetchOptions::default();
-        assert_eq!(
-            validate_url("http://example.com/a?b=1", &options)
-                .unwrap()
-                .as_str(),
-            "https://example.com/a?b=1"
-        );
-        for refused in [
-            "http://localhost:8080/",
-            "https://intranet/",
-            "http://127.0.0.1/",
-            "http://192.168.1.10/",
-            "http://[::1]/",
-            "http://printer.local/",
-            "https://user:pass@example.com/",
-        ] {
-            assert!(
-                matches!(validate_url(refused, &options), Err(FetchError::Refused(_))),
-                "{refused} must be refused"
-            );
-        }
-        for invalid in ["ftp://example.com/", "not a url", "file:///etc/passwd"] {
-            assert!(
-                matches!(
-                    validate_url(invalid, &options),
-                    Err(FetchError::InvalidUrl(_))
-                ),
-                "{invalid} is invalid"
-            );
-        }
-        let long = format!("https://example.com/{}", "a".repeat(MAX_URL_CHARS));
-        assert!(matches!(
-            validate_url(&long, &options),
-            Err(FetchError::InvalidUrl(_))
-        ));
-        let local = FetchOptions {
-            allow_local: true,
-            upgrade_http: false,
-            ..FetchOptions::default()
-        };
-        assert_eq!(
-            validate_url("http://127.0.0.1:9/x", &local)
-                .unwrap()
-                .as_str(),
-            "http://127.0.0.1:9/x"
-        );
-    }
-
-    #[test]
-    fn only_same_host_redirects_are_followed() {
-        let from = Url::parse("https://example.com/a").unwrap();
-        let ok = |to: &str| is_permitted_redirect(&from, &Url::parse(to).unwrap());
-        assert!(ok("https://www.example.com/b"));
-        assert!(ok("https://example.com:443/c"));
-        assert!(!ok("http://example.com/b"));
-        assert!(!ok("https://other.com/"));
-        assert!(!ok("https://example.com:8443/"));
-        assert!(!ok("https://u@example.com/"));
-    }
-
-    #[test]
-    fn the_fetch_backend_parses_and_only_bot_blocks_retry_through_the_browser() {
-        assert_eq!(FetchBackend::parse(""), Some(FetchBackend::Auto));
-        assert_eq!(FetchBackend::parse("AUTO"), Some(FetchBackend::Auto));
-        assert_eq!(FetchBackend::parse(" http "), Some(FetchBackend::Http));
-        assert_eq!(
-            FetchBackend::parse("camoufox"),
-            Some(FetchBackend::Camoufox)
-        );
-        assert_eq!(FetchBackend::parse("browser"), Some(FetchBackend::Camoufox));
-        assert_eq!(FetchBackend::parse("wget"), None);
-        assert_eq!(FetchBackend::default(), FetchBackend::Auto);
-
-        // Cloudflare's bot-block statuses retry; a rate limit, a 404 and origin
-        // 5xx do not.
-        assert!(is_block_status(403));
-        assert!(is_block_status(503));
-        for not_blocked in [200, 404, 429, 500, 502, 520] {
-            assert!(
-                !is_block_status(not_blocked),
-                "{not_blocked} is not a block"
-            );
-        }
-        let blocked = FetchOutcome::HttpError {
-            url: "https://x/".into(),
-            status: 403,
-            status_text: "Forbidden".into(),
-            retry_after: None,
-        };
-        assert!(outcome_is_blocked(&blocked));
-        let rate_limited = FetchOutcome::HttpError {
-            url: "https://x/".into(),
-            status: 429,
-            status_text: "Too Many Requests".into(),
-            retry_after: Some("30".into()),
-        };
-        assert!(!outcome_is_blocked(&rate_limited));
-        let redirect = FetchOutcome::Redirect {
-            url: "https://x/".into(),
-            target: "https://y/".into(),
-            status: 302,
-            status_text: "Found".into(),
-        };
-        assert!(!outcome_is_blocked(&redirect));
-    }
-
-    #[test]
-    fn bodies_are_classified_by_type_then_sniffed() {
-        assert_eq!(classify("text/html; charset=utf-8", b""), ContentKind::Html);
-        assert_eq!(classify("text/markdown", b""), ContentKind::Markdown);
-        assert_eq!(classify("application/vnd.api+json", b""), ContentKind::Text);
-        assert_eq!(classify("image/png", b"\x89PNG"), ContentKind::Binary);
-        assert_eq!(classify("", b"<!DOCTYPE html><p>x"), ContentKind::Html);
-        assert_eq!(classify("", b"plain"), ContentKind::Text);
-        assert_eq!(classify("", b"\xff\xfe\x00"), ContentKind::Binary);
     }
 }

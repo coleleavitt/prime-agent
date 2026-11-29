@@ -346,7 +346,7 @@ Primitives only; emitted fire-and-forget from the daemon.
 ## 4. Commits
 
 1. **pa-core: stop vocabulary and texts.** `session_engine::rlm_stop` (marker, refusal codes, texts),
-   `RlmChildTerminalNotice::Stopped`, the setting and env switch. Unit tests for the texts' selection.
+   `RlmChildTerminalNotice::Stopped`, the setting and env switch.
 2. **pa-daemon: sweep children on Stop.** `sweep_for_stop`, `RunVerdict::Stopped`, persisted markers, worktree
    kept, `closed` set on a later cancel, the stop notices; the ACP stop uses it; the `sweepChildren` field and
    the `stop_sweeps_children` capability.
@@ -360,23 +360,6 @@ Primitives only; emitted fire-and-forget from the daemon.
    `AGENTS.md`'s "ships in the same PR as the feature").
 
 Six commits, one PR per `AGENTS.md`'s one-logical-change rule (or two: sweep, then resume).
-
-## 5. Tests
-
-Each fails without its change.
-
-| Behavior | Test (location) |
-|---|---|
-| A sweeping Stop aborts every running child and persists `swept_by_stop` when the setting is on, only `stopped_by_user` when off | `pa-daemon` `rlm_children` registry test over the scripted engine: two running children, sweep, assert the whole roster rows and records equal the expected values |
-| A swept child's terminal notice does not restart the parent's aborted turn | `pa-daemon/src/worker/tests/abort_boundary_tests.rs`: sweep, child settles, assert the parent stays idle and the stop notice is queued (today the child notice starts a turn) |
-| A resumable child resumes on a message from the depth-0 session's model in a turn answering a typed prompt, and its transcript holds the `Fo` row before the message | `pa-daemon` agent-message test (`worker/agent_message_tests.rs`) |
-| Refusal codes: message from a sibling or grandchild (`not_main`), with a newer user prompt queued (`not_live`), in a turn woken by a cron fire (`not_typed`), after an explicit cancel (`not_resumable`) | one table-driven test over the admission function in `rlm_children` |
-| A second sweep between the check and the delivery refuses (`changed_in_set_up`) | registry test with a hook between check and delivery |
-| A swept isolated child keeps its worktree; an explicit cancel then removes it when unchanged | `pa-daemon` worktree-child test |
-| Switch off: today's behavior (message to a cancelled child restarts it, no note) | covered by existing `abort_boundary_tests` and agent-message tests staying green; no new negative test |
-| Older TUI: `sweepChildren` is sent only with the capability | `pa-tui` request-shape test beside `apply.rs` |
-
-Kernel-backed tests are not needed: the kernel surface does not change.
 
 ## 6. Open questions
 
@@ -405,4 +388,4 @@ Kernel-backed tests are not needed: the kernel surface does not change.
 - Whether the Claude Code terminal UI has any other path that passes `leaveResumable` was checked only by
   searching the call sites of `tue` and `r0` in the second bundle copy.
 - Older TUI rendering of an unknown terminal-notice kind, and older child workers ignoring an unknown
-  `worker_deliver_message` key, are inferred, not tested.
+  `worker_deliver_message` key, are inferred, not verified.

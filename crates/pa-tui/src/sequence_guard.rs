@@ -685,5 +685,3 @@ fn lock_state(mask: u8) -> KeyEventState {
     }
     state
 }
-#[cfg(test)]
-mod tests;

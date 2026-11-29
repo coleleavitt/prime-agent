@@ -13,7 +13,7 @@
 //! struct of session facts captured in `create_session` (the daemon model
 //! allowlist pin, the session model), a registry-backed model preflight
 //! (exact catalog match, TS short form, the stale-provider gate) that fails
-//! loudly before a run starts, and a unit battery in the child module. The
+//! loudly before a run starts. The
 //! executor's own children ride the existing `rlm.spawn` admission path,
 //! where the daemon allowlist pin is enforced per spawn.
 
@@ -282,7 +282,7 @@ impl FactoryHost {
     }
 
     /// A declared selector naming the session's own model the catalog does
-    /// not carry (a scripted or in-memory model): the spawn path resolves
+    /// not carry (a custom model): the spawn path resolves
     /// it, so the preflight gates only the stale/expired provider — the
     /// #3184 session-model fallback gate.
     fn session_model_fallback(&self, registry: &ModelRegistry, selector: &str) -> Option<AiModel> {
@@ -532,7 +532,3 @@ impl FactoryActivityRequest {
         })
     }
 }
-
-// The unit battery lives in the child module (factory_host::tests).
-#[cfg(test)]
-mod tests;

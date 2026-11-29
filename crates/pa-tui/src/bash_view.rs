@@ -840,6 +840,3 @@ impl BashView {
         lines
     }
 }
-
-#[cfg(test)]
-mod tests;

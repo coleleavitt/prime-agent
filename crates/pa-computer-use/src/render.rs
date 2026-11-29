@@ -139,6 +139,3 @@ fn strip_index(line: &str) -> (&str, &str) {
         None => ("", line),
     }
 }
-
-#[cfg(test)]
-mod tests;

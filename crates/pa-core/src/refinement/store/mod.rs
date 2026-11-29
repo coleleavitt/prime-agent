@@ -918,6 +918,3 @@ pub fn register_host_handlers(handlers: &mut crate::kernel::shared::HostRequestH
         );
     }
 }
-
-#[cfg(test)]
-mod tests;

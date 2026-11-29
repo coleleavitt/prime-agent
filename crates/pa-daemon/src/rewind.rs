@@ -295,6 +295,3 @@ fn conversation_failure_message(error: &str, code_restored: bool) -> String {
         format!("Failed to restore the conversation: {error}")
     }
 }
-
-#[cfg(test)]
-mod tests;

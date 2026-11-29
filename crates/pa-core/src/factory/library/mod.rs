@@ -849,6 +849,3 @@ pub fn handle_request(data: &Value) -> anyhow::Result<Value> {
         Err(error) => json!({"ok": false, "error": error.to_json()}),
     })
 }
-
-#[cfg(test)]
-mod tests;

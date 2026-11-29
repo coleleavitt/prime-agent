@@ -24,11 +24,7 @@ mod event_stream;
 mod providers;
 mod stream;
 
-#[cfg(test)]
-mod test_mock_http;
-
 pub use event_stream::{AssistantMessageEventExt, AssistantMessageEventStream};
-pub use providers::faux;
 
 /// Codex WebSocket session debugging and cleanup surface (TS
 /// `getOpenAICodexWebSocketDebugStats` and its reset/close siblings).

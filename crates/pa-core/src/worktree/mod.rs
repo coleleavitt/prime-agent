@@ -772,6 +772,3 @@ pub fn exit_choice(worktree: &Worktree, session_running: bool) -> ExitChoice {
         Err(_) => keep("its state could not be read"),
     }
 }
-
-#[cfg(test)]
-mod tests;

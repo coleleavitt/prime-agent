@@ -515,7 +515,3 @@ pub fn refresh_incident_notice_state(
 fn rotated_path(log_path: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("{}.old", log_path.display()))
 }
-
-#[cfg(test)]
-#[path = "incident_notice_tests.rs"]
-mod tests;

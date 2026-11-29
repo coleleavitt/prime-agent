@@ -9,7 +9,7 @@
 //! the bridge token; replay comes from the acknowledged-cursor
 //! position, never from a memory window. The transport is the shared
 //! [`pa_types::platform::transport`] contract, so the serving loop is
-//! identical over a VM-local socket and the loopback test listener.
+//! identical over a VM-local socket and a loopback listener.
 //!
 //! Lock rule: the journal mutex is never held across an outbox append
 //! or a client push (both can read the journal again through the
@@ -31,8 +31,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
-#[cfg(test)]
-use pa_types::daemon::cloud::CloudCommandReceipt;
 use pa_types::daemon::cloud::{CloudCommandId, CloudCursor, CloudEvent, CloudSessionStatus};
 use tokio::sync::{Notify, watch};
 
@@ -135,43 +133,9 @@ impl GuestProtocolServer {
         &self.token
     }
 
-    /// Terminal receipts restored without a settle record; surfaced
-    /// honestly (TS `listUncertainCommands`).
-    #[must_use]
-    #[cfg(test)]
-    pub fn list_uncertain(&self) -> Vec<CloudCommandReceipt> {
-        self.journal_lock().list_uncertain()
-    }
-
-    /// Ids of admitted commands the dispatcher has not claimed yet.
-    #[must_use]
-    #[cfg(test)]
-    pub fn list_pending_command_ids(&self) -> Vec<CloudCommandId> {
-        self.journal_lock()
-            .list_pending()
-            .into_iter()
-            .map(|receipt| receipt.command_id)
-            .collect()
-    }
-
-    /// Host assertion that one uncertain command never started: makes
-    /// it dispatchable again (TS `requeue`). Nothing else ever moves an
-    /// uncertain command — not the restore, not the claim loop.
-    ///
-    /// # Errors
-    ///
-    /// Returns the TS error when the command is unknown or not
-    /// uncertain, or the durable transition fails.
-    #[cfg(test)]
-    pub fn requeue_command(&self, command_id: &str) -> anyhow::Result<()> {
-        self.journal_lock().requeue(command_id)?;
-        self.notify_work();
-        Ok(())
-    }
-
     /// Serve connections until a release command stops the daemon (or
     /// [`begin_shutdown`] is called): the accept task plus the claim
-    /// loop, sharing the executor seam.
+    /// loop, sharing the executor.
     ///
     /// # Errors
     ///
@@ -180,7 +144,7 @@ impl GuestProtocolServer {
     pub async fn serve(
         self: &Arc<Self>,
         listener: Box<dyn pa_types::platform::transport::TransportListener>,
-        executor: Arc<dyn crate::cloud_guest::dispatch::GuestExecutor>,
+        executor: Arc<crate::cloud_guest::executor::GuestExecutor>,
     ) -> Result<()> {
         let accept = {
             let server = Arc::clone(self);
@@ -217,14 +181,6 @@ impl GuestProtocolServer {
         accept.abort();
         self.close_all_clients();
         Ok(())
-    }
-
-    /// Stop serving outside a release command (the harness's kill).
-    #[cfg(test)]
-    pub fn begin_shutdown(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        self.shutdown_tx.send_replace(true);
-        self.work_notify.notify_one();
     }
 
     /// True once release or shutdown stopped the serving loop.
@@ -304,7 +260,6 @@ impl GuestProtocolServer {
                 GuestDispatchOutcome::Failed { error } => {
                     journal.fail(command_id, error.as_deref())
                 }
-                GuestDispatchOutcome::Cancelled => journal.cancel(command_id),
             };
             settled.and_then(|()| {
                 journal

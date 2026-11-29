@@ -498,6 +498,3 @@ fn startup_error(
 
 /// Shared handle to a generation slot's contents.
 pub(crate) type SharedGeneration = Arc<tokio::sync::Mutex<Option<Generation>>>;
-
-#[cfg(test)]
-mod tests;

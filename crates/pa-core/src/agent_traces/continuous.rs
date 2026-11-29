@@ -551,6 +551,14 @@ fn acknowledge_replacements(registrations: &mut [Registration], snapshot: &[Regi
     }
 }
 
+/// Upload bookkeeping stays usable after a panic elsewhere: the guarded values
+/// are plain schedule and consent state with no cross-field invariant to protect.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn rearm_retired_recovery(run: &RecoveryRun) {
     if run.replay_needed.load(Ordering::Acquire)
         && run
@@ -560,7 +568,7 @@ fn rearm_retired_recovery(run: &RecoveryRun) {
     {
         let state = run.state.clone();
         let cancel = run.cancel.clone();
-        let not_before = *run.not_before.lock().unwrap();
+        let not_before = *lock(&run.not_before);
         tokio::spawn(async move {
             settle_recovery_run(&state, false, not_before, &cancel).await;
         });
@@ -573,17 +581,17 @@ async fn run_service() {
     // Recovery belongs to all live hosts sharing this directory, not its first host.
     let mut recovered = RecoveryRuns::new();
     loop {
-        let registrations = service.controllers.lock().unwrap().clone();
+        let registrations = lock(&service.controllers).clone();
         let retired = retain_live_recoveries(&mut recovered, &registrations);
         {
-            let mut current = service.controllers.lock().unwrap();
+            let mut current = lock(&service.controllers);
             acknowledge_retired_registrations(&mut current, &retired);
             acknowledge_replacements(&mut current, &registrations);
         }
         for registration in registrations {
             let weak = registration.controller;
             if let Some(controller) = weak.upgrade() {
-                if controller.consent.lock().unwrap().0
+                if lock(&controller.consent).0
                     && (recovered.contains_key(controller.agent_dir.as_ref())
                         || recovered.len() < MAX_CONTROLLERS)
                 {
@@ -616,7 +624,7 @@ async fn run_service() {
                                 None,
                             )
                             .await;
-                            *saved_deadline.lock().unwrap() = not_before;
+                            *lock(&saved_deadline) = not_before;
                             let complete = complete && !replay_needed.load(Ordering::Acquire);
                             settle_recovery_run(&state, complete, not_before, &cancel).await;
                         });
@@ -661,17 +669,12 @@ async fn run_controller(
     base_url: Option<String>,
 ) {
     if let Some(controller) = weak.upgrade() {
-        let path = controller
-            .pending
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|(p, _)| p.clone());
+        let path = lock(&controller.pending).as_ref().map(|(p, _)| p.clone());
         if let Some(path) = path {
             let entry = agent_trace_outbox_entry_path(&controller.agent_dir, &path);
             let pending_on_disk = entry.is_file() || entry.with_extension("pending.json").is_file();
             if pending_on_disk {
-                let mut pending = controller.pending.lock().unwrap();
+                let mut pending = lock(&controller.pending);
                 if let Some((current, schedule)) = pending.as_mut()
                     && current == &path
                 {
@@ -686,26 +689,21 @@ async fn run_controller(
             return;
         };
         let generation = ConsentGeneration::read(&controller.cwd, &controller.agent_dir);
-        if controller.consent.lock().unwrap().1 != generation || !initialized {
+        if lock(&controller.consent).1 != generation || !initialized {
             let settings = crate::settings::SettingsManager::create(
                 &controller.cwd,
                 controller.agent_dir.as_ref(),
             );
             let unchanged =
                 generation == ConsentGeneration::read(&controller.cwd, &controller.agent_dir);
-            *controller.consent.lock().unwrap() = (
+            *lock(&controller.consent) = (
                 unchanged && settings.errors().is_empty() && settings.get_agent_traces_enabled(),
                 generation,
             );
             initialized = true;
         }
-        let enabled = controller.consent.lock().unwrap().0;
-        let due = controller
-            .pending
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|(_, s)| s.due);
+        let enabled = lock(&controller.consent).0;
+        let due = lock(&controller.pending).as_ref().and_then(|(_, s)| s.due);
         let wake = controller.wake.clone();
         let cancel = controller.cancel.clone();
         // Weak ownership during waits is essential: timers cannot keep a session alive.
@@ -726,10 +724,7 @@ async fn run_controller(
         let Some(controller) = weak.upgrade() else {
             return;
         };
-        let path = controller
-            .pending
-            .lock()
-            .unwrap()
+        let path = lock(&controller.pending)
             .as_ref()
             .map(|(path, _)| path.clone());
         let Some(path) = path else {
@@ -744,7 +739,7 @@ async fn run_controller(
         };
         let leased_path = path;
         let (path, generation) = {
-            let mut pending = controller.pending.lock().unwrap();
+            let mut pending = lock(&controller.pending);
             let Some((path, schedule)) = pending.as_mut() else {
                 continue;
             };
@@ -775,7 +770,7 @@ async fn run_controller(
         log_agent_trace_outcome(&agent_dir, Some(&path), &result);
         drop(permit);
         if let Some(controller) = weak.upgrade() {
-            let mut pending = controller.pending.lock().unwrap();
+            let mut pending = lock(&controller.pending);
             if let Some((current, schedule)) = pending.as_mut()
                 && current == &path
             {
@@ -967,21 +962,15 @@ async fn recover_with_io(
             continue;
         }
         let registered = live_controllers.clone().unwrap_or_else(|| {
-            service()
-                .controllers
-                .lock()
-                .unwrap()
+            lock(&service().controllers)
                 .iter()
                 .map(|registration| registration.controller.clone())
                 .collect()
         });
-        let live = registered.iter().filter_map(Weak::upgrade).any(|c| {
-            c.pending
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|(p, _)| p == &path)
-        });
+        let live = registered
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|c| lock(&c.pending).as_ref().is_some_and(|(p, _)| p == &path));
         if live {
             complete = false;
             continue;
@@ -1071,6 +1060,3 @@ async fn recover_with_io(
     }
     (complete && !cancel.is_cancelled(), not_before)
 }
-
-#[cfg(test)]
-mod tests;

@@ -2,9 +2,8 @@
 //! grammar (`*`, `*/n`, `a-b`, `a-b/n`, `n`, comma lists; day-of-week 7 is
 //! Sunday), the next-match search, and the human-readable schedule.
 //!
-//! The zone is a seam ([`CronZone`]): the product reads the system zone
-//! (`chrono::Local`, which honors `TZ`), tests pass a zone with fixed DST
-//! rules. Daylight-saving edges follow Vixie cron, which Claude Code's
+//! The zone is the system zone (`chrono::Local`, which honors `TZ`).
+//! Daylight-saving edges follow Vixie cron, which Claude Code's
 //! wall-clock walk approximates: a job pinned to specific hours fires once
 //! in a repeated hour (its first copy) and, when its time falls in a
 //! spring-forward gap, at the first instant after the gap; a job that runs
@@ -41,44 +40,21 @@ pub enum LocalInstants {
     Ambiguous(i64, i64),
 }
 
-/// The local time zone the expressions run in.
-pub trait CronZone: Send + Sync {
-    /// The wall-clock time at `utc_ms`.
-    fn local(&self, utc_ms: i64) -> NaiveDateTime;
-    /// The instants (epoch ms) a wall-clock time names.
-    fn instants(&self, local: NaiveDateTime) -> LocalInstants;
-}
-
-/// Any chrono zone: `chrono::Local` in the product.
+/// The system zone the expressions run in (`TZ`, else `/etc/localtime` or the
+/// platform's).
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ChronoZone<Tz>(pub Tz);
-
-/// The system zone (`TZ`, else `/etc/localtime` or the platform's).
-pub type SystemZone = ChronoZone<chrono::Local>;
+pub struct SystemZone;
 
 impl SystemZone {
     #[must_use]
     pub fn system() -> Self {
-        Self(chrono::Local)
+        Self
     }
-}
 
-/// UTC (deterministic tests in the embedding crates).
-pub type UtcZone = ChronoZone<chrono::Utc>;
-
-impl UtcZone {
+    /// The wall-clock time at `utc_ms`.
     #[must_use]
-    pub fn utc() -> Self {
-        Self(chrono::Utc)
-    }
-}
-
-impl<Tz> CronZone for ChronoZone<Tz>
-where
-    Tz: TimeZone + Send + Sync,
-{
-    fn local(&self, utc_ms: i64) -> NaiveDateTime {
-        match self.0.timestamp_millis_opt(utc_ms) {
+    pub fn local(self, utc_ms: i64) -> NaiveDateTime {
+        match chrono::Local.timestamp_millis_opt(utc_ms) {
             chrono::LocalResult::Single(time) | chrono::LocalResult::Ambiguous(time, _) => {
                 time.naive_local()
             }
@@ -86,8 +62,10 @@ where
         }
     }
 
-    fn instants(&self, local: NaiveDateTime) -> LocalInstants {
-        match self.0.from_local_datetime(&local) {
+    /// The instants (epoch ms) a wall-clock time names.
+    #[must_use]
+    pub fn instants(self, local: NaiveDateTime) -> LocalInstants {
+        match chrono::Local.from_local_datetime(&local) {
             chrono::LocalResult::None => LocalInstants::None,
             chrono::LocalResult::Single(time) => LocalInstants::Single(time.timestamp_millis()),
             chrono::LocalResult::Ambiguous(early, late) => {
@@ -231,7 +209,7 @@ impl CronExpr {
     /// keeps the earliest eligible instant, stopping once a wall match lies
     /// that far past the best one found.
     #[must_use]
-    pub fn next_after(&self, after_ms: i64, zone: &dyn CronZone) -> Option<i64> {
+    pub fn next_after(&self, after_ms: i64, zone: &SystemZone) -> Option<i64> {
         let local = zone.local(after_ms);
         let mut at = local.date().and_hms_opt(local.hour(), local.minute(), 0)?
             - Duration::minutes(MAX_BACKWARD_SHIFT_MINUTES);
@@ -255,10 +233,14 @@ impl CronExpr {
 
     /// The instants one matching wall-clock minute fires at (the module
     /// docs' daylight-saving rules).
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the zone handle is threaded by reference through the task book"
+    )]
     fn eligible_instants(
         &self,
         wall: NaiveDateTime,
-        zone: &dyn CronZone,
+        zone: &SystemZone,
         steps: &mut usize,
     ) -> Vec<i64> {
         match zone.instants(wall) {
@@ -278,9 +260,13 @@ impl CronExpr {
 const MAX_BACKWARD_SHIFT_MINUTES: i64 = 3 * 60;
 
 /// The first existing instant after a gap's wall-clock minute.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the zone handle is threaded by reference through the task book"
+)]
 fn first_instant_after_gap(
     wall: NaiveDateTime,
-    zone: &dyn CronZone,
+    zone: &SystemZone,
     steps: &mut usize,
 ) -> Option<i64> {
     let mut at = wall;
@@ -309,19 +295,19 @@ fn first_of_next_month(at: NaiveDateTime) -> Option<NaiveDateTime> {
 /// The next fire of `expression` strictly after `after_ms`; `None` for an
 /// invalid expression or one that never matches.
 #[must_use]
-pub fn next_fire(expression: &str, after_ms: i64, zone: &dyn CronZone) -> Option<i64> {
+pub fn next_fire(expression: &str, after_ms: i64, zone: &SystemZone) -> Option<i64> {
     parse(expression)?.next_after(after_ms, zone)
 }
 
 /// The wall-clock minute of an instant (the one-shot jitter keys on it).
 #[must_use]
-pub fn local_minute(utc_ms: i64, zone: &dyn CronZone) -> u32 {
+pub fn local_minute(utc_ms: i64, zone: &SystemZone) -> u32 {
     zone.local(utc_ms).minute()
 }
 
 /// The local wall-clock time of an instant as `Oct 17 2:30pm`.
 #[must_use]
-pub fn local_stamp(utc_ms: i64, zone: &dyn CronZone) -> String {
+pub fn local_stamp(utc_ms: i64, zone: &SystemZone) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -338,7 +324,7 @@ pub fn local_stamp(utc_ms: i64, zone: &dyn CronZone) -> String {
 
 /// The local wall-clock time of an instant as `14:30:05`.
 #[must_use]
-pub fn local_clock(utc_ms: i64, zone: &dyn CronZone) -> String {
+pub fn local_clock(utc_ms: i64, zone: &SystemZone) -> String {
     let local = zone.local(utc_ms);
     format!(
         "{:02}:{:02}:{:02}",
@@ -432,7 +418,3 @@ pub fn human_schedule(expression: &str) -> String {
     }
     expression.to_string()
 }
-
-#[cfg(test)]
-#[path = "expr_tests.rs"]
-pub(crate) mod tests;

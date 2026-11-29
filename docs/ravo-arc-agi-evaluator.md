@@ -94,10 +94,7 @@ Verdicts looked like:
 
 Prerequisites were a working clone of ARC-AGI-3-Agents with `uv` and a `.env` holding `ARC_API_KEY` and
 `OPERATION_MODE=normal` (games download into `environment_files/` on first use and play locally afterwards), and
-candidate sources importing `Agent` relatively (`from ..agent import Agent`) like the shipped templates. The TS tests
-(`packages/coding-agent/test/ravo-arc-agi-evaluator.test.ts`) used an injected fake runner and a captured scorecard
-fixture; a real end-to-end smoke (`packages/coding-agent/test/ravo-arc-agi-evaluator-smoke.test.ts`) ran only with
-`ARC_SMOKE=1`.
+candidate sources importing `Agent` relatively (`from ..agent import Agent`) like the shipped templates.
 
 ## Cost
 

@@ -60,7 +60,7 @@ A missed 1 s tool-path deadline keeps only this process off the repo's tool path
 
 ## Public API
 
-`WorkspaceRecall` (+ `RecallOptions`, `MarkOutcome`, `SkipReason`, `MarkWriter` for embedders and tests), and the
+`WorkspaceRecall` (+ `RecallOptions`, `MarkOutcome`, `SkipReason`, `MarkWriter` for embedders), and the
 building blocks re-exported from `lib.rs`: `capture_workspace`, `workspace_digest`, `is_fully_verifiable`,
 `write_recall_mark`, `read_recall_mark`, `read_recall_skip`, `recall_mark_path`, `recall_skip_path`,
 `recall_repo_key`, `witness_workspace`, `render_recall_block`, the claim predicates, and their types.

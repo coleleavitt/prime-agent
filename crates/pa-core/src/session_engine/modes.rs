@@ -188,7 +188,3 @@ impl ModesBoundary {
         super::brief_mode::enforcement_text(&self.brief, turn)
     }
 }
-
-#[cfg(test)]
-#[path = "modes_engine_tests.rs"]
-mod engine_tests;

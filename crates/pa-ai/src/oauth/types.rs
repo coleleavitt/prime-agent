@@ -1,6 +1,6 @@
 //! The shared login-UI shapes of the subscription OAuth flows. The
-//! TUI renders the inline auth panel behind them, tests script the
-//! answers; the flows stay surface-agnostic.
+//! TUI renders the inline auth panel behind them; the flows stay
+//! surface-agnostic.
 
 use std::future::Future;
 use std::pin::Pin;

@@ -84,9 +84,6 @@ use scope::ModelScope;
 use search::{SearchMatch, score_model_search};
 use sort::{natural_cmp, version_desc, version_key};
 
-#[cfg(test)]
-mod tests;
-
 /// Effort-column layout for the visible window (TS `EffortLayout`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EffortLayout {

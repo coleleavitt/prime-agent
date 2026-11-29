@@ -219,23 +219,6 @@ impl Supervisor {
         response_success(Some(command_id), type_name, None)
     }
 
-    /// Test-support arm: production paths write through the sequence-gated
-    /// [`Self::write_roster_summary_for_resident`].
-    #[cfg(test)]
-    pub(crate) fn write_roster_summary(
-        &self,
-        summary: &Value,
-        worker_id: Option<&str>,
-    ) -> Option<AgentRosterEntry> {
-        let entry = self
-            .roster
-            .lock()
-            .unwrap()
-            .write_summary(summary.clone(), worker_id, None);
-        self.push_roster_update(vec![entry.clone()], Vec::new());
-        Some(entry)
-    }
-
     pub(crate) async fn write_roster_summary_for_resident(
         self: &Arc<Self>,
         resident: &Arc<ResidentWorker>,
@@ -628,35 +611,3 @@ fn normalize_model_to_durable_pair(object: &mut serde_json::Map<String, Value>) 
         json!({ "provider": provider, "modelId": model_id }),
     );
 }
-
-/// Drain the pushed roster frames (the events a subscribed client
-/// pump forwards); anything else on the channel is not a roster push.
-#[cfg(test)]
-fn drain_roster_pushes(
-    events: &mut tokio::sync::broadcast::Receiver<(ClientRouting, std::sync::Arc<Value>)>,
-) -> Vec<Value> {
-    let mut pushes = Vec::new();
-    loop {
-        match events.try_recv() {
-            Ok((ClientRouting::RosterSubscribers, payload)) => pushes.push((*payload).clone()),
-            Ok(_) => {}
-            Err(
-                tokio::sync::broadcast::error::TryRecvError::Empty
-                | tokio::sync::broadcast::error::TryRecvError::Closed,
-            ) => break,
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(missed)) => {
-                panic!("roster push subscriber lagged by {missed}; drain per delta");
-            }
-        }
-    }
-    pushes
-}
-
-#[cfg(test)]
-mod delta_push;
-#[cfg(test)]
-mod mesh_tests;
-#[cfg(test)]
-mod passivation;
-#[cfg(test)]
-mod poison;

@@ -52,8 +52,7 @@ Behavioural spec: the TS product's `packages/coding-agent/src/core/ravo/failure-
 
 ## Files owned
 
-All byte-compatible with the TS product (proved by `tests/golden.rs` against outputs of the TS sources run under node;
-`tests/fixtures/golden/generate.ts` regenerates them):
+All byte-compatible with the TS product:
 
 - the `failures` key of `<sessionArtifactDir>/harness/harness_state.json` (local: the session's counts and its scan
   cursor) and of `<agentDir>/harness/harness_state.json` (global: counts across sessions; the cursor stays 0). The

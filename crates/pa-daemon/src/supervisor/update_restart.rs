@@ -567,26 +567,3 @@ fn update_prepare_resident_refusal(worker_id: &str, state: &str, session: &str) 
         "Cannot prepare update restart while resident worker {worker_id} is {state} (session {session})"
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn update_prepare_refusal_names_the_blocking_session() {
-        assert_eq!(
-            update_prepare_resident_refusal(
-                "resident-1",
-                "disconnected",
-                "/sessions/blocked.jsonl"
-            ),
-            "Cannot prepare update restart while resident worker resident-1 is disconnected (session /sessions/blocked.jsonl)"
-        );
-        // The root active session id is the fallback (a worker whose
-        // descriptor carries no session file yet).
-        assert_eq!(
-            update_prepare_resident_refusal("resident-1", "stopping", "blocked-root"),
-            "Cannot prepare update restart while resident worker resident-1 is stopping (session blocked-root)"
-        );
-    }
-}

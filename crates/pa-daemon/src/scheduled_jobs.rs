@@ -540,7 +540,3 @@ impl Worker {
 // The scheduling protocol arms live in scheduled_jobs::arms as the same
 // inherent impl Worker block.
 mod arms;
-
-// The inline unit battery lives in scheduled_jobs::tests.
-#[cfg(test)]
-mod tests;

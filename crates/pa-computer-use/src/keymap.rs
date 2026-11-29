@@ -217,6 +217,3 @@ fn function_key(lowered: &str) -> Option<String> {
         .find(|number| lowered == format!("f{number}"))
         .map(|number| format!("F{number}"))
 }
-
-#[cfg(test)]
-mod tests;

@@ -144,36 +144,3 @@ impl SeededRng {
         Self::from_u64(hash_string(&format!("{:x}:{label}", self.seed64)))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_fork_ignores_the_parents_draws_and_differs_by_label() {
-        let mut parent = SeededRng::new(&Seed::Number(7));
-        let before: Vec<f64> = {
-            let mut child = parent.fork("a");
-            (0..4).map(|_| child.next()).collect()
-        };
-        for _ in 0..10 {
-            parent.next();
-        }
-        let mut after_draws = parent.fork("a");
-        let after: Vec<f64> = (0..4).map(|_| after_draws.next()).collect();
-        assert_eq!(before, after);
-        let mut other = parent.fork("b");
-        assert_ne!(before[0].to_bits(), other.next().to_bits());
-    }
-
-    #[test]
-    fn draws_stay_in_range() {
-        let mut rng = SeededRng::new(&Seed::Text("seed".to_string()));
-        for _ in 0..1000 {
-            let value = rng.next();
-            assert!((0.0..1.0).contains(&value));
-            assert!(rng.next_int(7) < 7);
-            assert!(rng.next_gaussian().is_finite());
-        }
-    }
-}

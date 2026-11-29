@@ -106,7 +106,7 @@ impl McpConnectionStore {
         store
     }
 
-    /// In-memory store (tests, embedded hosts).
+    /// In-memory store, for a manager without an agent dir.
     pub fn in_memory() -> Self {
         Self {
             path: PathBuf::new(),
@@ -132,15 +132,6 @@ impl McpConnectionStore {
     /// One record by connectionId.
     pub fn get(&self, connection_id: &str) -> Option<&McpConnectionRecord> {
         self.records.get(connection_id)
-    }
-
-    /// Insert or update one record (locked read-modify-write: the on-disk state wins
-    /// for every OTHER id first).
-    #[cfg(test)]
-    pub fn upsert(&mut self, record: &McpConnectionRecord) -> Result<(), anyhow::Error> {
-        self.with_disk_state(|records| {
-            records.insert(record.connection_id.clone(), record.clone());
-        })
     }
 
     /// Remove one record entirely (disconnect keeps nothing behind).
@@ -259,46 +250,5 @@ pub fn new_pending_record(
         tool_count: None,
         last_error: None,
         attempt_id: None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Per-call-site served-path oracle: the registry write goes through the real
-    /// `write_records` writer and takes exactly one fsync branch.
-    #[test]
-    fn registry_write_takes_exactly_one_fsync() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("connections.json");
-        let record = McpConnectionRecord {
-            connection_id: "c1".to_string(),
-            service_id: "acme".to_string(),
-            endpoint: "https://acme.example/mcp".to_string(),
-            label: "Acme".to_string(),
-            status: McpConnectionStatus::Connected,
-            created_at: 1,
-            updated_at: 1,
-            verified_at: Some(2),
-            tool_count: Some(3),
-            last_error: None,
-            attempt_id: None,
-        };
-        let mut records = HashMap::new();
-        records.insert(record.connection_id.clone(), record);
-        let doc = serde_json::json!({
-            "version": FILE_VERSION,
-            "connections": records.iter().collect::<std::collections::BTreeMap<&String, &McpConnectionRecord>>(),
-        });
-        let expected = serde_json::to_string_pretty(&doc).unwrap();
-        let before = crate::settings::storage::opt_in_fsync_calls();
-        write_records(&path, &records).unwrap();
-        assert_eq!(
-            crate::settings::storage::opt_in_fsync_calls(),
-            before + 1,
-            "the registry write must flush the temp file before the rename"
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
     }
 }

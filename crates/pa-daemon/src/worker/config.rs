@@ -3,13 +3,11 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow};
-use serde_json::Value;
 
 use super::{
     WORKER_ACTIVE_SESSION_ID_ENV,
     WORKER_INSTANCE_ID_ENV,
     WORKER_RECOVERY_JOURNAL_ENV,
-    WORKER_SCRIPT_ENV,
     WORKER_SOCKET_ENV,
     WORKER_SUPERVISOR_SOCKET_ENV,
     WORKER_TELEMETRY_DISABLED_ENV,
@@ -26,7 +24,6 @@ pub struct WorkerConfig {
     pub active_session_id: String,
     pub agent_dir: PathBuf,
     pub recovery_journal_path: PathBuf,
-    pub script: Option<Value>,
     /// Telemetry opt-out inherited from the create command ("1" = disabled;
     /// absent/other = enabled). Sessions created on this worker install no
     /// telemetry subscriber.
@@ -63,12 +60,6 @@ impl WorkerConfig {
             },
             PathBuf::from,
         );
-        let script = std::env::var_os(WORKER_SCRIPT_ENV)
-            .map(PathBuf::from)
-            .and_then(|path| {
-                let content = std::fs::read_to_string(path).ok()?;
-                serde_json::from_str::<Value>(&content).ok()
-            });
         let telemetry_disabled =
             std::env::var_os(WORKER_TELEMETRY_DISABLED_ENV).map(|value| value == "1");
         Ok(WorkerConfig {
@@ -79,7 +70,6 @@ impl WorkerConfig {
             active_session_id,
             agent_dir,
             recovery_journal_path,
-            script,
             telemetry_disabled,
         })
     }

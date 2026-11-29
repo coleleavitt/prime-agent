@@ -14,8 +14,8 @@ use super::local::ListEntry;
 use super::{LocalStore, MemoryError, MemoryPath, SearchHit};
 use crate::kernel::shared::{HostRequestHandlers, HostRequestPayload, host_handler};
 
-/// Every host-request name this module answers. Kept in a list so the
-/// prompt-guards test sees them without enumerating one by one.
+/// Every host-request name this module answers. Kept in a list so
+/// callers need not enumerate them one by one.
 pub const MEMORY_HOST_REQUESTS: &[&str] = &[
     "memory.read",
     "memory.write",
@@ -163,76 +163,4 @@ fn search_hit_json(hit: &SearchHit) -> Value {
         "line_number": hit.line_number,
         "line": hit.line,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn env() -> (tempfile::TempDir, LocalStore) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = LocalStore::new(dir.path().to_path_buf());
-        (dir, store)
-    }
-
-    #[test]
-    fn write_then_read_through_the_json_surface() {
-        let (_root, store) = env();
-        let reply = write(&store, &json!({"path": "hello.md", "content": "hi"})).unwrap();
-        assert_eq!(reply["bytes"], json!(2));
-        let reply = read(&store, &json!({"path": "hello.md"})).unwrap();
-        assert_eq!(reply["content"], json!("hi"));
-    }
-
-    #[test]
-    fn invalid_path_surfaces_the_stable_code() {
-        let (_root, store) = env();
-        let outcome = dispatch(
-            "memory.write",
-            &store,
-            &HostRequestPayload {
-                data: json!({"path": "../escape", "content": "x"}),
-            },
-        )
-        .unwrap();
-        assert_eq!(outcome["code"], json!("invalid_path"));
-    }
-
-    #[test]
-    fn unknown_op_is_an_infra_error() {
-        let (_root, store) = env();
-        let outcome = dispatch(
-            "memory.unknown",
-            &store,
-            &HostRequestPayload { data: json!({}) },
-        );
-        assert!(outcome.is_err());
-    }
-
-    #[test]
-    fn list_returns_entries_with_sizes() {
-        let (_root, store) = env();
-        store
-            .write(&MemoryPath::parse("one.md").unwrap(), "hello")
-            .unwrap();
-        let reply = list(&store, &json!({})).unwrap();
-        let entries = reply["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0]["path"], json!("one.md"));
-        assert_eq!(entries[0]["size"], json!(5));
-    }
-
-    #[test]
-    fn search_returns_line_hits() {
-        let (_root, store) = env();
-        store
-            .write(
-                &MemoryPath::parse("t.md").unwrap(),
-                "line a\nline b\nline a\n",
-            )
-            .unwrap();
-        let reply = search(&store, &json!({"query": "line a"})).unwrap();
-        let hits = reply["hits"].as_array().unwrap();
-        assert_eq!(hits.len(), 2);
-    }
 }

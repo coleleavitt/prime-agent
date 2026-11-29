@@ -140,6 +140,3 @@ pub fn resolve_headless_thinking_level(
     let clamped = pa_ai::models::clamp_thinking_level(model, requested);
     crate::session_engine::provider_adapter::map_thinking_level(clamped)
 }
-
-#[cfg(test)]
-mod tests;

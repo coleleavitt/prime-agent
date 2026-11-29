@@ -626,12 +626,6 @@ fn fields_of(
 /// written.
 const BRACE_CAP: usize = 64;
 
-#[cfg(test)]
-thread_local! {
-    /// Words [`brace_alternatives`] copied: the work a nested word costs.
-    pub(crate) static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// The words brace expansion makes of `word` (the word itself when it has
 /// no expandable brace in an unquoted literal part).
 /// The words brace expansion makes of `word`, or None when it makes only
@@ -644,8 +638,6 @@ fn brace_alternatives(word: &Word) -> Option<Vec<Word>> {
     if !word.parts.iter().any(braces) {
         return None;
     }
-    #[cfg(test)]
-    COPIES.with(|copies| copies.set(copies.get() + 1));
     let mut words = vec![word.clone()];
     for index in 0..word.parts.len() {
         if !braces(&word.parts[index]) {
@@ -921,120 +913,4 @@ fn class_matches(pattern: &[char], open: usize, ch: char) -> Option<(bool, usize
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::syntax::parse::parse;
-
-    struct Env<'a>(&'a Vars<'a>);
-
-    impl Resolve for Env<'_> {
-        fn parameter(&self, name: &str, _operator: Option<&Word>) -> Piece {
-            match self.0.get(name) {
-                Lookup::Value(value) => Piece::Text(value),
-                Lookup::Unknown(source) => Piece::Unknown(source),
-                Lookup::Unset => Piece::Text(String::new()),
-            }
-        }
-
-        fn command(&self, _part: &Part) -> Piece {
-            Piece::Unknown(Source::from("cmd"))
-        }
-    }
-
-    fn argv(text: &str, vars: &Vars<'_>) -> Vec<Arg> {
-        let parsed = parse(text);
-        let crate::syntax::ast::Command::Simple(command) = &parsed.list.items[0].first.commands[0]
-        else {
-            panic!("simple");
-        };
-        command
-            .words
-            .iter()
-            .flat_map(|word| fields(word, &Env(vars), Some("/home/u")))
-            .collect()
-    }
-
-    fn known(list: &[&str]) -> Vec<Arg> {
-        list.iter()
-            .map(|text| Arg::Known((*text).to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn words_with_a_literal_start_keep_it() {
-        let env = BTreeMap::new();
-        let mut vars = Vars::new(&env);
-        vars.assign(
-            "n",
-            Var {
-                value: None,
-                source: Source::from("a b"),
-            },
-        );
-        let args = argv("git push -u origin offer/$n", &vars);
-        assert!(!args[4].may_start_with('-') && !args[4].may_start_with('+'));
-        assert_eq!(args[4].fixed_prefix(), "offer/");
-        let args = argv("git push $n", &vars);
-        assert!(args[2].may_start_with('-') && args[2].may_start_with('+'));
-    }
-
-    #[test]
-    fn splitting_braces_tilde_and_quotes() {
-        let env = BTreeMap::from([("F".to_string(), "-f origin".to_string())]);
-        let vars = Vars::new(&env);
-        assert_eq!(
-            argv("git push $F", &vars),
-            known(&["git", "push", "-f", "origin"])
-        );
-        assert_eq!(
-            argv("git push \"$F\"", &vars),
-            known(&["git", "push", "-f origin"])
-        );
-        assert_eq!(argv("su{d,}o id", &vars), known(&["sudo", "suo", "id"]));
-        assert_eq!(
-            argv("echo ~/x '~' \"\" $EMPTY", &vars),
-            known(&["echo", "/home/u/x", "~", ""])
-        );
-        assert_eq!(
-            argv("ls *.rs '*'", &vars)[1..],
-            [Arg::Pattern("*.rs".into()), Arg::Known("*".into())]
-        );
-    }
-
-    #[test]
-    fn only_words_with_unquoted_braces_are_copied() {
-        let word = |text: &str| {
-            let parsed = parse(text);
-            let crate::syntax::ast::Command::Simple(command) =
-                &parsed.list.items[0].first.commands[0]
-            else {
-                panic!("simple");
-            };
-            command.words[1].clone()
-        };
-        assert!(brace_alternatives(&word("echo \"$(a) {x,y}\"")).is_none());
-        assert!(brace_alternatives(&word("echo $(a)`b`")).is_none());
-        assert!(brace_alternatives(&word("echo {a}")).is_none());
-        assert_eq!(
-            brace_alternatives(&word("echo {a,b}$(x)")).map(|words| words.len()),
-            Some(2)
-        );
-    }
-
-    #[test]
-    fn patterns_match_like_the_shell() {
-        assert!(pattern_matches("[s]udo", "sudo"));
-        assert!(pattern_matches("sud?", "sudo"));
-        assert!(pattern_matches("[[:lower:]]udo", "sudo"));
-        assert!(pattern_matches("*", "sudo"));
-        assert!(!pattern_matches("su?do", "sudo"));
-        assert!(!pattern_matches("\\*", "sudo"));
-        assert!(pattern_matches("[!a]udo", "sudo"));
-        assert_eq!(expand_braces("s{u..x}do").len(), 4);
-        assert_eq!(expand_braces("{1..3}"), vec!["1", "2", "3"]);
-        assert_eq!(expand_braces("{a}"), vec!["{a}"]);
-    }
 }

@@ -1,5 +1,5 @@
-//! `rlm.mcp.call_tool` round-trip benchmark (verifier tooling, not a test):
-//! a real `python -m rlm.repl` kernel calls a local fake stdio MCP server
+//! `rlm.mcp.call_tool` round-trip benchmark (verifier tooling):
+//! a real `python -m rlm.repl` kernel calls a local stdio MCP server
 //! declared in `mcpServers`, through the session's own `mcp.*` host
 //! handlers. The cell times each `await mcp.call_tool(...)` itself, so the
 //! numbers are what model-authored code observes. The first call (which
@@ -83,7 +83,6 @@ async fn main() {
         agent_dir: None,
         get_catalog_sources: None,
         remote_source: None,
-        probe_override: None,
     })));
     let mut handlers = HostRequestHandlers::new();
     McpManager::register_host_handlers(&manager, &mut handlers);

@@ -31,7 +31,6 @@ use crate::session::{
     Session,
     TargetArg,
     TextArg,
-    Timing,
     apps_json,
 };
 use crate::spec::AppSpec;
@@ -97,7 +96,6 @@ impl ComputerUse {
         let context = Arc::new(HostContext::new(
             Policy::for_agent_dir(&config.agent_dir),
             config.telemetry,
-            Timing::default(),
         ));
         Self {
             backends: Backends::new(config.agent_dir),
@@ -373,7 +371,7 @@ impl Backends {
     /// exports DISPLAY through xwayland-satellite too), else X11 when
     /// xdotool is on PATH.
     fn detect(&self, context: &Arc<HostContext>) -> Option<&dyn Backend> {
-        let kind = detect_kind(&crate::process::SystemTools)?;
+        let kind = detect_kind(&crate::process::Tools)?;
         let slot = match kind {
             PlatformKind::Mac => &self.built[0],
             PlatformKind::X11 => &self.built[1],
@@ -428,8 +426,12 @@ impl Backends {
     }
 }
 
-/// The detection rule, over the environment seam.
-pub(crate) fn detect_kind(tools: &dyn crate::process::Tools) -> Option<PlatformKind> {
+/// The detection rule, over the process environment.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "`Tools` is a zero-sized handle to the host process environment, passed around like any other backend dependency"
+)]
+pub(crate) fn detect_kind(tools: &crate::process::Tools) -> Option<PlatformKind> {
     if cfg!(target_os = "macos") {
         return Some(PlatformKind::Mac);
     }
@@ -443,7 +445,11 @@ pub(crate) fn detect_kind(tools: &dyn crate::process::Tools) -> Option<PlatformK
 }
 
 /// `WAYLAND_DISPLAY` plus a `NIRI_SOCKET` naming a live socket.
-fn niri_session(tools: &dyn crate::process::Tools) -> bool {
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "`Tools` is a zero-sized handle to the host process environment, passed around like any other backend dependency"
+)]
+fn niri_session(tools: &crate::process::Tools) -> bool {
     if tools
         .env("WAYLAND_DISPLAY")
         .is_none_or(|display| display.is_empty())
@@ -455,6 +461,3 @@ fn niri_session(tools: &dyn crate::process::Tools) -> bool {
         .filter(|path| !path.is_empty())
         .is_some_and(|path| tools.is_socket(&path))
 }
-
-#[cfg(test)]
-mod tests;

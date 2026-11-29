@@ -12,8 +12,7 @@ use super::{TAILSCALE_BINARY, TailscaleProbe, run_tailscale, trim_trailing_dots}
 
 /// Detect the CLI at `program` and, when present, this node's tailnet
 /// state. The detection seam the mesh builds on: the public commands pass
-/// [`trusted_tailscale_path`]'s resolution, tests and the mesh pass their
-/// own path.
+/// [`trusted_tailscale_path`]'s resolution.
 pub(crate) async fn probe_tailscale(program: &OsStr) -> TailscaleProbe {
     let version = run_tailscale(program, &["version"]).await;
     if let Some(kind) = version.spawn_error {

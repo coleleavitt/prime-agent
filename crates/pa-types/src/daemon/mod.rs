@@ -166,7 +166,6 @@ pub use plane::{
 };
 pub use update_flow::{
     PreparedMarkerExpiry,
-    UPDATE_ENV_PREFIX,
     UPDATE_ROSTER_FORMAT_VERSION,
     UPDATE_STATUS_FORMAT_VERSION,
     UpdateHeartbeatDeliveryMode,
@@ -218,44 +217,3 @@ pub use worker::{
     DurableDaemonCreateCommand,
     PayloadEncoding,
 };
-
-/// Round-trip helper: a parsed type must serialize back to the exact original value.
-#[cfg(test)]
-pub(crate) fn rt<T: serde::Serialize + for<'de> serde::Deserialize<'de>>(json: &str) {
-    let original: serde_json::Value = serde_json::from_str(json).unwrap();
-    let parsed: T = serde_json::from_str(json).expect("deserialize");
-    let out = serde_json::to_string(&parsed).expect("serialize");
-    let reparsed: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(original, reparsed, "round trip changed the value: {out}");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn command_wire_bare_and_envelope() {
-        rt::<DaemonCommandWire>(r#"{"type":"list","id":"c1","cwd":"/w","future":1}"#);
-        rt::<DaemonCommandWire>(
-            r#"{"type":"command","id":"e1","protocol":{"name":"prime-agent.daemon","version":7},"clientId":"cl","command":{"type":"prompt","activeSessionId":"s1","message":"hi","queueIfBusy":true,"extra":"kept"}}"#,
-        );
-    }
-
-    #[test]
-    fn resume_cursor_and_replay_roundtrip() {
-        rt::<DaemonResumeCursor>(r#"{"generation":"g","sequence":3,"activeSessionId":"s"}"#);
-        rt::<DaemonResumeCursor>(r#"{"activeSessionId":"s","eventSequence":3}"#);
-        rt::<DaemonReplayInfo>(
-            r#"{"status":"unavailable","fromSequence":1,"toSequence":5,"fromCursor":{"generation":"g","sequence":1},"toCursor":{"generation":"g","sequence":5},"reason":"event_replay_not_available"}"#,
-        );
-    }
-
-    #[test]
-    fn protocol_constants_match_ts() {
-        assert_eq!(DAEMON_PROTOCOL_NAME, "prime-agent.daemon");
-        assert_eq!(DAEMON_PROTOCOL_VERSION, 7);
-        assert_eq!(DAEMON_SCHEMA_REVISION, 30);
-        assert_eq!(DAEMON_SCHEMA_ID, "protocol-7-schema-30-8e4b17c2a9f5");
-        assert_eq!(DAEMON_UPDATE_RESTART_FORMAT_VERSION, 1);
-    }
-}

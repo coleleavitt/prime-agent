@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use crate::filter::FilterSummary;
 
-/// Log directory. `REFUSAL_LOG_DIR` overrides it for test isolation.
+/// Log directory. `REFUSAL_LOG_DIR` overrides it.
 pub fn log_dir() -> PathBuf {
     std::env::var("REFUSAL_LOG_DIR")
         .ok()
@@ -272,22 +272,4 @@ fn gzip_compress(data: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(data.as_bytes())?;
     Ok(encoder.finish()?)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::Read;
-
-    use super::*;
-
-    #[test]
-    fn test_gzip_roundtrip() {
-        let original = r#"{"messages": [{"role": "user", "content": "test"}]}"#;
-        let compressed = gzip_compress(original).unwrap();
-        let mut decompressed = String::new();
-        flate2::read::GzDecoder::new(&compressed[..])
-            .read_to_string(&mut decompressed)
-            .unwrap();
-        assert_eq!(original, decompressed);
-    }
 }

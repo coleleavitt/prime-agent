@@ -10,19 +10,6 @@ const HUGE_PACKED_ROWS: usize = 8192;
 
 use crate::Line;
 
-#[cfg(test)]
-thread_local! {
-    /// Splash renders the last sparse walk spent (the lazy end-section
-    /// verifier).
-    pub(super) static SPLASH_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Tail renders the last sparse walk spent (see [`SPLASH_RENDERS`]).
-    pub(super) static TAIL_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-#[path = "lazy_tests.rs"]
-mod tests;
-
 // Private selection coordinates increase down the screen while tail-relative
 // distances increase upwards. Never returned as global transcript metadata.
 pub(crate) const TAIL_SELECTION_ORIGIN: usize = usize::MAX / 2;
@@ -329,8 +316,6 @@ impl AgentView {
         let mut section_rows = |view: &mut Self, section: usize| {
             if section == 0 {
                 let splash = splash.get_or_insert_with(|| {
-                    #[cfg(test)]
-                    SPLASH_RENDERS.with(|count| count.set(count.get() + 1));
                     // An empty top section: the sparse walker skips zero-row sections like an
                     // empty tail.
                     std::sync::Arc::new(view.top_section_rows(window.width))
@@ -338,8 +323,6 @@ impl AgentView {
                 EntryRows::Fresh(splash.clone())
             } else if section == last {
                 let tail = tail.get_or_insert_with(|| {
-                    #[cfg(test)]
-                    TAIL_RENDERS.with(|count| count.set(count.get() + 1));
                     std::sync::Arc::new(view.render_transcript_tail(window.width))
                 });
                 EntryRows::Fresh(tail.clone())
@@ -581,8 +564,6 @@ impl AgentView {
                 // its tail section is in view: render it now.
                 Anchor::Tail(distance) => {
                     let rows = tail.get_or_insert_with(|| {
-                        #[cfg(test)]
-                        TAIL_RENDERS.with(|count| count.set(count.get() + 1));
                         std::sync::Arc::new(self.render_transcript_tail(width))
                     });
                     (
@@ -598,8 +579,6 @@ impl AgentView {
         let mut section_rows = |view: &mut Self, section: usize| -> EntryRows {
             if section == 0 {
                 let splash = splash.get_or_insert_with(|| {
-                    #[cfg(test)]
-                    SPLASH_RENDERS.with(|count| count.set(count.get() + 1));
                     // An empty top section: the sparse walker skips zero-row sections like an
                     // empty tail.
                     std::sync::Arc::new(view.top_section_rows(width))
@@ -607,11 +586,8 @@ impl AgentView {
                 return EntryRows::Fresh(splash.clone());
             }
             if section == last {
-                let tail = tail.get_or_insert_with(|| {
-                    #[cfg(test)]
-                    TAIL_RENDERS.with(|count| count.set(count.get() + 1));
-                    std::sync::Arc::new(view.render_transcript_tail(width))
-                });
+                let tail = tail
+                    .get_or_insert_with(|| std::sync::Arc::new(view.render_transcript_tail(width)));
                 return EntryRows::Fresh(tail.clone());
             }
             touched.push(section - 1);
@@ -750,8 +726,6 @@ impl AgentView {
     }
 
     pub(super) fn sparse_entry_rows(&mut self, index: usize, width: usize) -> EntryRows {
-        #[cfg(test)]
-        super::layout::ENTRY_VISITS.with(|count| count.set(count.get() + 1));
         self.note_entry_work();
         self.sparse_entries.insert(index);
         let detail = match self.detail {

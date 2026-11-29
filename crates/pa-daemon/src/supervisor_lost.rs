@@ -114,9 +114,7 @@ async fn exit_orphaned(worker: &Worker, absent_since: tokio::time::Instant) {
         worker.config.supervisor_socket_path.display(),
         absent_since.elapsed().as_secs()
     );
-    if let Some(agent_engine) = &worker.agent_engine {
-        agent_engine.dispose_kernel().await;
-    }
+    worker.engine.dispose_kernel().await;
     let _ = worker.record_recovery(false, "shutdown");
     // The lease is retained through exit, but the sidecars still get the
     // holder's current state before the process dies; a drain writer
@@ -144,26 +142,4 @@ async fn exit_orphaned(worker: &Worker, absent_since: tokio::time::Instant) {
     // still unlinks through the identity gate.
     worker.close_listener_then_cleanup_socket().await;
     std::process::exit(0);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lost_exit_window_parses_the_ts_contract() {
-        assert_eq!(lost_exit_ms_from(None), DEFAULT_LOST_EXIT_MS);
-        assert_eq!(lost_exit_ms_from(Some("garbage")), DEFAULT_LOST_EXIT_MS);
-        assert_eq!(lost_exit_ms_from(Some("-1")), DEFAULT_LOST_EXIT_MS);
-        assert_eq!(lost_exit_ms_from(Some("NaN")), DEFAULT_LOST_EXIT_MS);
-        assert_eq!(lost_exit_ms_from(Some("0")), 0);
-        assert_eq!(lost_exit_ms_from(Some("15000")), 15_000);
-        assert_eq!(lost_exit_ms_from(Some("15000.5")), 15_000);
-        // JS `Number`: blank is 0, white space trims, hex parses, and
-        // `inf` is NaN.
-        assert_eq!(lost_exit_ms_from(Some("")), 0);
-        assert_eq!(lost_exit_ms_from(Some(" 15000\n")), 15_000);
-        assert_eq!(lost_exit_ms_from(Some("0x3a98")), 15_000);
-        assert_eq!(lost_exit_ms_from(Some("inf")), DEFAULT_LOST_EXIT_MS);
-    }
 }

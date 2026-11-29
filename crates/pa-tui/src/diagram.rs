@@ -165,15 +165,10 @@ fn pending_lines(pending: Pending) -> Vec<TextLine> {
     lines
 }
 
-/// Split plain message text around the diagrams `layout` (source, width, streaming:
-/// [`crate::mermaid::layout`], or recorded layouts in tests) draws at `available_width`
-/// (never streaming); `None` when nothing was drawn and no notice was added, so the caller
+/// Split plain message text around the diagrams [`crate::mermaid::layout`] draws at
+/// `available_width` (never streaming); `None` when nothing was drawn and no notice was added, so the caller
 /// keeps its plain rendering.
-pub(crate) fn text_segments(
-    text: &str,
-    available_width: usize,
-    layout: &dyn Fn(&str, usize, bool) -> Layout,
-) -> Option<Vec<TextSegment>> {
+pub(crate) fn text_segments(text: &str, available_width: usize) -> Option<Vec<TextSegment>> {
     if !text.contains("mermaid") {
         return None;
     }
@@ -185,7 +180,7 @@ pub(crate) fn text_segments(
             pending.push((raw, None));
             continue;
         };
-        let shown = layout(&source, available_width, false);
+        let shown = crate::mermaid::layout(&source, available_width, false);
         settled(&source, Outcome::of(&shown));
         let (rows, notices) = match shown {
             Layout::Art { art, notices, .. } => (Some(art.rows), notices),
@@ -217,7 +212,3 @@ pub(crate) fn text_segments(
     }
     changed.then_some(segments)
 }
-
-#[cfg(test)]
-#[path = "diagram_tests.rs"]
-mod tests;

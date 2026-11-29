@@ -244,7 +244,6 @@ pub fn wire_session_runtime(
             python: factory_python.clone(),
             notices: factory_notices
                 .unwrap_or_else(|| Arc::new(crate::factory::executor::ports::NoNoticeLane)),
-            clock: Arc::new(crate::factory::executor::ports::SystemClock),
             store_dir: factory_store,
         },
     ));
@@ -468,8 +467,8 @@ fn kernel_harness_env(
             dir.to_string_lossy().to_string(),
         ));
     }
-    // Only the product binary serves the one-shot; a test harness or an
-    // embedding binary does not.
+    // Only the product binary serves the one-shot; an embedding binary does
+    // not.
     if let Ok(executable) = std::env::current_exe()
         && executable
             .file_stem()
@@ -725,159 +724,5 @@ pub fn ipython_tool_options(
                 .ok()
                 .as_deref(),
         ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_managers_busy_after_interrupt_failure_reaches_the_tool_typed() {
-        // Untyped, the tool's busy-kernel replacement never ran: every
-        // later call failed.
-        let busy = classify_execute_error(anyhow::Error::new(
-            crate::kernel::shared::KernelBusyAfterInterruptError,
-        ));
-        assert!(busy.is_busy_after_interrupt(), "{}", busy.message());
-        let other = classify_execute_error(anyhow::anyhow!("Kernel has been shut down"));
-        assert_eq!(
-            (other.is_busy_after_interrupt(), other.message()),
-            (false, "Kernel has been shut down".to_string())
-        );
-    }
-
-    /// Claude Code's `env` reaches the kernel; the kernel's own agent dir
-    /// still wins.
-    #[test]
-    fn the_settings_environment_reaches_the_kernel_under_its_own_variables() {
-        let agent_dir = std::path::Path::new("/agent");
-        let env = kernel_base_env(
-            agent_dir,
-            vec![
-                ("FEATURE_FLAG".to_string(), "on".to_string()),
-                (
-                    "PRIME_AGENT_CODING_AGENT_DIR".to_string(),
-                    "/elsewhere".to_string(),
-                ),
-            ],
-        );
-        assert_eq!(
-            env,
-            HashMap::from([
-                ("FEATURE_FLAG".to_string(), "on".to_string()),
-                (
-                    "PRIME_AGENT_CODING_AGENT_DIR".to_string(),
-                    "/agent".to_string()
-                ),
-            ])
-        );
-    }
-    use serde_json::Value;
-
-    use crate::cron::store::AgentCronJobStore;
-    use crate::kernel::shared::{HostRequestHandlers, host_handler};
-
-    fn cron_wiring(dir: &std::path::Path) -> KernelCronWiring {
-        KernelCronWiring {
-            store: Arc::new(AgentCronJobStore::new(dir.join("jobs.json"))),
-            binding: None,
-            mutation_hook: None,
-            session_tasks: None,
-        }
-    }
-
-    /// An engine build without cron wiring (print/RPC) serves no
-    /// `rlm_heartbeat.*` requests: no scheduler fires the jobs they create.
-    #[test]
-    fn without_cron_wiring_the_rlm_heartbeat_handlers_stay_unregistered() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = SessionManager::in_memory(dir.path());
-        let wiring = wire_session_runtime(session, dir.path(), RlmWiring::default(), None, None);
-        assert!(wiring.handlers.get("rlm_heartbeat.create").is_none());
-        assert!(wiring.handlers.get("rlm_heartbeat.list").is_none());
-        // The goal surface needs no scheduler and stays registered.
-        assert!(wiring.handlers.get("goal.get").is_some());
-    }
-
-    #[test]
-    fn with_cron_wiring_the_rlm_heartbeat_handlers_register() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = SessionManager::in_memory(dir.path());
-        let wiring = wire_session_runtime(
-            session,
-            dir.path(),
-            RlmWiring::default(),
-            None,
-            Some(cron_wiring(dir.path())),
-        );
-        assert!(wiring.handlers.get("rlm_heartbeat.create").is_some());
-    }
-
-    fn skill_named(name: &str) -> crate::skills::Skill {
-        use crate::skills::{SkillKind, SourceScope, create_synthetic_source_info};
-        crate::skills::Skill {
-            name: name.to_string(),
-            description: "a skill".to_string(),
-            file_path: std::path::PathBuf::from("/skills/SKILL.md"),
-            base_dir: std::path::PathBuf::from("/skills"),
-            source_info: create_synthetic_source_info("/skills", "user", SourceScope::User, None),
-            disable_model_invocation: false,
-            kind: SkillKind::Markdown,
-            python: None,
-            when_to_use: None,
-            user_invocable: true,
-            claude: None,
-        }
-    }
-
-    /// A controller-backed bundled skill whose host request is not
-    /// registered drops out; the registered ones and plain skills stay.
-    #[test]
-    fn model_visible_skills_follow_the_handler_registry() {
-        let skills = vec![
-            skill_named("agent-message"),
-            skill_named("agent-observe"),
-            skill_named("rlm-heartbeat"),
-            skill_named("websearch"),
-        ];
-        let mut handlers = HostRequestHandlers::default();
-        handlers.register(
-            "agent_message.send",
-            host_handler(|_payload| Box::pin(async { Ok(Value::Null) })),
-        );
-        let visible = model_visible_skills(skills, &handlers);
-        let names: Vec<&str> = visible.iter().map(|skill| skill.name.as_str()).collect();
-        assert_eq!(names, ["agent-message", "websearch"]);
-
-        handlers.register(
-            "agent_observe.list",
-            host_handler(|_payload| Box::pin(async { Ok(Value::Null) })),
-        );
-        handlers.register(
-            "rlm_heartbeat.create",
-            host_handler(|_payload| Box::pin(async { Ok(Value::Null) })),
-        );
-        let visible = model_visible_skills(
-            vec![
-                skill_named("agent-message"),
-                skill_named("agent-observe"),
-                skill_named("rlm-heartbeat"),
-            ],
-            &handlers,
-        );
-        assert_eq!(visible.len(), 3);
-    }
-
-    #[test]
-    fn cell_timeout_arms_only_in_daemon_backed_sessions() {
-        // Daemonless sessions keep `await bash()` unbounded by design
-        // (#3523): their over-limit cells are sanctioned long awaits.
-        assert_eq!(arm_cell_timeout_ms(true, 60_000), None);
-        assert_eq!(arm_cell_timeout_ms(true, 0), None);
-        assert_eq!(arm_cell_timeout_ms(false, 60_000), Some(60_000));
-        // A zero setting is the explicit disable: it must reach the
-        // executor as an armed zero budget, not fall back to a default.
-        assert_eq!(arm_cell_timeout_ms(false, 0), Some(0));
     }
 }

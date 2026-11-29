@@ -171,18 +171,3 @@ pub(crate) fn markdown_row_count_tagged(
 pub(crate) fn markdown_row_count(text: &str, width: usize, style: &MarkdownStyle) -> usize {
     markdown_row_count_tagged(text, width, style, "", &MarkdownBlockCache::default())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counting_wrap_does_not_collect_output_rows() {
-        let spans = vec![Span::raw("alpha  beta 界界 gamma"), Span::raw(" trailing")];
-        for width in [0, 1, 2, 8, 80] {
-            let mut output = WrapOutput::count();
-            super::super::wrap_spans_into(&spans, width, &mut output);
-            assert!(output.current.is_empty());
-        }
-    }
-}

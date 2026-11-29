@@ -20,7 +20,7 @@ use atspi_proxies::{CoordType, Interface};
 use zbus::blocking::Connection;
 use zbus::proxy::CacheProperties;
 
-use super::atspi::{AtSpi, States};
+use super::atspi::States;
 
 const METHOD_TIMEOUT: Duration = Duration::from_millis(1500);
 const REGISTRY: &str = "org.a11y.atspi.Registry";
@@ -121,14 +121,15 @@ fn int(value: i64) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
 
-impl AtSpi for BusAtSpi {
-    type Node = BusNode;
-
-    fn available(&self) -> Result<(), String> {
+impl BusAtSpi {
+    /// Whether the bus can be used at all; `Err` names the fix.
+    pub(crate) fn available(&self) -> Result<(), String> {
         self.connection().map(drop)
     }
 
-    fn applications(&self) -> Option<Vec<BusNode>> {
+    /// The desktop's children (the applications); `None` when the desktop
+    /// does not answer.
+    pub(crate) fn applications(&self) -> Option<Vec<BusNode>> {
         let root = BusNode {
             name: REGISTRY.to_string(),
             path: ROOT.to_string(),
@@ -137,7 +138,7 @@ impl AtSpi for BusAtSpi {
         Some(children.iter().filter_map(BusNode::from_ref).collect())
     }
 
-    fn process_id(&self, node: &BusNode) -> Option<i64> {
+    pub(crate) fn process_id(&self, node: &BusNode) -> Option<i64> {
         let connection = self.connection().ok()?;
         let dbus = zbus::blocking::fdo::DBusProxy::new(&connection).ok()?;
         let name = zbus::names::BusName::try_from(node.name.as_str()).ok()?;
@@ -146,16 +147,16 @@ impl AtSpi for BusAtSpi {
             .map(i64::from)
     }
 
-    fn child_count(&self, node: &BusNode) -> Option<usize> {
+    pub(crate) fn child_count(&self, node: &BusNode) -> Option<usize> {
         usize::try_from(self.accessible(node)?.child_count().ok()?).ok()
     }
 
-    fn child(&self, node: &BusNode, index: usize) -> Option<BusNode> {
+    pub(crate) fn child(&self, node: &BusNode, index: usize) -> Option<BusNode> {
         let index = i32::try_from(index).ok()?;
         BusNode::from_ref(&self.accessible(node)?.get_child_at_index(index).ok()?)
     }
 
-    fn states(&self, node: &BusNode) -> Option<States> {
+    pub(crate) fn states(&self, node: &BusNode) -> Option<States> {
         let set = self.accessible(node)?.get_state().ok()?;
         Some(States {
             showing: set.contains(State::Showing),
@@ -165,37 +166,41 @@ impl AtSpi for BusAtSpi {
         })
     }
 
-    fn is_password(&self, node: &BusNode) -> Option<bool> {
+    /// Whether the node's role is `ROLE_PASSWORD_TEXT`; `None` when unreadable.
+    pub(crate) fn is_password(&self, node: &BusNode) -> Option<bool> {
         Some(self.accessible(node)?.get_role().ok()? == Role::PasswordText)
     }
 
-    fn role_name(&self, node: &BusNode) -> Option<String> {
+    pub(crate) fn role_name(&self, node: &BusNode) -> Option<String> {
         self.accessible(node)?.get_role_name().ok()
     }
 
-    fn name(&self, node: &BusNode) -> Option<String> {
+    pub(crate) fn name(&self, node: &BusNode) -> Option<String> {
         self.accessible(node)?.name().ok()
     }
 
-    fn description(&self, node: &BusNode) -> Option<String> {
+    pub(crate) fn description(&self, node: &BusNode) -> Option<String> {
         self.accessible(node)?.description().ok()
     }
 
-    fn has_text(&self, node: &BusNode) -> bool {
+    /// Whether the node exposes the Text interface.
+    pub(crate) fn has_text(&self, node: &BusNode) -> bool {
         self.has(node, Interface::Text)
     }
 
-    fn character_count(&self, node: &BusNode) -> Option<i64> {
+    pub(crate) fn character_count(&self, node: &BusNode) -> Option<i64> {
         let text = proxy!(self, TextProxyBlocking, node);
         text.character_count().ok().map(i64::from)
     }
 
-    fn text(&self, node: &BusNode, start: i64, end: i64) -> Option<String> {
+    /// `[start, end)` in characters.
+    pub(crate) fn text(&self, node: &BusNode, start: i64, end: i64) -> Option<String> {
         let text = proxy!(self, TextProxyBlocking, node);
         text.get_text(int(start), int(end)).ok()
     }
 
-    fn current_value(&self, node: &BusNode) -> Option<f64> {
+    /// The Value interface's current value, when exposed and readable.
+    pub(crate) fn current_value(&self, node: &BusNode) -> Option<f64> {
         if !self.has(node, Interface::Value) {
             return None;
         }
@@ -203,7 +208,8 @@ impl AtSpi for BusAtSpi {
         value.current_value().ok()
     }
 
-    fn action_count(&self, node: &BusNode) -> Option<usize> {
+    /// The Action interface's action count; `None` without the interface.
+    pub(crate) fn action_count(&self, node: &BusNode) -> Option<usize> {
         if !self.has(node, Interface::Action) {
             return None;
         }
@@ -211,12 +217,12 @@ impl AtSpi for BusAtSpi {
         usize::try_from(action.n_actions().ok()?).ok()
     }
 
-    fn action_name(&self, node: &BusNode, index: usize) -> Option<String> {
+    pub(crate) fn action_name(&self, node: &BusNode, index: usize) -> Option<String> {
         let action = proxy!(self, ActionProxyBlocking, node);
         action.get_name(i32::try_from(index).ok()?).ok()
     }
 
-    fn do_action(&self, node: &BusNode, index: usize) -> Result<bool, String> {
+    pub(crate) fn do_action(&self, node: &BusNode, index: usize) -> Result<bool, String> {
         let perform = || -> Option<zbus::Result<bool>> {
             let action = proxy!(self, ActionProxyBlocking, node);
             Some(action.do_action(i32::try_from(index).ok()?))
@@ -227,7 +233,8 @@ impl AtSpi for BusAtSpi {
         }
     }
 
-    fn extents(&self, node: &BusNode) -> Option<(i32, i32, i32, i32)> {
+    /// The WINDOW-relative extents (x, y, width, height).
+    pub(crate) fn extents(&self, node: &BusNode) -> Option<(i32, i32, i32, i32)> {
         if !self.has(node, Interface::Component) {
             return None;
         }
@@ -235,7 +242,8 @@ impl AtSpi for BusAtSpi {
         component.get_extents(CoordType::Window).ok()
     }
 
-    fn grab_focus(&self, node: &BusNode) -> Option<bool> {
+    /// Component.GrabFocus; `None` when not exposed or it failed.
+    pub(crate) fn grab_focus(&self, node: &BusNode) -> Option<bool> {
         if !self.has(node, Interface::Component) {
             return None;
         }
@@ -243,11 +251,12 @@ impl AtSpi for BusAtSpi {
         component.grab_focus().ok()
     }
 
-    fn has_editable_text(&self, node: &BusNode) -> bool {
+    /// Whether the node exposes the `EditableText` interface.
+    pub(crate) fn has_editable_text(&self, node: &BusNode) -> bool {
         self.has(node, Interface::EditableText)
     }
 
-    fn set_text_contents(&self, node: &BusNode, value: &str) -> Result<bool, String> {
+    pub(crate) fn set_text_contents(&self, node: &BusNode, value: &str) -> Result<bool, String> {
         let write = || -> Option<zbus::Result<bool>> {
             let editable = proxy!(self, EditableTextProxyBlocking, node);
             Some(editable.set_text_contents(value))
@@ -258,12 +267,17 @@ impl AtSpi for BusAtSpi {
         }
     }
 
-    fn selection_count(&self, node: &BusNode) -> Option<i64> {
+    pub(crate) fn selection_count(&self, node: &BusNode) -> Option<i64> {
         let text = proxy!(self, TextProxyBlocking, node);
         text.get_n_selections().ok().map(i64::from)
     }
 
-    fn set_selection(&self, node: &BusNode, start: i64, end: i64) -> Result<bool, String> {
+    pub(crate) fn set_selection(
+        &self,
+        node: &BusNode,
+        start: i64,
+        end: i64,
+    ) -> Result<bool, String> {
         let select = || -> Option<zbus::Result<bool>> {
             let text = proxy!(self, TextProxyBlocking, node);
             Some(text.set_selection(0, int(start), int(end)))
@@ -274,7 +288,12 @@ impl AtSpi for BusAtSpi {
         }
     }
 
-    fn add_selection(&self, node: &BusNode, start: i64, end: i64) -> Result<bool, String> {
+    pub(crate) fn add_selection(
+        &self,
+        node: &BusNode,
+        start: i64,
+        end: i64,
+    ) -> Result<bool, String> {
         let select = || -> Option<zbus::Result<bool>> {
             let text = proxy!(self, TextProxyBlocking, node);
             Some(text.add_selection(int(start), int(end)))

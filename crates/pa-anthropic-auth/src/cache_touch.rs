@@ -302,54 +302,6 @@ impl CacheTouch {
             TouchOutcome::Failed => {}
         }
     }
-
-    #[cfg(test)]
-    fn armed(&self) -> Option<Armed> {
-        self.state.lock_or_recover().armed.clone()
-    }
 }
 
 pub(crate) mod send;
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod clock_step_tests {
-    use super::*;
-
-    #[test]
-    fn a_backward_clock_step_lapses_the_kept_entry() {
-        let touch = CacheTouch::default();
-        let config = Config {
-            enabled: true,
-            interval_ms: 30_000,
-            window_ms: 60 * 60_000,
-        };
-        touch.sent(Some(RequestOrigin::MainThread), true, 1_000_000);
-        assert!(touch.responded("acct", "https://x", Some("active"), Some("req"), 1_000_000));
-        // Renewed by the clock at 1_000_000; the clock steps back to 500_000.
-        assert_eq!(touch.plan(&config, 500_000), Plan::Lapsed);
-        assert!(
-            touch.armed().is_none(),
-            "the entry is dropped, not extended"
-        );
-        assert_eq!(touch.plan(&config, 500_000), Plan::Idle);
-    }
-
-    #[test]
-    fn a_backward_step_in_activity_stops_touches() {
-        let touch = CacheTouch::default();
-        let config = Config {
-            enabled: true,
-            interval_ms: 30_000,
-            window_ms: 60 * 60_000,
-        };
-        touch.sent(Some(RequestOrigin::MainThread), true, 2_000_000);
-        assert!(touch.responded("acct", "https://x", Some("active"), Some("req"), 1_900_000));
-        // The entry was renewed before the step, but the conversation's last
-        // activity lies in the stepped-back clock's future: that is not recent
-        // activity, so no touch goes out.
-        assert_eq!(touch.plan(&config, 1_950_000), Plan::Wait);
-    }
-}

@@ -23,10 +23,9 @@ cp "$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/was
 The `wasm32-wasip2` target links a component directly; no `cargo component` or `wasm-tools` step is needed. New
 sessions load it; `/wasm` lists it.
 
-## Check
+## Build
 
-`./check.sh` runs the rule tests, builds the component, and runs the agent's host test that loads it
-(`crates/pa-plugins/tests/example_plugin.rs`).
+`cargo build --locked --release --target wasm32-wasip2` builds the component.
 
 ## Writing your own
 

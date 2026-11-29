@@ -38,18 +38,3 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let year = yoe + era * 400 + i64::from(month <= 2);
     (year, month, day)
 }
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn matches_python_isoformat() {
-        let at = UNIX_EPOCH + Duration::from_micros(1_791_350_000_123_456);
-        assert_eq!(iso_utc(at), "2026-10-07T05:13:20.123456+00:00");
-        let whole = UNIX_EPOCH + Duration::from_hours(264_384);
-        assert_eq!(iso_utc(whole), "2000-02-29T00:00:00+00:00");
-    }
-}

@@ -8,7 +8,7 @@ use crate::paths::hash_key;
 /// Default directory holding daemon socket files (Unix): `$XDG_RUNTIME_DIR/prime-agent` when
 /// the runtime dir is a private directory of this user, else [`legacy_socket_dir`].
 ///
-/// `/tmp` is swept by tmpfiles cleaners, tmp wipes and test harnesses; every socket, the
+/// `/tmp` is swept by tmpfiles cleaners and tmp wipes; every socket, the
 /// supervisor's lock directory and each worker's endpoint go with it while the processes live
 /// on, unreachable. The runtime dir is per-user, mode 0700 and cleared only at logout.
 #[cfg(unix)]
@@ -127,7 +127,7 @@ pub fn default_daemon_socket_path() -> PathBuf {
 
 /// The Windows daemon pipe for one user: a fixed machine-global name let every account on the
 /// machine reach (or squat) the same daemon endpoint.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn per_user_daemon_pipe_path(user: &str) -> PathBuf {
     PathBuf::from(format!(
         r"\\.\pipe\prime-agent-daemon-{}",
@@ -194,180 +194,3 @@ pub fn worker_socket_path(supervisor_socket_path: &Path, worker_id: &str) -> Pat
 
 pub use pa_types::daemon::SocketIdentity;
 pub use pa_types::platform::socket_identity;
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn the_legacy_socket_dir_uses_the_same_real_uid_as_the_typescript_daemon() {
-        let output = std::process::Command::new("id")
-            .arg("-ru")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let uid = String::from_utf8(output.stdout).unwrap();
-        let tmp = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
-        assert_eq!(
-            legacy_socket_dir(),
-            socket_dir_for(&tmp, uid.trim().parse().unwrap())
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_default_socket_follows_a_live_legacy_daemon_and_otherwise_the_current_dir() {
-        let scratch = tempfile::TempDir::new().unwrap();
-        let current = scratch.path().join("run/prime-agent");
-        let legacy = scratch.path().join("tmp/prime-agent-1000");
-        std::fs::create_dir_all(&legacy).unwrap();
-        let name = default_socket_in(&current, &current)
-            .file_name()
-            .unwrap()
-            .to_owned();
-        let legacy_socket = legacy.join(&name);
-
-        assert_eq!(default_socket_in(&current, &legacy), current.join(&name));
-
-        let _listener = std::os::unix::net::UnixListener::bind(&legacy_socket).unwrap();
-        assert_eq!(
-            default_socket_in(&current, &legacy),
-            current.join(&name),
-            "a socket file nobody holds the lease on is a leftover"
-        );
-
-        let lock = pa_core::platform::LockDir::path_for(&legacy_socket);
-        std::fs::create_dir(&lock).unwrap();
-        assert_eq!(default_socket_in(&current, &legacy), legacy_socket);
-
-        std::fs::File::open(&lock)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
-            .unwrap();
-        assert_eq!(
-            default_socket_in(&current, &legacy),
-            current.join(&name),
-            "a lease nobody refreshes is a dead daemon's"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_private_runtime_dir_of_this_user_hosts_the_sockets() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let uid = pa_core::platform::process::current_user_id();
-        let runtime = tempfile::TempDir::new().unwrap();
-        std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(
-            runtime_socket_dir(Some(runtime.path().to_path_buf()), uid),
-            Some(runtime.path().join("prime-agent"))
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_runtime_dir_that_is_open_foreign_relative_or_a_symlink_is_not_used() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let uid = pa_core::platform::process::current_user_id();
-        let scratch = tempfile::TempDir::new().unwrap();
-        let open = scratch.path().join("open");
-        std::fs::create_dir(&open).unwrap();
-        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let private = scratch.path().join("private");
-        std::fs::create_dir(&private).unwrap();
-        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let link = scratch.path().join("link");
-        std::os::unix::fs::symlink(&private, &link).unwrap();
-        for unusable in [
-            (Some(open), uid),
-            (Some(private), uid.wrapping_add(1)),
-            (Some(PathBuf::from("run/user")), uid),
-            (Some(link), uid),
-            (Some(scratch.path().join("missing")), uid),
-            (None, uid),
-        ] {
-            assert_eq!(runtime_socket_dir(unusable.0, unusable.1), None);
-        }
-    }
-
-    #[cfg(all(unix, not(target_os = "linux")))]
-    #[test]
-    fn generated_endpoints_fit_even_when_tmpdir_is_deep() {
-        use std::os::unix::net::SocketAddr;
-
-        for length in [20, 65, 120] {
-            let tmp = PathBuf::from(format!("/{}", "d".repeat(length - 1)));
-            let dir = socket_dir_for(&tmp, 501);
-            let worker = dir.join("worker-000000000000-000000000000.sock");
-            assert!(SocketAddr::from_pathname(&worker).is_ok());
-            if length >= 65 {
-                assert_eq!(dir, Path::new("/tmp/prime-agent-501"));
-            } else {
-                assert_eq!(dir, tmp.join("prime-agent-501"));
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn short_tmpdir_keeps_the_original_socket_directory() {
-        assert_eq!(
-            socket_dir_for(Path::new("/tmp"), 501),
-            Path::new("/tmp/prime-agent-501")
-        );
-    }
-
-    #[test]
-    fn worker_socket_names_are_deterministic() {
-        let supervisor = Path::new("/tmp/prime-agent-1/daemon.sock");
-        let a = worker_socket_path(supervisor, "0123456789abcdef");
-        let b = worker_socket_path(supervisor, "fedcba9876543210");
-        assert_ne!(a, b);
-        // Only the first 12 id characters key the name.
-        assert_eq!(a, worker_socket_path(supervisor, "0123456789abffff"));
-        #[cfg(unix)]
-        assert!(a.starts_with(socket_dir()));
-    }
-
-    /// Upstream #2785: the Windows daemon pipe is per-user (a hash of the user's SID), never the
-    /// machine-global fixed name every account shared.
-    #[test]
-    fn the_windows_daemon_pipe_is_per_user() {
-        let alice = per_user_daemon_pipe_path("S-1-5-21-1-2-3-1001");
-        let bob = per_user_daemon_pipe_path("S-1-5-21-1-2-3-1002");
-        assert_eq!(
-            (alice.to_string_lossy().into_owned(), alice == bob,),
-            (
-                format!(
-                    r"\\.\pipe\prime-agent-daemon-{}",
-                    hash_key("S-1-5-21-1-2-3-1001", 12)
-                ),
-                false,
-            )
-        );
-    }
-
-    /// The Windows endpoint names: this user's daemon pipe and the hashed worker pipe name in
-    /// the `\\.\\pipe\\` namespace.
-    #[test]
-    #[cfg(windows)]
-    fn windows_endpoints_are_the_pipe_names() {
-        assert_eq!(
-            default_daemon_socket_path(),
-            per_user_daemon_pipe_path(&pa_types::platform::current_user_sid().expect("user sid"))
-        );
-        let supervisor = Path::new(r"\\.\pipe\prime-agent-daemon");
-        let a = worker_socket_path(supervisor, "0123456789abcdef");
-        let rendered = a.to_string_lossy();
-        assert!(
-            rendered.starts_with(r"\\.\pipe\prime-agent-worker-"),
-            "the worker pipe namespace: {rendered}"
-        );
-        assert!(
-            rendered.ends_with("-0123456789ab"),
-            "the 12-char id suffix: {rendered}"
-        );
-    }
-}

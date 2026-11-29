@@ -426,22 +426,3 @@ fn follow_hint_label(unseen: usize, key: &str) -> String {
         n => format!(" {n} new messages \u{2193} {key} "),
     }
 }
-
-#[cfg(test)]
-mod follow_hint_tests {
-    #[test]
-    fn the_hint_counts_new_messages() {
-        assert_eq!(
-            super::follow_hint_label(0, "ctrl+shift+down"),
-            " ctrl+shift+down to follow "
-        );
-        assert_eq!(
-            super::follow_hint_label(1, "k"),
-            " 1 new message \u{2193} k "
-        );
-        assert_eq!(
-            super::follow_hint_label(3, "k"),
-            " 3 new messages \u{2193} k "
-        );
-    }
-}

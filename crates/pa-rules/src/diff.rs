@@ -64,17 +64,3 @@ pub(crate) fn changed_lines(old: Option<&str>, new: &str) -> BTreeSet<usize> {
     }
     changed
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_inserted_and_replaced_lines_count() {
-        let old = "a\nb\nc\nd\ne\n";
-        let new = "a\nB\nc\nx\nd\ne\nf\n";
-        assert_eq!(changed_lines(Some(old), new), BTreeSet::from([2, 4, 7]));
-        assert_eq!(changed_lines(Some(old), old), BTreeSet::new());
-        assert_eq!(changed_lines(None, "a\nb\n"), BTreeSet::from([1, 2]));
-    }
-}

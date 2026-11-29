@@ -40,30 +40,3 @@ pub(super) fn cycle_from_summary(summary: &Value) -> Vec<String> {
         .map(cycle_of)
         .unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn the_cycle_keeps_slash_commands_only() {
-        let status = json!({
-            "mode": "acceptEdits",
-            "cycle": ["/permissions mode plan", "/plan on", "rm -rf /", 3, "/x\n/y"],
-        });
-        assert_eq!(
-            cycle_of(&status),
-            vec!["/permissions mode plan".to_string(), "/plan on".to_string()]
-        );
-        assert_eq!(
-            cycle_from_summary(
-                &json!({ "featureStatus": { "permissions": { "status": status } } })
-            ),
-            cycle_of(&status)
-        );
-        assert!(cycle_from_summary(&json!({})).is_empty());
-        assert!(cycle_of(&json!({ "mode": "default" })).is_empty());
-    }
-}

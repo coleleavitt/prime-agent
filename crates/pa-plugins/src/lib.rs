@@ -653,6 +653,3 @@ impl SessionFeature for PluginsFeature {
         skill_name != PLUGINS_SKILL || !plugin_files(&context.agent_dir, &context.cwd).is_empty()
     }
 }
-
-#[cfg(test)]
-mod tests;

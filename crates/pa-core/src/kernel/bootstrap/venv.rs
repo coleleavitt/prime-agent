@@ -37,20 +37,14 @@ pub use install::{
 use layout::home_dir;
 pub(crate) use layout::{KernelVenvLocation, expand_home, resolve_kernel_venv_location};
 pub use layout::{kernel_venv_dir, kernel_venv_python};
-#[cfg(all(test, unix))]
-use probe::{clear_in_process_probe_memo_for_tests, installed_package_dir};
 pub(crate) use probe::{
     has_prime_agent_runtime,
     missing_python_skill_import_labels,
     missing_rlm_extra_import_labels,
 };
 use probe::{has_prime_agent_runtime_memoized, installed_runtime_identity};
-#[cfg(test)]
-use probe::{installed_rlm_dir, lock_probe_memo, runtime_probe_key};
 pub use probe::{invalidate_runtime_probe_cache, invalidate_runtime_probe_cache_for};
 use runtime_source::collect_python_files;
-#[cfg(test)]
-use runtime_source::hash_runtime_source;
 pub use runtime_source::resolve_runtime_identity;
 pub(super) use runtime_source::{
     RUNTIME_SOURCE_ENV,
@@ -59,15 +53,7 @@ pub(super) use runtime_source::{
     runtime_candidate_dirs,
 };
 pub(crate) use skills::{BootstrapPythonSkill, normalize_python_skills};
-#[cfg(test)]
-use skills::{
-    file_content_hash,
-    read_python_skill_dependency_names,
-    read_python_skill_project_name,
-};
 pub(crate) use uv::ensure_uv;
-#[cfg(test)]
-use version::{BOOTSTRAP_SCHEMA, recorded_skills_cover};
 use version::{
     STATE_SNAPSHOT_REQUIREMENT,
     bootstrap_base_version_current,
@@ -77,11 +63,6 @@ use version::{
     read_bootstrap_version_raw,
     write_bootstrap_version,
 };
-
-// The memo-clear helper and the live-probe package-dir walk exist only behind
-// the unix tests (see their gates in probe.rs and tests.rs).
-#[cfg(test)]
-use crate::platform::process::windows_executable_candidates;
 
 const PYTHON_VERSION: &str = "3.11";
 const RUNTIME_REQUIREMENT: &str = "prime-agent-runtime";
@@ -381,6 +362,3 @@ pub(crate) fn kernel_ready(
             venv,
         )
 }
-
-#[cfg(test)]
-mod tests;

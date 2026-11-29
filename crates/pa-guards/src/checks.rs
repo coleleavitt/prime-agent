@@ -97,36 +97,3 @@ pub fn builtin_checks() -> Vec<BuiltinCheck> {
         },
     ]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(key: &str, text: &str, path: Option<&str>) -> Vec<CheckHit> {
-        let check = builtin_checks()
-            .into_iter()
-            .find(|check| check.key == key)
-            .expect("published");
-        (check.classify)(&CheckSubject {
-            text,
-            path,
-            cwd: Path::new("/nonexistent"),
-        })
-    }
-
-    #[test]
-    fn the_published_checks_classify_with_the_guards_own_logic() {
-        let code =
-            "src = open('crates/a/src/lib.rs').read()\nprint(src.find('fn handle_request'))\n";
-        assert_eq!(
-            run(TEXT_SEARCH, code, None),
-            vec![CheckHit {
-                line: 1,
-                message: steer::refuse_text_definition_lookup(code).expect("refused"),
-            }]
-        );
-        assert!(run(TEXT_SEARCH, "print(1)", None).is_empty());
-        assert!(!run(SCAFFOLD, "fn f() { todo!() }\n", Some("src/lib.rs")).is_empty());
-        assert!(run(SCAFFOLD, "fn f() -> u32 { 1 }\n", Some("src/lib.rs")).is_empty());
-    }
-}

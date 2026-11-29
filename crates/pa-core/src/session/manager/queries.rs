@@ -355,12 +355,6 @@ impl SessionManager {
         history
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub fn is_full_history(&self) -> bool {
-        self.window.is_none()
-    }
-
     /// Hydrate before historical reads or mutation. Loading uses a blocking
     /// worker; the selected leaf is retained and disk appends are preserved.
     ///

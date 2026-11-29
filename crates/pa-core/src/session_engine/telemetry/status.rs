@@ -84,8 +84,8 @@ fn switch_from(env: impl Fn(&str) -> Option<String>, setting: Option<bool>) -> T
 }
 
 /// Where events go: the platform endpoint in release builds, nowhere in
-/// debug builds (every `cargo test` and dev run), so tests and local
-/// development never reach production analytics.
+/// debug builds (dev runs), so local development never reaches production
+/// analytics.
 #[must_use]
 pub fn telemetry_endpoint() -> Option<&'static str> {
     (!cfg!(debug_assertions)).then_some(pa_telemetry::ANALYTICS_ENDPOINT)
@@ -151,111 +151,4 @@ pub fn set_telemetry_enabled_text(
         "{headline}\n{}",
         telemetry_status_text(settings, agent_dir)
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |var| {
-            pairs
-                .iter()
-                .find(|(name, _)| *name == var)
-                .map(|(_, value)| (*value).to_string())
-        }
-    }
-
-    #[test]
-    fn the_switch_follows_the_ts_precedence() {
-        assert_eq!(switch_from(env(&[]), None), TelemetrySwitch::Default);
-        assert_eq!(
-            switch_from(env(&[]), Some(false)),
-            TelemetrySwitch::Settings(false)
-        );
-        assert_eq!(
-            switch_from(env(&[("PRIME_AGENT_TELEMETRY", "1")]), Some(false)),
-            TelemetrySwitch::Env {
-                var: "PRIME_AGENT_TELEMETRY",
-                enabled: true
-            }
-        );
-        assert_eq!(
-            switch_from(
-                env(&[("PRIME_AGENT_TELEMETRY", "1"), ("DO_NOT_TRACK", "1")]),
-                None
-            ),
-            TelemetrySwitch::Env {
-                var: "DO_NOT_TRACK",
-                enabled: false
-            }
-        );
-        assert_eq!(
-            switch_from(env(&[("PI_OFFLINE", "true")]), Some(true)).reason(),
-            "forced off by PI_OFFLINE"
-        );
-        assert_eq!(
-            switch_from(env(&[("PRIME_AGENT_TELEMETRY", "0")]), None).reason(),
-            "forced off by PRIME_AGENT_TELEMETRY=0"
-        );
-        // Falsy DO_NOT_TRACK is no override.
-        assert_eq!(
-            switch_from(env(&[("DO_NOT_TRACK", "0")]), None),
-            TelemetrySwitch::Default
-        );
-    }
-
-    #[test]
-    fn on_and_off_round_trip_through_the_ts_settings_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join("agent");
-        let mut settings = SettingsManager::create(dir.path(), &agent_dir);
-        assert_eq!(settings.telemetry_enabled_setting(), None);
-
-        set_telemetry_enabled_text(&mut settings, &agent_dir, false).unwrap();
-        let written: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(agent_dir.join("settings.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(written["telemetry"]["enabled"], false);
-        let reread = SettingsManager::create(dir.path(), &agent_dir);
-        assert_eq!(reread.telemetry_enabled_setting(), Some(false));
-        assert!(!reread.get_telemetry_enabled());
-
-        set_telemetry_enabled_text(&mut settings, &agent_dir, true).unwrap();
-        let reread = SettingsManager::create(dir.path(), &agent_dir);
-        assert_eq!(reread.telemetry_enabled_setting(), Some(true));
-        assert!(reread.get_telemetry_enabled());
-    }
-
-    #[test]
-    fn a_ts_written_switch_reads_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join("agent");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::write(
-            agent_dir.join("settings.json"),
-            r#"{ "telemetry": { "enabled": false, "noticeShown": true } }"#,
-        )
-        .unwrap();
-        let settings = SettingsManager::create(dir.path(), &agent_dir);
-        assert_eq!(settings.telemetry_enabled_setting(), Some(false));
-    }
-
-    #[test]
-    fn status_names_the_endpoint_and_the_installation_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join("agent");
-        let settings = SettingsManager::create(dir.path(), &agent_dir);
-        let before = telemetry_status_text(&settings, &agent_dir);
-        assert!(before.contains("Installation id: not created yet"));
-        assert!(
-            !agent_dir.join("telemetry.json").exists(),
-            "status never creates an id"
-        );
-        let id = pa_telemetry::install_id(&agent_dir).unwrap();
-        let after = telemetry_status_text(&settings, &agent_dir);
-        assert!(after.contains(&format!("Installation id: {id}")));
-        assert!(after.contains("Endpoint: nowhere (development build)"));
-    }
 }

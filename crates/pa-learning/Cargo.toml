@@ -24,12 +24,5 @@ regex = "1"
 # JavaScript `Map` iteration order (insertion order) for the report's rows.
 indexmap = "2"
 
-[dev-dependencies]
-pa-agent = { workspace = true }
-tempfile = "3"
-# The golden replay writes rotated `.gz` log generations.
-flate2 = "1"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"] }
-
 [lints]
 workspace = true

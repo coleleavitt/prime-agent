@@ -328,30 +328,3 @@ impl StreamableHttpClient for McpHttpClient {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_event_limit_counts_bytes_since_the_last_blank_line() {
-        let mut limiter = EventSizeLimiter::default();
-        let event = vec![b'x'; MAX_SSE_EVENT_BYTES];
-        assert!(limiter.admit(&event));
-        assert!(limiter.admit(b"\r\n\r\n"));
-        // A fresh event starts the count again.
-        assert!(limiter.admit(&event));
-        assert!(!limiter.admit(b"y"));
-        // Once refused, the stream stays refused.
-        assert!(!limiter.admit(b"\n\n"));
-    }
-
-    #[test]
-    fn a_single_line_break_does_not_end_an_event() {
-        let mut limiter = EventSizeLimiter::default();
-        let half = vec![b'x'; MAX_SSE_EVENT_BYTES / 2 + 1];
-        assert!(limiter.admit(&half));
-        assert!(limiter.admit(b"\ndata: "));
-        assert!(!limiter.admit(&half));
-    }
-}

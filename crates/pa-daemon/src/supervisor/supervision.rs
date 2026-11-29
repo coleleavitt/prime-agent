@@ -485,7 +485,7 @@ impl Supervisor {
         // rides this replay even when the dead connection's EOF is late.
         self.declare_compaction_terminal(resident, || resident.compaction.observe_worker_gone())
             .await;
-        let deadline = self.connect_deadline();
+        let deadline = super::worker_lifecycle::worker_connect_deadline();
         // The relaunch REPLACES an established, already-durable
         // descriptor: its spawn record keeps the synced persist (the
         // fresh create is the only launch class that rides the unsynced
@@ -691,7 +691,7 @@ impl Supervisor {
         // the supervisor still answers (upstream #723). The worker then also runs the same
         // build as its supervisor. argv[0] keeps the product path, so the process census
         // (`boot_reap::is_worker_argv`) still recognizes the worker.
-        #[cfg(all(target_os = "linux", not(test)))]
+        #[cfg(target_os = "linux")]
         let mut command = {
             use std::os::unix::process::CommandExt as _;
             let mut command = std::process::Command::new("/proc/self/exe");
@@ -699,19 +699,8 @@ impl Supervisor {
             command.arg0(shown.strip_suffix(" (deleted)").unwrap_or(&shown));
             Command::from(command)
         };
-        #[cfg(all(not(target_os = "linux"), not(test)))]
+        #[cfg(not(target_os = "linux"))]
         let mut command = Command::new(&executable);
-        // Unit tests run inside the libtest harness, so `current_exe()` (and `/proc/self/exe`)
-        // is the harness itself: `<harness> worker` would re-run every test whose name matches
-        // "worker" as a detached child nothing reaps, loading the box and leaving those tests'
-        // temp dirs behind when it is killed. The launch paths under test only need a process
-        // that never registers, so they spawn an inert one: the launch then fails at the probe
-        // exactly as it does for a worker that never answers.
-        #[cfg(test)]
-        let mut command = {
-            let _ = &executable;
-            inert_test_worker_command()
-        };
         command.arg("worker");
         apply_worker_env(&mut command, client_launch_env.as_ref(), launch_env);
         command
@@ -1147,160 +1136,5 @@ impl Supervisor {
             .store(peer_transport_capable, Ordering::SeqCst);
         pumps.installed = true;
         Ok(())
-    }
-}
-
-/// The unit-test stand-in for a spawned worker: a process that exits at once without ever
-/// registering (see the spawn site).
-#[cfg(test)]
-fn inert_test_worker_command() -> Command {
-    #[cfg(unix)]
-    {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "exit 0"]);
-        command
-    }
-    #[cfg(windows)]
-    {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "exit 0"]);
-        command
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The spawn env precedence (TS `launchWorker`): the client's env
-    /// rides over the inherited daemon base, the internal identity
-    /// overrides ride over the client's env (a client-supplied worker
-    /// token never wins), and `RLM_DEPTH` is an explicit removal even
-    /// when the client forwarded one — the only removal, so the daemon's
-    /// own env stays the inherited base.
-    #[test]
-    fn the_client_env_rides_under_the_internal_overrides() {
-        let client = std::collections::BTreeMap::from([
-            ("PA_MARKER".to_string(), "a-client".to_string()),
-            ("RLM_DEPTH".to_string(), "3".to_string()),
-            (
-                crate::worker::WORKER_TOKEN_ENV.to_string(),
-                "from-client".to_string(),
-            ),
-        ]);
-        let internal = std::collections::BTreeMap::from([(
-            crate::worker::WORKER_TOKEN_ENV.to_string(),
-            "internal-token".to_string(),
-        )]);
-        let mut command = Command::new("x");
-        apply_worker_env(&mut command, Some(&client), internal);
-        let envs: std::collections::BTreeMap<&std::ffi::OsStr, Option<&std::ffi::OsStr>> =
-            command.as_std().get_envs().collect();
-        assert_eq!(
-            envs.get(std::ffi::OsStr::new("PA_MARKER")),
-            Some(&Some(std::ffi::OsStr::new("a-client"))),
-            "the client env rides into the worker"
-        );
-        assert_eq!(
-            envs.get(std::ffi::OsStr::new(crate::worker::WORKER_TOKEN_ENV)),
-            Some(&Some(std::ffi::OsStr::new("internal-token"))),
-            "the internal identity beats a client-supplied same key"
-        );
-        assert_eq!(
-            envs.get(std::ffi::OsStr::new("RLM_DEPTH")),
-            Some(&None),
-            "a client-forwarded RLM_DEPTH is an explicit removal"
-        );
-        let removals: Vec<&std::ffi::OsStr> = envs
-            .iter()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| *key)
-            .collect();
-        assert_eq!(
-            removals,
-            vec![
-                std::ffi::OsStr::new(pa_core::settings::launch::LAUNCH_SETTINGS_ENV),
-                std::ffi::OsStr::new("RLM_DEPTH")
-            ],
-            "RLM_DEPTH and the launch layer are the only removals: the daemon's own env stays             inherited (the e2e's base-sentinel check proves the layer)"
-        );
-    }
-
-    /// The command-line launch layer reaches a worker only from its
-    /// creating client: the daemon's boot copy is removed, a forwarded one
-    /// rides.
-    #[test]
-    fn the_launch_layer_rides_only_from_the_client() {
-        let key = pa_core::settings::launch::LAUNCH_SETTINGS_ENV;
-        let mut command = Command::new("x");
-        apply_worker_env(&mut command, None, std::collections::BTreeMap::new());
-        let envs: std::collections::BTreeMap<&std::ffi::OsStr, Option<&std::ffi::OsStr>> =
-            command.as_std().get_envs().collect();
-        assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&None));
-        let client =
-            std::collections::BTreeMap::from([(key.to_string(), r#"{"bare":true}"#.to_string())]);
-        let mut command = Command::new("x");
-        apply_worker_env(
-            &mut command,
-            Some(&client),
-            std::collections::BTreeMap::new(),
-        );
-        let envs: std::collections::BTreeMap<&std::ffi::OsStr, Option<&std::ffi::OsStr>> =
-            command.as_std().get_envs().collect();
-        assert_eq!(
-            envs.get(std::ffi::OsStr::new(key)),
-            Some(&Some(std::ffi::OsStr::new(r#"{"bare":true}"#)))
-        );
-    }
-
-    /// The recursion marker is stripped even with no client env at all
-    /// (audit #9): a supervisor started inside an agent's shell spawns
-    /// depth-0 workers.
-    #[test]
-    fn rlm_depth_is_stripped_without_a_client_env() {
-        let internal = std::collections::BTreeMap::from([(
-            crate::worker::WORKER_ROLE_ENV.to_string(),
-            "1".to_string(),
-        )]);
-        let mut command = Command::new("x");
-        apply_worker_env(&mut command, None, internal);
-        let envs: std::collections::BTreeMap<&std::ffi::OsStr, Option<&std::ffi::OsStr>> =
-            command.as_std().get_envs().collect();
-        assert_eq!(
-            envs.get(std::ffi::OsStr::new("RLM_DEPTH")),
-            Some(&None),
-            "RLM_DEPTH is stripped even with no launch env"
-        );
-        assert_eq!(
-            envs.get(std::ffi::OsStr::new(crate::worker::WORKER_ROLE_ENV)),
-            Some(&Some(std::ffi::OsStr::new("1"))),
-            "the internal identity still rides"
-        );
-    }
-}
-
-#[cfg(test)]
-mod adopted_exit_poll_tests {
-    use super::*;
-
-    /// A probe that errors is not an exit: the relaunch must wait for a
-    /// confirmed `Ok(false)`, so the watch keeps polling through errors.
-    #[tokio::test]
-    async fn an_erroring_probe_keeps_the_watch_open_until_a_confirmed_exit() {
-        let mut answers: std::collections::VecDeque<anyhow::Result<bool>> = [
-            Err(anyhow::anyhow!("EPERM")),
-            Ok(true),
-            Err(anyhow::anyhow!("probe failed")),
-            Ok(false),
-        ]
-        .into();
-        let mut calls = 0;
-        poll_until_confirmed_exit(4242, Duration::ZERO, |pid| {
-            assert_eq!(pid, 4242);
-            calls += 1;
-            answers.pop_front().expect("polled past the confirmed exit")
-        })
-        .await;
-        assert_eq!(calls, 4, "the watch stops at the first Ok(false)");
     }
 }

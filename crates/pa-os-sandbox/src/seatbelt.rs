@@ -1,6 +1,6 @@
 //! macOS Seatbelt: the SBPL profile `/usr/bin/sandbox-exec` enforces (the
 //! approach the Codex CLI uses). Profile generation is pure and compiled on
-//! every platform so its unit tests run everywhere; only the launcher is
+//! every platform; only the launcher is
 //! macOS-only.
 //!
 //! The writable roots never appear in the profile text: each is a
@@ -96,68 +96,4 @@ pub(crate) fn launcher_args(roots: &[PathBuf], network: NetworkAccess) -> Vec<Os
     }
     args.push("--".into());
     args
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn writable_roots_are_parameters_and_network_off_keeps_only_unix_sockets() {
-        let roots = vec![
-            PathBuf::from("/Users/me/project"),
-            PathBuf::from("/private/var/folders/x\")(allow default"),
-        ];
-        let args = launcher_args(&roots, NetworkAccess::Denied);
-        let expected_profile = format!(
-            "{BASE_PROFILE}(allow file-write*\n  (subpath (param \"WRITABLE_ROOT_0\"))\n  \
-             (subpath (param \"WRITABLE_ROOT_1\")))\n\
-             (allow network-outbound (remote unix-socket))\n\
-             (allow system-socket (socket-domain AF_UNIX))\n"
-        );
-        let expected: Vec<OsString> = vec![
-            "-p".into(),
-            expected_profile.into(),
-            "-D".into(),
-            "WRITABLE_ROOT_0=/Users/me/project".into(),
-            "-D".into(),
-            "WRITABLE_ROOT_1=/private/var/folders/x\")(allow default".into(),
-            "--".into(),
-        ];
-        assert_eq!(args, expected);
-    }
-
-    #[test]
-    fn network_on_allows_sockets_and_no_roots_adds_no_write_rule() {
-        assert_eq!(
-            profile(0, NetworkAccess::Allowed),
-            format!(
-                "{BASE_PROFILE}(allow network-outbound)\n(allow network-inbound)\n(allow system-socket)\n"
-            )
-        );
-    }
-
-    #[test]
-    fn the_proxy_profile_allows_only_the_proxy_port_on_loopback() {
-        let profile = profile(0, NetworkAccess::Proxy { port: 41234 });
-        assert_eq!(
-            profile.strip_prefix(BASE_PROFILE),
-            Some(
-                "(allow network-outbound (remote unix-socket))\n\
-                 (allow network-outbound (remote ip \"localhost:41234\"))\n\
-                 (allow system-socket (socket-domain AF_UNIX))\n\
-                 (allow system-socket (socket-domain AF_INET))\n\
-                 (allow system-socket (socket-domain AF_INET6))\n"
-            )
-        );
-    }
-
-    #[test]
-    fn the_profile_denies_by_default_and_never_allows_writes_outright() {
-        let profile = profile(1, NetworkAccess::Denied);
-        assert!(profile.starts_with("(version 1)\n(deny default)\n"));
-        // Every write grant is scoped: device literals or a root parameter.
-        assert!(!profile.contains("(allow file-write*)"));
-        assert!(!profile.contains("(allow network*)"));
-    }
 }

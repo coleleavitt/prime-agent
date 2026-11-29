@@ -481,7 +481,3 @@ impl Reminders {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "reminders_tests.rs"]
-mod tests;

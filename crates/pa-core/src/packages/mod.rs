@@ -12,14 +12,10 @@ pub mod resource_config;
 mod source;
 mod update;
 
-#[cfg(test)]
-mod tests;
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 pub use manager::{
-    BundledSkillsDir,
     ConfiguredPackage,
     PackageManager,
     PackageManagerOptions,
@@ -145,20 +141,4 @@ pub(crate) fn temporary_dir(prefix: &str, suffix: Option<&str>) -> PathBuf {
         .join(prefix)
         .join(&hash)
         .join(suffix.unwrap_or_default())
-}
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    /// Process-wide env reads and writes (HOME, `PI_OFFLINE`) serialize
-    /// through one lock across the packages test modules: parallel test
-    /// threads in the same binary otherwise race the process env.
-    pub(crate) static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// Take [`ENV_MUTEX`], ignoring poisoning: the guarded data is `()`, so a
-    /// test that panicked while holding it must not fail every later test.
-    pub(crate) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
-        ENV_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
 }

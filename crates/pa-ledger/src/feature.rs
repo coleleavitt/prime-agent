@@ -199,15 +199,12 @@ enum FlushScope {
     Global,
 }
 
-type Clock = Arc<dyn Fn() -> String + Send + Sync>;
-
 struct Inner {
     options: LedgerOptions,
     observers: Vec<Arc<dyn LedgerObserver>>,
     sessions: Mutex<HashMap<String, Arc<Mutex<SessionLedger>>>>,
     resolutions: Mutex<HashMap<String, Arc<Mutex<ResolutionIndex>>>>,
     worker: Mutex<Option<Sender<Job>>>,
-    now: Clock,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -251,22 +248,8 @@ impl FailureLedgerFeature {
                 sessions: Mutex::new(HashMap::new()),
                 resolutions: Mutex::new(HashMap::new()),
                 worker: Mutex::new(None),
-                now: Arc::new(crate::js::now_iso),
             }),
         }
-    }
-
-    /// Stamp observations with `now` instead of the wall clock (tests).
-    ///
-    /// # Panics
-    ///
-    /// When called after the feature was shared (`handle()` or a clone).
-    #[must_use]
-    pub fn with_clock(mut self, now: impl Fn() -> String + Send + Sync + 'static) -> Self {
-        Arc::get_mut(&mut self.inner)
-            .expect("with_clock before the feature is shared")
-            .now = Arc::new(now);
-        self
     }
 
     /// A handle for a consumer crate.
@@ -338,7 +321,7 @@ impl Inner {
             return;
         };
         let local_dir = local_harness_state_dir(&artifact_dir);
-        let at = (self.now)();
+        let at = crate::js::now_iso();
         for observation in &mut observations {
             observation.turn = turn;
             observation.at.clone_from(&at);

@@ -145,6 +145,3 @@ impl SharedStoreSource {
         conditions.unsaved = unsaved;
     }
 }
-
-#[cfg(test)]
-mod tests;

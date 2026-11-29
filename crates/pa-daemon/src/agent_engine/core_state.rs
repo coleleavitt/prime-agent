@@ -183,30 +183,4 @@ impl AgentSessionEngine {
             CoreSessionState::Closed(None) | CoreSessionState::Unbuilt => CoreSessionState::Unbuilt,
         };
     }
-
-    /// Swap one probe into the built session's handles (tests stand in for a
-    /// kernel's background work or release).
-    #[cfg(test)]
-    pub(crate) fn set_test_probes(
-        &self,
-        background_bash: Option<Arc<dyn Fn() -> usize + Send + Sync>>,
-        kernel_release: Option<SettledKernelRelease>,
-    ) {
-        let mut state = self.core_state();
-        let CoreSessionState::Built(handles) = &*state else {
-            panic!("probes need a built session");
-        };
-        let published_goal = handles.published_goal.lock_or_recover().clone();
-        *state = CoreSessionState::Built(Arc::new(BuiltHandles {
-            goal: handles.goal.clone(),
-            pending_goal_continuation: Arc::clone(&handles.pending_goal_continuation),
-            turn_agent: Arc::clone(&handles.turn_agent),
-            autonomous_boundary: handles.autonomous_boundary.clone(),
-            background_bash_probe: background_bash
-                .unwrap_or_else(|| Arc::clone(&handles.background_bash_probe)),
-            kernel_release: kernel_release.unwrap_or_else(|| Arc::clone(&handles.kernel_release)),
-            progress_notes: Arc::clone(&handles.progress_notes),
-            published_goal: Mutex::new(published_goal),
-        }));
-    }
 }

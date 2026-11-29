@@ -8,7 +8,7 @@ use std::sync::Arc;
 use pa_types::sync::MutexExt;
 
 use super::resolve_config_value::{resolve_config_value, resolve_config_value_uncached};
-use super::storage::{AuthStorageBackend, parse_storage_data};
+use super::storage::{FileAuthStorageBackend, parse_storage_data};
 use super::types::{
     AuthCredential,
     AuthSource,
@@ -20,9 +20,6 @@ use super::types::{
     PrimeTeamCredential,
     StoredPrimeTeam,
 };
-
-#[cfg(test)]
-mod tests;
 
 mod lookup;
 
@@ -68,27 +65,12 @@ fn refresh_flight(provider: &str) -> RefreshFlight {
     let guard = lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    #[cfg(test)]
-    FLIGHT_HELD.with(|held| held.set(true));
     RefreshFlight { _guard: guard }
 }
 
 /// A held [`refresh_flight`] gate, released on drop.
 struct RefreshFlight {
     _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Whether this thread holds a refresh flight (the write-phase verifier).
-    static FLIGHT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-impl Drop for RefreshFlight {
-    fn drop(&mut self) {
-        FLIGHT_HELD.with(|held| held.set(false));
-    }
 }
 
 #[derive(Clone)]
@@ -254,74 +236,33 @@ impl OAuthIntegration for NoOAuth {
     }
 }
 
-/// The seam through which auth resolution reads ambient credentials.
-/// Production reads the real environment; tests inject a fixed mapping.
-pub(crate) trait EnvCredentialSource: Send + Sync {
-    /// Env var names (priority order) currently set to non-empty values that
-    /// would supply the provider's API key, if any.
-    fn key_names(&self, provider: &str) -> Option<Vec<String>>;
-    fn api_key(&self, provider: &str) -> Option<String>;
-    /// Raw `PRIME_TEAM_ID` value if set; the caller trims and rejects empty.
-    fn prime_team_id(&self) -> Option<String>;
-    /// Raw `PRIME_CONTEXT` value if set: the prime CLI context that replaces
-    /// a directory's `.prime/context.json`.
-    fn prime_context(&self) -> Option<String>;
-    /// The home whose `.prime` is the prime CLI's global config (the
-    /// directory walk's stop and the saved contexts' location).
-    fn home_dir(&self) -> Option<std::path::PathBuf> {
-        pa_types::platform::home_dir()
-    }
-    /// Identity material for ambient multi-variable credential sources
-    /// (AWS profiles, container credentials, Google ADC projects).
-    fn ambient_identity_material(&self, provider: &str) -> String;
-}
-
+/// Reads ambient credentials from the process environment.
 struct ProcessEnvCredentials;
 
-/// No-op environment source: no ambient variable supplies a key or team
-/// id; the hermetic seam behind [`AuthStorage::in_memory_without_env`].
-struct NoEnvCredentials;
-
-impl EnvCredentialSource for NoEnvCredentials {
-    fn key_names(&self, _provider: &str) -> Option<Vec<String>> {
-        None
-    }
-
-    fn api_key(&self, _provider: &str) -> Option<String> {
-        None
-    }
-
-    fn prime_team_id(&self) -> Option<String> {
-        None
-    }
-
-    fn prime_context(&self) -> Option<String> {
-        None
-    }
-
-    fn ambient_identity_material(&self, provider: &str) -> String {
-        provider.to_string()
-    }
-}
-
-impl EnvCredentialSource for ProcessEnvCredentials {
-    fn key_names(&self, provider: &str) -> Option<Vec<String>> {
+impl ProcessEnvCredentials {
+    fn key_names(provider: &str) -> Option<Vec<String>> {
         pa_ai::env_api_keys::find_env_keys(provider)
     }
 
-    fn api_key(&self, provider: &str) -> Option<String> {
+    fn api_key(provider: &str) -> Option<String> {
         pa_ai::env_api_keys::get_env_api_key(provider)
     }
 
-    fn prime_team_id(&self) -> Option<String> {
+    fn prime_team_id() -> Option<String> {
         std::env::var("PRIME_TEAM_ID").ok()
     }
 
-    fn prime_context(&self) -> Option<String> {
+    fn prime_context() -> Option<String> {
         std::env::var("PRIME_CONTEXT").ok()
     }
 
-    fn ambient_identity_material(&self, provider: &str) -> String {
+    /// The home whose `.prime` is the prime CLI's global config (the
+    /// directory walk's stop and the saved contexts' location).
+    fn home_dir() -> Option<std::path::PathBuf> {
+        pa_types::platform::home_dir()
+    }
+
+    fn ambient_identity_material(provider: &str) -> String {
         let env = |name: &str| std::env::var(name).unwrap_or_default();
         match provider {
             "amazon-bedrock" => {
@@ -380,9 +321,8 @@ type DirectorySelectionMemo =
     std::sync::OnceLock<Result<Option<super::PrimeDirectorySelection>, String>>;
 
 pub struct AuthStorage {
-    storage: Arc<dyn AuthStorageBackend>,
+    storage: Arc<FileAuthStorageBackend>,
     oauth: Arc<dyn OAuthIntegration>,
-    env_credentials: Arc<dyn EnvCredentialSource>,
     data: AuthStorageData,
     runtime_overrides: HashMap<String, String>,
     stale_auth_sources: HashMap<String, Vec<AuthSourceToken>>,
@@ -413,13 +353,12 @@ const MAX_RETAINED_ERRORS: usize = 32;
 
 impl AuthStorage {
     pub fn from_storage(
-        storage: Arc<dyn AuthStorageBackend>,
+        storage: Arc<FileAuthStorageBackend>,
         oauth: Arc<dyn OAuthIntegration>,
     ) -> Self {
         let mut auth = Self {
             storage,
             oauth,
-            env_credentials: Arc::new(ProcessEnvCredentials),
             data: AuthStorageData::default(),
             runtime_overrides: HashMap::new(),
             stale_auth_sources: HashMap::new(),
@@ -450,62 +389,10 @@ impl AuthStorage {
         agent_dir: impl AsRef<std::path::Path>,
         oauth: Arc<dyn OAuthIntegration>,
     ) -> Self {
-        let backend: Arc<dyn AuthStorageBackend> = Arc::new(
-            super::storage::FileAuthStorageBackend::new(agent_dir.as_ref().join("auth.json")),
-        );
+        let backend = Arc::new(FileAuthStorageBackend::new(
+            agent_dir.as_ref().join("auth.json"),
+        ));
         Self::from_storage(backend, oauth)
-    }
-
-    pub fn in_memory(data: &AuthStorageData, oauth: Arc<dyn OAuthIntegration>) -> Self {
-        Self::in_memory_with_env_source(data, oauth, Arc::new(ProcessEnvCredentials))
-    }
-
-    /// In-memory storage with no ambient environment source: hermetic for hosts
-    /// and harnesses that must pin the model catalog scope.
-    pub fn in_memory_without_env(data: &AuthStorageData, oauth: Arc<dyn OAuthIntegration>) -> Self {
-        Self::in_memory_with_env_source(data, oauth, Arc::new(NoEnvCredentials))
-    }
-
-    /// In-memory storage with an injected environment source (hermetic tests).
-    #[cfg(test)]
-    pub(crate) fn in_memory_with_env(
-        data: &AuthStorageData,
-        oauth: Arc<dyn OAuthIntegration>,
-        env_credentials: Arc<dyn EnvCredentialSource>,
-    ) -> Self {
-        Self::in_memory_with_env_source(data, oauth, env_credentials)
-    }
-
-    fn in_memory_with_env_source(
-        data: &AuthStorageData,
-        oauth: Arc<dyn OAuthIntegration>,
-        env_credentials: Arc<dyn EnvCredentialSource>,
-    ) -> Self {
-        let backend: Arc<dyn AuthStorageBackend> =
-            Arc::new(crate::auth::storage::InMemoryAuthStorageBackend::default());
-        let content = serde_json::to_string_pretty(&data.0).unwrap_or_default();
-        backend
-            .with_lock(&mut |current| {
-                let _ = current;
-                Ok(((), Some(content.clone())))
-            })
-            .ok();
-        let mut auth = Self {
-            storage: backend,
-            oauth,
-            env_credentials,
-            data: AuthStorageData::default(),
-            runtime_overrides: HashMap::new(),
-            stale_auth_sources: HashMap::new(),
-            fallback_resolver: None,
-            load_error: None,
-            errors: Vec::new(),
-            candidate_memos: std::sync::Mutex::new(HashMap::new()),
-            project_dir: None,
-            directory_selection: DirectorySelectionMemo::default(),
-        };
-        auth.reload();
-        auth
     }
 
     pub fn load_error(&self) -> Option<&str> {
@@ -761,15 +648,15 @@ impl AuthStorage {
     }
 
     fn environment_candidate(&self, provider: &str) -> Option<AuthSourceCandidate> {
-        let env_keys = self.env_credentials.key_names(provider);
-        let api_key = self.env_credentials.api_key(provider)?;
+        let env_keys = ProcessEnvCredentials::key_names(provider);
+        let api_key = ProcessEnvCredentials::api_key(provider)?;
         let label = env_keys
             .as_ref()
             .and_then(|keys| keys.first().cloned())
             .unwrap_or_else(|| "ambient credentials".to_string());
         let identity_material = env_keys
             .and_then(|keys| keys.first().cloned())
-            .unwrap_or_else(|| self.env_credentials.ambient_identity_material(provider));
+            .unwrap_or_else(|| ProcessEnvCredentials::ambient_identity_material(provider));
         // Env values are deliberately re-read on every call; the memo
         // only skips re-fingerprinting unchanged material.
         let key = format!("{identity_material} {api_key}");

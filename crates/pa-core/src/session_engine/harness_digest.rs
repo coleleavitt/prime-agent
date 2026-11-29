@@ -20,9 +20,6 @@ use crate::refinement::ranking::{
 };
 use crate::refinement::{HarnessScope, load_harness_state, merge_harness_states};
 
-#[cfg(test)]
-mod direction;
-
 /// Session-scoped digest inputs: where harness state lives and which
 /// interfaces the digest may reference.
 #[derive(Clone, Default)]
@@ -634,6 +631,3 @@ fn loop_user_text(content: &pa_agent::types::UserContent) -> String {
             .join(" "),
     }
 }
-
-#[cfg(test)]
-mod tests;

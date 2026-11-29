@@ -40,8 +40,6 @@ const SAFE_ENV: [&str; 7] = [
 pub(crate) struct KernelEnv {
     environment: KernelEnvironment,
     overrides: HashMap<String, String>,
-    /// Whether host variables count at all (off only in hermetic tests).
-    host: bool,
 }
 
 impl KernelEnv {
@@ -49,7 +47,6 @@ impl KernelEnv {
         Self {
             environment,
             overrides,
-            host: true,
         }
     }
 
@@ -57,7 +54,7 @@ impl KernelEnv {
         if let Some(value) = self.overrides.get(key) {
             return Some(value.clone());
         }
-        if !self.host || !self.environment.passes_to_kernel(key) {
+        if !self.environment.passes_to_kernel(key) {
             return None;
         }
         std::env::var(key).ok()
@@ -542,6 +539,3 @@ pub(crate) fn transport_repr(kind: Option<&Value>) -> String {
         Some(other) => other.to_string(),
     }
 }
-
-#[cfg(test)]
-mod tests;

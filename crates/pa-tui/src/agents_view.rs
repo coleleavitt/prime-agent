@@ -58,8 +58,6 @@ mod open_incident;
 
 mod render;
 use render::Renderer;
-#[cfg(test)]
-use render::cell;
 
 mod delete;
 mod external;
@@ -70,8 +68,6 @@ mod preview;
 mod project_scope;
 mod session_activity;
 
-#[cfg(test)]
-use delete::no_effect_summary;
 pub(crate) use delete::{DeleteAction, execute_delete_action};
 use delete::{PendingDelete, spawn_delete_dispatch};
 
@@ -226,9 +222,6 @@ pub enum AgentsStep {
     Click { row: usize, col: usize },
     /// A raw SGR mouse sequence, decoded by the same parser the terminal's reports flow through.
     Mouse(String),
-    /// Wake the waiter once the plan reaches this step (every preceding step, barriers included,
-    /// has run): hands control back to a test whose next action must follow a rendered state.
-    Notify(std::sync::Arc<tokio::sync::Notify>),
 }
 
 #[derive(Debug, Default)]
@@ -313,8 +306,6 @@ enum UiInput {
     },
     /// A decoded SGR mouse report (the click grammar's input).
     Mouse(crate::mouse::MouseEvent),
-    /// The headless plan's `Notify` step, popped in plan order.
-    Notify(std::sync::Arc<tokio::sync::Notify>),
     Resize,
     Settled,
     Done,
@@ -1141,6 +1132,3 @@ fn advance_running_pulse(
         false
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -194,6 +194,3 @@ pub fn validate_model_catalog<'a>(models: impl IntoIterator<Item = &'a Model>) -
     }
     violations
 }
-
-#[cfg(test)]
-mod tests;

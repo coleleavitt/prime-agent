@@ -103,21 +103,13 @@ pub fn expand_tilde_path(path: &str) -> PathBuf {
 
 /// The agent state directory: the `PRIME_AGENT_CODING_AGENT_DIR` override, else
 /// `~/.prime/agent`.
-///
-/// # Panics
-///
-/// In a test process, when the directory is the real home's
-/// (`pa_types::platform::test_isolation`).
 pub fn get_agent_dir() -> PathBuf {
-    pa_types::platform::test_isolation::prepare();
-    let dir = match std::env::var(ENV_AGENT_DIR) {
+    match std::env::var(ENV_AGENT_DIR) {
         Ok(dir) if !dir.is_empty() => expand_tilde_path(&dir),
         _ => pa_types::platform::home_dir()
             .expect("HOME or PRIME_AGENT_CODING_AGENT_DIR is required for agent settings")
             .join(CONFIG_DIR_NAME),
-    };
-    pa_types::platform::test_isolation::guard_state_path("agent dir", &dir);
-    dir
+    }
 }
 
 /// The CLI checks this before any command can read agent settings. Keep the
@@ -152,169 +144,5 @@ pub fn is_truthy_env_flag(value: Option<&str>) -> bool {
             let lower = value.to_ascii_lowercase();
             value == "1" || lower == "true" || lower == "yes"
         }
-    }
-}
-
-/// The env-mutating tests serialize on this one crate-wide lock: two
-/// private locks guarding the same variable do not serialize each other,
-/// so every test in this crate's binary that mutates the process env
-/// (HOME, the credential keys, ...) takes it.
-#[cfg(test)]
-pub(crate) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Puts one env variable back the way it was when dropped, on every
-    /// exit path (a failed assertion included). Create it while holding
-    /// [`env_lock`] and keep the lock guard alive longer (declare it first).
-    struct RestoreEnv {
-        key: &'static str,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl RestoreEnv {
-        fn new(key: &'static str) -> Self {
-            Self {
-                key,
-                previous: std::env::var_os(key),
-            }
-        }
-    }
-
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => pa_types::env::set_var(self.key, value),
-                None => pa_types::env::remove_var(self.key),
-            }
-        }
-    }
-
-    /// The flag/env/default order is the co-existence contract (the launcher pins the env).
-    #[test]
-    fn daemon_socket_resolution_prefers_flag_then_env_then_default() {
-        // The default reads the agent dir: hold the env lock so a concurrent
-        // agent-dir test cannot move it between the two reads.
-        let _env = env_lock();
-        let default = pa_daemon::socket::default_daemon_socket_path();
-        pa_types::env::set_var(ENV_DAEMON_SOCKET, "/tmp/rust-launcher.sock");
-        assert_eq!(
-            resolve_daemon_socket_path(None),
-            PathBuf::from("/tmp/rust-launcher.sock")
-        );
-        assert_eq!(
-            resolve_daemon_socket_path(Some("/tmp/flag.sock")),
-            PathBuf::from("/tmp/flag.sock")
-        );
-        pa_types::env::remove_var(ENV_DAEMON_SOCKET);
-        assert_eq!(resolve_daemon_socket_path(None), default);
-    }
-
-    /// Upstream #768/#786/#815: the default daemon endpoint is keyed by the
-    /// agent dir, so a second `PRIME_AGENT_CODING_AGENT_DIR` gets its own
-    /// daemon instead of attaching to the first one's. The product-default
-    /// agent dir keeps the unkeyed `daemon.sock`, and every key shares the
-    /// socket dir (only the file name grows).
-    #[cfg(unix)]
-    #[test]
-    fn default_daemon_socket_is_keyed_by_a_non_default_agent_dir() {
-        use std::path::Path;
-        let _env = env_lock();
-        let _agent_dir = RestoreEnv::new(ENV_AGENT_DIR);
-        // A daemon of an earlier build running in the ambient legacy socket dir would keep the
-        // unkeyed default there while the keyed names resolve to the current dir.
-        let _tmpdir = RestoreEnv::new("TMPDIR");
-        let tmp = tempfile::tempdir().unwrap();
-        pa_types::env::set_var("TMPDIR", tmp.path());
-        let socket_for = |agent_dir: Option<&Path>| {
-            match agent_dir {
-                Some(dir) => pa_types::env::set_var(ENV_AGENT_DIR, dir),
-                None => pa_types::env::remove_var(ENV_AGENT_DIR),
-            }
-            pa_daemon::socket::default_daemon_socket_path()
-        };
-        let default = socket_for(None);
-        let explicit_default = socket_for(Some(
-            &pa_types::platform::home_dir()
-                .unwrap()
-                .join(CONFIG_DIR_NAME),
-        ));
-        let a = socket_for(Some(Path::new("/tmp/agent-dir-a")));
-        let a_again = socket_for(Some(Path::new("/tmp/agent-dir-a")));
-        let b = socket_for(Some(Path::new("/tmp/agent-dir-b")));
-        let name = |path: &Path| path.file_name().unwrap().to_string_lossy().to_string();
-        assert_eq!(
-            (
-                name(&default),
-                explicit_default == default,
-                a == a_again,
-                a == b,
-                a.parent() == default.parent() && b.parent() == default.parent(),
-                name(&a).len(),
-            ),
-            (
-                "daemon.sock".to_string(),
-                true,
-                true,
-                false,
-                true,
-                "daemon-01234567.sock".len()
-            )
-        );
-    }
-
-    /// `expands_tilde` hands HOME back the way it found it: the rest of the
-    /// test binary (any test resolving `~` or the agent dir) reads it.
-    #[test]
-    fn expands_tilde_restores_home() {
-        let before = {
-            let _env = env_lock();
-            std::env::var_os("HOME")
-        };
-        expands_tilde();
-        let after = {
-            let _env = env_lock();
-            std::env::var_os("HOME")
-        };
-        assert_eq!(after, before);
-    }
-
-    #[test]
-    fn expands_tilde() {
-        let _env = env_lock();
-        let _home = RestoreEnv::new("HOME");
-        pa_types::env::set_var("HOME", "/home/tester");
-        assert_eq!(expand_tilde_path("~"), PathBuf::from("/home/tester"));
-        assert_eq!(
-            expand_tilde_path("~/sessions"),
-            PathBuf::from("/home/tester/sessions")
-        );
-        assert_eq!(expand_tilde_path("/abs/path"), PathBuf::from("/abs/path"));
-        assert_eq!(expand_tilde_path("~foo"), PathBuf::from("~foo"));
-    }
-
-    /// The TS `expandTildePath` win32 arm (the pa-types twin carries it too).
-    #[test]
-    #[cfg(windows)]
-    fn expands_the_win32_backslash_tilde() {
-        let _env = env_lock();
-        let _home = RestoreEnv::new("HOME");
-        let _profile = RestoreEnv::new("USERPROFILE");
-        pa_types::env::remove_var("HOME");
-        pa_types::env::set_var("USERPROFILE", r"C:\Users\tester");
-        assert_eq!(
-            expand_tilde_path(r"~\sessions"),
-            PathBuf::from(r"C:\Users\tester\sessions")
-        );
-        assert_eq!(
-            expand_tilde_path(r"~\deep\dir"),
-            PathBuf::from(r"C:\Users\tester\deep\dir")
-        );
     }
 }

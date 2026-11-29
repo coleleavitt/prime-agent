@@ -137,21 +137,10 @@ async fn teardown_closed(host: &InProcessRlmHost, record: &Arc<InProcessChildRec
 
 /// The parent-engine teardown variant (the binding weak died).
 async fn teardown_parent_gone(host: &InProcessRlmHost, record: &Arc<InProcessChildRecord>) {
-    #[cfg(not(test))]
     let _ = host;
     record.engine.session.agent().abort();
     record.child_host.close_children().await;
     if record.claim_notice(NoticeKind::ParentGone).await {
-        #[cfg(test)]
-        host.pause_child_gate(super::ChildGatePoint::Claimed {
-            child_id: record.rlm_child_id.clone(),
-        })
-        .await;
-        #[cfg(test)]
-        host.pause_child_gate(super::ChildGatePoint::BeforePublish {
-            child_id: record.rlm_child_id.clone(),
-        })
-        .await;
         record
             .publish_verdict(
                 NoticeKind::ParentGone,
@@ -203,11 +192,6 @@ async fn finish_run(
         record.unsubscribe_listener().await;
         return;
     }
-    #[cfg(test)]
-    host.pause_child_gate(super::ChildGatePoint::Claimed {
-        child_id: record.rlm_child_id.clone(),
-    })
-    .await;
     flush_pending_usage(host, record).await;
     let kind = record.claimed_kind().await.expect("winning claim");
     let error = match verdict {
@@ -253,11 +237,6 @@ async fn finish_run(
                 record.reply_admitted(&id).await;
                 continue;
             }
-            #[cfg(test)]
-            host.pause_child_gate(super::ChildGatePoint::BeforePublish {
-                child_id: record.rlm_child_id.clone(),
-            })
-            .await;
             if record.publish_verdict(kind, None).await {
                 record.unsubscribe_listener().await;
                 return;
@@ -295,11 +274,6 @@ async fn finish_run(
     } else {
         error
     };
-    #[cfg(test)]
-    host.pause_child_gate(super::ChildGatePoint::BeforePublish {
-        child_id: record.rlm_child_id.clone(),
-    })
-    .await;
     record.publish_verdict(kind, error).await;
     record.unsubscribe_listener().await;
 }
@@ -778,11 +752,6 @@ pub(super) fn delete_subagent(
         let parent = record.parent_engine.upgrade();
         let won = was_running && record.claim_notice(NoticeKind::Cancelled).await;
         if won {
-            #[cfg(test)]
-            host.pause_child_gate(super::ChildGatePoint::Claimed {
-                child_id: record.rlm_child_id.clone(),
-            })
-            .await;
             record.request_task_cancel().await;
             record.engine.session.agent().abort();
             record.child_host.close_children().await;
@@ -824,11 +793,6 @@ pub(super) fn delete_subagent(
                         .unwrap_or_else(|| "terminal notice admission is pending".to_string())
                 );
             }
-            #[cfg(test)]
-            host.pause_child_gate(super::ChildGatePoint::BeforePublish {
-                child_id: record.rlm_child_id.clone(),
-            })
-            .await;
             record.publish_verdict(NoticeKind::Cancelled, None).await;
         } else if was_running {
             if !record.await_settled_or_parked().await {

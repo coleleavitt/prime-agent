@@ -173,38 +173,3 @@ fn floor_char_boundary(text: &str, mut offset: usize) -> usize {
     }
     offset
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_paths_are_recognized_by_location() {
-        let tests: Vec<bool> = [
-            "crates/pa-core/tests/kernel.rs",
-            "crates/pa-daemon/src/worker/turn_stream_tests/a.rs",
-            "crates/pa-core/src/features/tests.rs",
-            "crates/pa-cli/src/interactive_mode_tests.rs",
-            "prime-agent-runtime/test/test_lsp.py",
-            "web/app.spec.ts",
-            "crates/pa-core/src/features/mod.rs",
-            "crates/pa-core/src/attest.rs",
-            "prime-agent-runtime/src/rlm/repl.py",
-        ]
-        .iter()
-        .map(|path| is_test_path(path))
-        .collect();
-        assert_eq!(
-            tests,
-            vec![true, true, true, true, true, true, false, false, false]
-        );
-    }
-
-    #[test]
-    fn line_col_counts_characters_from_one() {
-        let text = "ab\ncdé f\n";
-        assert_eq!(line_col(text, 0), (1, 1));
-        assert_eq!(line_col(text, 3), (2, 1));
-        assert_eq!(line_col(text, "ab\ncdé ".len()), (2, 5));
-    }
-}

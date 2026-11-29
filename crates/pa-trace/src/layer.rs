@@ -479,6 +479,3 @@ pub(crate) fn current_context() -> Option<TraceContext> {
         })
     })
 }
-
-#[cfg(test)]
-mod tests;

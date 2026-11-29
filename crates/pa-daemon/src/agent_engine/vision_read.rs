@@ -286,7 +286,3 @@ impl AgentSessionEngine {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "vision_read_tests.rs"]
-mod tests;

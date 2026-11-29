@@ -192,7 +192,6 @@ fn changed_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
         &["diff", "--name-only", "--relative", "HEAD", "--"][..],
         &["ls-files", "--others", "--exclude-standard"][..],
     ] {
-        // pa: allow-rule pa-test-git-without-isolation -- reads the user's own repository, as their git would
         let output = std::process::Command::new("git")
             .args(args)
             .current_dir(root)

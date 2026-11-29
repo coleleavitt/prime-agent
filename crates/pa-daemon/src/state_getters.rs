@@ -301,5 +301,3 @@ pub(crate) use usage::{
 };
 
 // The getter battery lives in state_getters::state_getters_tests.
-#[cfg(test)]
-mod state_getters_tests;

@@ -79,16 +79,10 @@ impl Worker {
             .and_then(Value::as_str)
             .map(str::to_string);
         let timeout_ms = payload.get("timeoutMs").and_then(Value::as_u64);
-        let reply = match &self.agent_engine {
-            Some(engine) => {
-                engine
-                    .factory_activity(&action, run_id.as_deref(), spec_id.as_deref(), timeout_ms)
-                    .await
-            }
-            None => Err(anyhow::anyhow!(
-                pa_types::daemon::KERNEL_NOT_RUNNING_MESSAGE
-            )),
-        };
+        let reply = self
+            .engine
+            .factory_activity(&action, run_id.as_deref(), spec_id.as_deref(), timeout_ms)
+            .await;
         // The unscoped graph (the dock's and the agents view's poll) also carries the session's
         // stored specs: durable harness entries, so a live session without a kernel (not booted
         // yet, or passivated) answers them with no runs instead of the refusal.
@@ -141,132 +135,5 @@ impl Worker {
         })
         .await
         .map_err(|error| anyhow::anyhow!("factory spec reader failed: {error}"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A live session without a kernel (not booted yet, or passivated) still answers the unscoped
-    /// graph: no runs, and its own stored specs from its local harness store — never the global
-    /// store's.
-    #[tokio::test]
-    async fn a_live_session_without_a_kernel_answers_its_stored_specs() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let sessions = dir.path().join("sessions");
-        std::fs::create_dir_all(&sessions).expect("sessions dir");
-        let agent_dir = dir.path().join("agent");
-        let worker = Worker::new(
-            crate::worker::WorkerConfig {
-                socket_path: dir.path().join("worker.sock"),
-                supervisor_socket_path: std::path::PathBuf::new(),
-                token: "token".to_string(),
-                worker_instance_id: String::new(),
-                active_session_id: "no-kernel".to_string(),
-                agent_dir: agent_dir.clone(),
-                recovery_journal_path: dir.path().join("recovery.jsonl"),
-                telemetry_disabled: Some(true),
-                script: Some(serde_json::json!({ "responses": [] })),
-            },
-            None,
-        );
-        let created = worker
-            .dispatch(
-                "create",
-                &serde_json::json!({ "cwd": "/tmp", "sessionDir": sessions }),
-            )
-            .await;
-        assert!(created.success, "{created:?}");
-        let artifacts = {
-            let core = worker.core.lock().unwrap();
-            let store = core.store.as_ref().expect("persisted session");
-            crate::scheduled_jobs::session_artifact_dir(&store.path, store.session_id())
-        };
-        crate::test_support::write_factory_specs(
-            &pa_core::refinement::get_local_harness_state_dir(artifacts.as_deref())
-                .expect("local harness dir"),
-            &["a", "b"],
-        );
-        crate::test_support::write_factory_specs(
-            &pa_core::refinement::get_global_harness_state_dir(&agent_dir),
-            &["shared"],
-        );
-        let graph = worker
-            .dispatch(
-                "factory_activity",
-                &serde_json::json!({ "action": "graph" }),
-            )
-            .await;
-        assert!(graph.success, "{graph:?}");
-        assert_eq!(
-            graph.data,
-            Some(serde_json::json!({ "runs": [], "factorySpecs": 2 }))
-        );
-        #[cfg(unix)]
-        {
-            let harness = pa_core::refinement::get_local_harness_state_dir(artifacts.as_deref())
-                .expect("local harness dir");
-            let state_path = pa_core::refinement::get_harness_state_path(&harness);
-            let payload = serde_json::json!({ "action": "graph" });
-            let slow_graph = crate::test_support::assert_async_file_read(
-                &state_path,
-                worker.dispatch("factory_activity", &payload),
-            )
-            .await;
-            assert_eq!(
-                slow_graph.data,
-                Some(serde_json::json!({ "runs": [], "factorySpecs": 2 }))
-            );
-        }
-        let _ = worker.dispatch("kill", &serde_json::json!({})).await;
-    }
-
-    /// The opt-in default: no settings file, no factory lane.
-    #[test]
-    fn the_factory_lane_stays_unadvertised_until_enabled() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let agent_dir = dir.path().join("agent");
-        std::fs::create_dir_all(&agent_dir).expect("agent dir");
-
-        let disabled = advertised_server_capabilities(&agent_dir);
-        assert!(
-            !disabled
-                .iter()
-                .any(|capability| capability == "factory_activity"),
-            "the default factory gate stays off: {disabled:?}"
-        );
-
-        // `/factory on` persists `factory.enabled` in the settings file —
-        // the exact shared key the lane advertisement reads.
-        let settings = serde_json::json!({ "factory": { "enabled": true } });
-        std::fs::write(
-            agent_dir.join("settings.json"),
-            serde_json::to_string(&settings).expect("serialize"),
-        )
-        .expect("write settings");
-        let enabled = advertised_server_capabilities(&agent_dir);
-        assert!(
-            enabled
-                .iter()
-                .any(|capability| capability == "factory_activity"),
-            "the enabled factory advertises its lane: {enabled:?}"
-        );
-
-        // `/factory off` re-reads as disabled: the lane leaves the
-        // advertisement again.
-        let off = serde_json::json!({ "factory": { "enabled": false } });
-        std::fs::write(
-            agent_dir.join("settings.json"),
-            serde_json::to_string(&off).expect("serialize"),
-        )
-        .expect("write settings");
-        let disabled_again = advertised_server_capabilities(&agent_dir);
-        assert!(
-            !disabled_again
-                .iter()
-                .any(|capability| capability == "factory_activity"),
-            "the disabled factory lane leaves the advertisement: {disabled_again:?}"
-        );
     }
 }

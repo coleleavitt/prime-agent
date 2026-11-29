@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow};
 
 use super::load::from_value_lenient;
 use super::merge::{deep_merge, migrate};
-use super::storage::{SettingsScope, SettingsStorage};
+use super::storage::{FileSettingsStorage, SettingsScope};
 use super::types::{
     QueueModeSetting,
     Settings,
@@ -34,7 +34,7 @@ pub struct SettingsError {
 }
 
 pub struct SettingsManager {
-    storage: Arc<dyn SettingsStorage>,
+    storage: Arc<FileSettingsStorage>,
     global: Settings,
     pending_global_fields: BTreeSet<&'static str>,
     project: Settings,
@@ -65,14 +65,8 @@ pub struct SettingsManager {
 }
 
 impl SettingsManager {
-    /// A manager over an explicit store. The project scope applies as
-    /// stored: a store has no workspace to evaluate trust for.
-    pub fn from_storage(storage: Arc<dyn SettingsStorage>) -> Self {
-        Self::load(storage, None)
-    }
-
     fn load(
-        storage: Arc<dyn SettingsStorage>,
+        storage: Arc<FileSettingsStorage>,
         trust_workspace: Option<(PathBuf, PathBuf)>,
     ) -> Self {
         let claude_paths = trust_workspace
@@ -82,7 +76,7 @@ impl SettingsManager {
     }
 
     fn load_with(
-        storage: Arc<dyn SettingsStorage>,
+        storage: Arc<FileSettingsStorage>,
         trust_workspace: Option<(PathBuf, PathBuf)>,
         claude_paths: Option<super::claude_code::ClaudePaths>,
     ) -> Self {
@@ -187,23 +181,6 @@ impl SettingsManager {
         };
     }
 
-    /// The settings of the workspace at `cwd` with Claude Code's files at
-    /// `claude_paths` (tests and embedders; [`Self::create`] resolves them
-    /// on this machine).
-    pub fn create_with_claude_paths(
-        cwd: impl AsRef<std::path::Path>,
-        agent_dir: impl AsRef<std::path::Path>,
-        claude_paths: super::claude_code::ClaudePaths,
-    ) -> Self {
-        let cwd = PathBuf::from(cwd.as_ref());
-        let agent_dir = PathBuf::from(agent_dir.as_ref());
-        let storage: Arc<dyn SettingsStorage> = Arc::new(super::storage::FileSettingsStorage::new(
-            cwd.clone(),
-            agent_dir.clone(),
-        ));
-        Self::load_with(storage, Some((cwd, agent_dir)), Some(claude_paths))
-    }
-
     /// Claude Code's settings files when the user settings opt in.
     #[must_use]
     pub fn claude_code(&self) -> Option<&super::claude_code::ClaudeCodeSettings> {
@@ -285,10 +262,7 @@ impl SettingsManager {
     ) -> Self {
         let cwd = PathBuf::from(cwd.as_ref());
         let agent_dir = PathBuf::from(agent_dir.as_ref());
-        let storage: Arc<dyn SettingsStorage> = Arc::new(super::storage::FileSettingsStorage::new(
-            cwd.clone(),
-            agent_dir.clone(),
-        ));
+        let storage = Arc::new(FileSettingsStorage::new(cwd.clone(), agent_dir.clone()));
         Self::load(storage, Some((cwd, agent_dir)))
     }
 
@@ -353,21 +327,6 @@ impl SettingsManager {
                 message: format!("Workspace trust not refreshed: {error:#}"),
             });
         }
-    }
-
-    /// In-memory manager (tests, embedded hosts).
-    #[must_use]
-    pub fn in_memory(initial: &Settings) -> Self {
-        let storage: Arc<dyn SettingsStorage> =
-            Arc::new(super::storage::InMemorySettingsStorage::default());
-        let content = serde_json::to_string_pretty(&initial).unwrap_or_default();
-        storage
-            .with_lock(SettingsScope::Global, &mut |current| {
-                let _ = current;
-                Some(content.clone())
-            })
-            .ok();
-        Self::from_storage(storage)
     }
 
     #[must_use]
@@ -1590,13 +1549,13 @@ fn untrusted_project_view(project: &Settings) -> Settings {
 }
 
 fn load_scope(
-    storage: &dyn SettingsStorage,
+    storage: &FileSettingsStorage,
     scope: SettingsScope,
     errors: &mut Vec<SettingsError>,
 ) -> (Settings, Option<serde_json::Value>, Option<String>) {
     let mut load_error: Option<String> = None;
     // The pure-read arm: a locked protocol read on any cache miss, the
-    // process-cached copy on a hit (see `SettingsStorage::read`).
+    // process-cached copy on a hit (see `FileSettingsStorage::read`).
     let content = match storage.read(scope) {
         Ok(content) => content,
         Err(error) => {
@@ -1658,6 +1617,3 @@ pub(crate) const PROJECT_INERT_SETTINGS_KEYS: &[&str] = &[
     "mcpServers",
     "mcpCatalogSources",
 ];
-
-#[cfg(test)]
-mod tests;

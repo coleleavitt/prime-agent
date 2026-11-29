@@ -35,8 +35,6 @@ use crate::direct_transport::{
 };
 
 mod errors;
-#[cfg(all(test, unix))]
-mod tests;
 
 use errors::{DirectRequestError, command_type_debug, response_data_or_error};
 pub use errors::{

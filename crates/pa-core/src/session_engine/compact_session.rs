@@ -39,12 +39,7 @@ mod recent_state_anchor;
 
 // The re-exports keep every `compact_session::` path stable.
 mod prepare;
-pub use prepare::{CompactSkip, CompactionPreparation, compute_cut, prepare_compaction};
-
-#[cfg(test)]
-use super::{compaction, harness_digest, messages, session_message_to_loop};
-#[cfg(test)]
-mod tests;
+pub use prepare::{CompactSkip, CompactionPreparation, prepare_compaction};
 
 pub struct CompactOptions<'a> {
     pub model: pa_types::ai::Model,

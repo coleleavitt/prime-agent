@@ -200,18 +200,6 @@ impl AgentSessionEngine {
         Some(driver.state_with_creation_elapsed())
     }
 
-    /// Release the driver's pending-continuation guard: the surface
-    /// admitted (or withdrew) the minted goal continuation, so the next
-    /// boundary may mint again (the pending-never-re-arms contract).
-    /// Lock-free: the callers cannot take the async driver lock.
-    pub(crate) fn clear_pending_goal_continuation(&self) {
-        if let Some(handles) = self.built_handles() {
-            handles
-                .pending_goal_continuation
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
     /// Release the pending guard of one admitted (or dropped) goal work
     /// item: the item carries its OWN mint's handle, so a stale task from
     /// before a rebuild never clears a replacement session's guard; an item

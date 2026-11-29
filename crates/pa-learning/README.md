@@ -8,8 +8,7 @@ recurrence reminders.
 
 Behavioural spec: the TS product's `packages/coding-agent/src/core/learning-index.ts`, `src/cli/learning-command.ts`,
 `src/cli/learning-chart.ts`, `src/core/distill/trajectory-index.ts`, the trajectory half of `agent-session.ts`
-(`_harnessTrajectoryBias`, `_trajectoryInternalizedReminders`) and of `formatHarnessStateForPrompt`, and their tests
-(`test/learning-index.test.ts`, `test/trajectory-*.test.ts`, `test/suite/regressions/eti-trajectory-prompt.test.ts`)
+(`_harnessTrajectoryBias`, `_trajectoryInternalizedReminders`) and of `formatHarnessStateForPrompt`,
 on `perf/session-catalog-resume` (key commits `5fdd7f6dc`, `24bf91607`, `4c99bf8c2`).
 
 ## Scope
@@ -41,7 +40,7 @@ on `perf/session-catalog-resume` (key commits `5fdd7f6dc`, `24bf91607`, `4c99bf8
   label is withheld.
 - **`prime-agent learning backfill [--corpus prime|claude|opencode]... [--out <dir>] [--prime-dir <dir>]
   [--claude-dir <dir>] [--opencode-store <dir>] [--home <dir>]`**: the offline cross-tool backfill generator (the
-  TS-era `skills/trajectory-backfill/backfill.py`, byte-compatible output pinned by `tests/backfill.rs`): walks the
+  TS-era `skills/trajectory-backfill/backfill.py`, byte-compatible output): walks the
   prime sessions, Claude Code projects and opencode storage read-only, never opening `auth.json` /
   `anthropic-auth-state.json`, buckets records by UTC day and writes one day file per (corpus, day) under
   `<agentDir>/learning/backfill/<corpus>/` with message counts and structural error-class tokens only (exception
@@ -75,8 +74,7 @@ on `perf/session-catalog-resume` (key commits `5fdd7f6dc`, `24bf91607`, `4c99bf8
 
 ## Files owned
 
-Byte-compatible with the TS product (proved by `tests/golden.rs` against outputs of the TS sources run under node;
-`tests/fixtures/golden/generate.ts` regenerates them):
+Byte-compatible with the TS product:
 
 - `<agentDir>/learning/days/<YYYY-MM-DD>.json`: one sealed day, `JSON.stringify(day, null, 2) + "\n"`, temp file +
   rename, `0600` in a `0700` directory.

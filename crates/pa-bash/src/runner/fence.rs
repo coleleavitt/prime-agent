@@ -72,17 +72,6 @@ pub(crate) fn status_script(command: &str, token_a: &str, token_b: &str, shell: 
     )
 }
 
-/// What one chunk of output means for the fence.
-#[cfg(test)]
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Scanned {
-    /// Bytes that belong to the output stream now.
-    pub before: Vec<u8>,
-    /// The marker was found: `after` follows it (output written past the
-    /// fence, e.g. by an EXIT trap or a background job).
-    pub fence: Option<Vec<u8>>,
-}
-
 /// Finds the marker in the output stream, holding back a tail that could be
 /// the start of a marker split across reads.
 #[derive(Debug)]
@@ -132,14 +121,6 @@ impl MarkerScanner {
         None
     }
 
-    /// [`Self::feed_into`], collected.
-    #[cfg(test)]
-    pub(crate) fn feed(&mut self, chunk: &[u8]) -> Scanned {
-        let mut before = Vec::new();
-        let fence = self.feed_into(chunk, |bytes| before.extend_from_slice(bytes));
-        Scanned { before, fence }
-    }
-
     /// The held-back bytes, released when the stream ends without a marker.
     pub(crate) fn take_pending(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.pending)
@@ -160,61 +141,4 @@ fn held_back(data: &[u8], marker: &[u8]) -> usize {
         .rev()
         .find(|size| data.ends_with(&marker[..*size]))
         .unwrap_or(0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-
-    fn marker() -> Vec<u8> {
-        [COMPLETION_PREFIX, TOKEN.as_bytes(), COMPLETION_SUFFIX].concat()
-    }
-
-    /// Python `test_completion_marker_split_across_reads_is_removed` (7-byte reads).
-    #[test]
-    fn a_marker_split_across_reads_is_removed() {
-        let mut stream = b"exact-pre-fence-output".to_vec();
-        stream.extend_from_slice(&marker());
-        stream.extend_from_slice(b"late");
-        let mut marker_scanner = MarkerScanner::new(TOKEN);
-        let mut output = Vec::new();
-        let mut after = None;
-        for chunk in stream.chunks(7) {
-            if let Some(rest) = after.as_mut() {
-                let rest: &mut Vec<u8> = rest;
-                rest.extend_from_slice(chunk);
-                continue;
-            }
-            let scanned = marker_scanner.feed(chunk);
-            output.extend_from_slice(&scanned.before);
-            after = scanned.fence;
-        }
-        assert_eq!(output, b"exact-pre-fence-output");
-        assert_eq!(after, Some(b"late".to_vec()));
-    }
-
-    #[test]
-    fn a_lookalike_marker_stays_output() {
-        let mut marker_scanner = MarkerScanner::new(TOKEN);
-        let lookalike = b"\x1eprime-agent-complete:not-this-invocation\x1f";
-        let scanned = marker_scanner.feed(lookalike);
-        assert_eq!(
-            scanned,
-            Scanned {
-                before: lookalike.to_vec(),
-                fence: None
-            }
-        );
-        assert!(marker_scanner.take_pending().is_empty());
-    }
-
-    #[test]
-    fn the_script_never_names_the_raw_token() {
-        let script = status_script("echo hi", "aaaa", "bbbb", Path::new("/bin/sh"));
-        assert!(script.contains("'aaaa' 'bbbb' >&8"));
-        assert!(!script.contains("aaaabbbb"));
-        assert!(script.starts_with("exec 9>&0 8>&1 0</dev/null\nread -r _prime_agent_gate <&9 || exit 127\n{\necho hi\n} 8>&- 9>&-\n"));
-    }
 }

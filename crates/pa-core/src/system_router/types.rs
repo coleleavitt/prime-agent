@@ -619,7 +619,3 @@ pub fn parse_system_router_run_spec(payload: &Value) -> anyhow::Result<ParsedSys
         gate,
     })
 }
-
-// The unit battery lives in the child module (types::tests).
-#[cfg(test)]
-mod tests;

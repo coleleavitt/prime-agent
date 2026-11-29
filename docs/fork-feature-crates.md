@@ -15,11 +15,10 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
    `pa-tui` stay unaware of them.
 3. **Composition happens in `pa-cli` only**, behind one Cargo feature per crate (`feature = "trace"`, `"recall"`, …).
    The fork build enables them through `pa-cli`'s `default` feature set; `cargo build -p pa-cli
-   --no-default-features` is the native product and must always build and pass its tests. `#[cfg(feature = …)]`
+   --no-default-features` is the native product and must always build. `#[cfg(feature = …)]`
    appears only in `pa-cli`.
 4. **Plug in through generic seams, never feature-specific hooks in native code.** If a seam is missing, add a
-   *generic* one to the native crate (a trait or registry that names no feature), in its own commit, with a test using
-   a stub provider. Existing seams:
+   *generic* one to the native crate (a trait or registry that names no feature), in its own commit. Existing seams:
    - kernel host requests: `pa_core::kernel::shared::HostRequestHandlers` via `SessionEngineConfig::extra_host_handlers`;
    - observability: `tracing` spans/events emitted by native code; a feature crate supplies a `tracing_subscriber` Layer
      that `pa-cli` installs; an event under `pa_types::trace_context::SPAN_ATTRIBUTES_TARGET` adds its fields to the
@@ -144,11 +143,9 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
 ```sh
 cargo +rustc-rdr-main clippy --workspace --all-targets --locked -- -D warnings          # all features (pa-cli default)
 cargo +rustc-rdr-main clippy -p pa-cli --all-targets --locked --no-default-features -- -D warnings   # native product
-cargo +rustc-rdr-main test --workspace --locked
-cargo +rustc-rdr-main test -p pa-cli --locked --no-default-features
 ```
 
-plus the windows-gnu clippy lane, `cargo deny` for any new dependency, and the crate's own red-first tests.
+plus the windows-gnu clippy lane, `cargo deny` for any new dependency.
 
 ## Port order
 

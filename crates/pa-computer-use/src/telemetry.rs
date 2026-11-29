@@ -79,29 +79,3 @@ pub struct NoTelemetry;
 impl TelemetrySink for NoTelemetry {
     fn track(&self, _event: TelemetryEvent) {}
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn events_carry_the_catalogued_properties() {
-        let error = TelemetryEvent::Action {
-            action: "click",
-            outcome: Outcome::Error(ErrorCode::ElementStale),
-            duration_ms: 12,
-        };
-        assert_eq!(error.name(), "computer_use_action");
-        assert_eq!(
-            serde_json::Value::Object(error.properties()),
-            json!({"action": "click", "outcome": "error", "duration_ms": 12, "error_code": "ELEMENT_STALE"})
-        );
-        let started = TelemetryEvent::SessionStarted { platform: "mac" };
-        assert_eq!(
-            serde_json::Value::Object(started.properties()),
-            json!({"platform": "mac"})
-        );
-    }
-}

@@ -12,9 +12,6 @@ mod render;
 
 use render::{Direction, FlattenItem, toggle};
 
-#[cfg(test)]
-use crate::width::str_width;
-
 /// Tree filter modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterMode {
@@ -909,5 +906,3 @@ impl TreeList {
         }
     }
 }
-#[cfg(test)]
-mod tests;

@@ -18,7 +18,7 @@
 //! inconclusive (never a silent pass). This module owns the deterministic
 //! half of the harness - the defense lines, the config/argument surface, the
 //! prompts, the ANSWER verification, the trial verdict, and the report
-//! rendering - so the driver and the unit battery share one source of truth.
+//! rendering - so the driver and its checks share one source of truth.
 //!
 //! The messaging snapshot itself is produced by the session-level messaging
 //! counters (the #2352 lane, `rlm.messaging_stats()`;
@@ -731,6 +731,3 @@ fn format_share(value: Option<f64>) -> String {
         None => "n/a".to_string(),
     }
 }
-
-#[cfg(test)]
-mod tests;

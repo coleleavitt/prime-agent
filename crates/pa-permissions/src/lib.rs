@@ -51,12 +51,8 @@ use crate::state::SessionState;
 /// The feature's name (`SessionFeature::name`).
 pub const FEATURE_NAME: &str = "permissions";
 
-/// How a session's sources and workspace trust are found.
-pub type SourceResolver = Arc<dyn Fn(&SessionFeatureContext) -> (SourcePaths, bool) + Send + Sync>;
-
 /// The sources of a session on this machine, and its workspace trust.
-#[must_use]
-pub fn resolve_sources(context: &SessionFeatureContext) -> (SourcePaths, bool) {
+fn resolve_sources(context: &SessionFeatureContext) -> (SourcePaths, bool) {
     let paths = SourcePaths::resolve(&context.cwd, &context.agent_dir);
     let trusted = pa_core::settings::SettingsManager::create(&context.cwd, &context.agent_dir)
         .project_scope_trusted();
@@ -64,8 +60,8 @@ pub fn resolve_sources(context: &SessionFeatureContext) -> (SourcePaths, bool) {
 }
 
 /// The permissions feature: one instance serves every session.
+#[derive(Default)]
 pub struct PermissionsFeature {
-    resolver: SourceResolver,
     sessions: Mutex<HashMap<String, Arc<Mutex<SessionState>>>>,
     /// Each session's decision counts (the `permissions_session` event).
     tallies: Arc<Mutex<HashMap<String, Tally>>>,
@@ -93,12 +89,6 @@ fn count(tallies: &Mutex<HashMap<String, Tally>>, session_id: &str, update: fn(&
     );
 }
 
-impl Default for PermissionsFeature {
-    fn default() -> Self {
-        Self::with_resolver(Arc::new(resolve_sources))
-    }
-}
-
 /// Publish what other features read about the session's permissions: the
 /// mode (hooks' `permission_mode`) and whether something asks before a
 /// command runs (an `ask` rule or the `ask` fallback; the bash edit diff's
@@ -120,17 +110,6 @@ impl PermissionsFeature {
         Self::default()
     }
 
-    /// A feature whose sessions read the sources `resolver` names (tests
-    /// point it at a temporary tree).
-    #[must_use]
-    pub fn with_resolver(resolver: SourceResolver) -> Self {
-        PermissionsFeature {
-            resolver,
-            sessions: Mutex::default(),
-            tallies: Arc::default(),
-        }
-    }
-
     /// The session's state, loaded on first use.
     fn session(&self, context: &SessionFeatureContext) -> Arc<Mutex<SessionState>> {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
@@ -138,7 +117,7 @@ impl PermissionsFeature {
             sessions
                 .entry(context.session_id.clone())
                 .or_insert_with(|| {
-                    let (paths, trusted) = (self.resolver)(context);
+                    let (paths, trusted) = resolve_sources(context);
                     let mut state = SessionState::new(paths, trusted);
                     // A fork starts in its parent's mode (Claude Code's
                     // `bubble` agent).
@@ -409,6 +388,3 @@ impl SessionFeature for PermissionsFeature {
         }))
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -17,7 +17,6 @@ use pa_tui::provider_auth::{
     ProviderAuthOutcome,
     ProviderRow,
     ProviderRowsFuture,
-    ProviderWarningFuture,
 };
 
 /// The subscription login providers (every flow ported).
@@ -196,10 +195,6 @@ fn ts_row_order(a: &ProviderRow, b: &ProviderRow) -> std::cmp::Ordering {
     a.name.cmp(&b.name)
 }
 
-/// Subscription requests identify as Claude Code, which may violate Anthropic's terms; an API key
-/// avoids the risk (#2645).
-const ANTHROPIC_SUBSCRIPTION_AUTH_WARNING: &str = "Anthropic subscription auth is active. Usage draws from your plan limits, but Prime Agent identifies as Claude Code and this may violate Anthropic's terms — your account can be restricted or banned. An Anthropic API key avoids the risk. Manage usage at https://claude.ai/settings/usage.";
-
 /// The provider auth surface against one daemon's shared directories.
 #[derive(Clone)]
 pub struct ProviderAuth {
@@ -225,20 +220,6 @@ impl ProviderAuth {
         let credential = auth.get_all().credential(provider_id);
         let status = auth.get_auth_status(provider_id);
         (credential, status)
-    }
-
-    /// The ban-risk warning (#2645) applies when the stored Anthropic credential
-    /// is an OAuth login or a subscription token (`sk-ant-oat...`). `None` = not one.
-    fn anthropic_subscription_warning_blocking(&self) -> Option<&'static str> {
-        let mut auth = self.auth_storage();
-        if let Some(credential) = auth.get_all().credential("anthropic")
-            && matches!(credential, AuthCredential::Oauth { .. })
-        {
-            return Some(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-        }
-        auth.get_api_key("anthropic")
-            .is_some_and(|key| key.starts_with("sk-ant-oat"))
-            .then_some(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING)
     }
 }
 
@@ -300,23 +281,6 @@ impl ProviderAuthCommands for ProviderAuth {
             })
             .await
             .expect("the login task ran")
-        })
-    }
-
-    /// The ban-risk warning (#2645) for an active Anthropic subscription auth, for the session
-    /// surface to show once per run.
-    fn anthropic_subscription_warning(&self) -> ProviderWarningFuture {
-        let provider = self.clone();
-        Box::pin(async move {
-            // The lookup is warning-only, so a hung `!command` credential must not
-            // pin the session surface: TS caps command execution at 10s.
-            let lookup = tokio::task::spawn_blocking(move || {
-                provider.anthropic_subscription_warning_blocking()
-            });
-            match tokio::time::timeout(std::time::Duration::from_secs(10), lookup).await {
-                Ok(joined) => joined.unwrap_or(None),
-                Err(_) => None,
-            }
         })
     }
 
@@ -580,7 +544,6 @@ fn login_blocking_on_panel(
                                     .as_deref(),
                             prime_team_id: std::env::var("PRIME_TEAM_ID").ok().as_deref(),
                             cwd: Some(&cwd),
-                            poll_interval_ms: None,
                         },
                         &crate::prime_inference_login::PanelPrimeLoginUi::new(panel),
                     ))
@@ -742,6 +705,3 @@ fn logout_blocking(provider_row: &ProviderRow, agent_dir: &Path) -> ProviderAuth
         )),
     }
 }
-
-#[cfg(test)]
-mod tests;

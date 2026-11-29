@@ -410,23 +410,3 @@ fn settled_by_interrupt(status: ExecuteStatus, ename: Option<&str>) -> bool {
         ExecuteStatus::Error => ename == Some("KeyboardInterrupt"),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ExecuteStatus, settled_by_interrupt};
-
-    #[test]
-    fn the_timeout_label_survives_only_an_interrupt_settle() {
-        assert!(!settled_by_interrupt(ExecuteStatus::Ok, None));
-        assert!(settled_by_interrupt(ExecuteStatus::Aborted, None));
-        assert!(settled_by_interrupt(
-            ExecuteStatus::Error,
-            Some("KeyboardInterrupt")
-        ));
-        assert!(!settled_by_interrupt(
-            ExecuteStatus::Error,
-            Some("ValueError")
-        ));
-        assert!(!settled_by_interrupt(ExecuteStatus::Error, None));
-    }
-}

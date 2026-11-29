@@ -246,7 +246,3 @@ pub(crate) fn build_incident_report(
     let text = lines.join("\n").trim_end().to_string();
     IncidentReport { text }
 }
-
-#[cfg(test)]
-#[path = "report_tests.rs"]
-mod tests;

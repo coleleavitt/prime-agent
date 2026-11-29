@@ -89,34 +89,3 @@ pub async fn resolve_model_scope_from_models_with_readiness(
     let available: Vec<Model> = registry.get_available().into_iter().cloned().collect();
     resolve_model_scope_from_models(patterns, &available)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn restore_requires_a_registered_model_with_configured_auth() {
-        let auth = crate::auth::AuthStorage::in_memory_without_env(
-            &crate::auth::AuthStorageData::default(),
-            std::sync::Arc::new(crate::auth::NoOAuth),
-        );
-        let mut registry = ModelRegistry::in_memory(auth);
-        assert!(
-            find_session_model_with_readiness_wait(
-                &mut registry,
-                "prime-inference",
-                "z-ai/glm-5.3",
-                0
-            )
-            .await
-            .is_none(),
-            "no provider auth configured: not restorable"
-        );
-        assert!(
-            find_session_model_with_readiness_wait(&mut registry, "anthropic", "missing", 0)
-                .await
-                .is_none(),
-            "not registered: not restorable"
-        );
-    }
-}

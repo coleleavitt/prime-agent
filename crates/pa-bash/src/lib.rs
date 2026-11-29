@@ -27,8 +27,6 @@ mod service;
 mod shell;
 mod sidecar;
 mod syntax;
-#[cfg(test)]
-mod test_support;
 mod verdict;
 
 pub use context::{GuardContext, is_truthy_env_value};

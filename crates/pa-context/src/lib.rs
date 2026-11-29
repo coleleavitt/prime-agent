@@ -18,13 +18,6 @@
     clippy::cast_lossless,
     reason = "vendored unchanged from magic-context; its casts are on small decay inputs"
 )]
-#[cfg_attr(
-    test,
-    expect(
-        clippy::cast_possible_truncation,
-        reason = "the vendored golden test indexes a small fixture"
-    )
-)]
 mod decay;
 mod feature;
 mod historian;

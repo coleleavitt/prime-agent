@@ -359,7 +359,7 @@ as an open question.
 - `ship.enabled` (default true) in settings; env `PRIME_AGENT_DISABLE_SHIP=1`. Off: `/ship` and
   `/steward` answer "turned off" and a running watch ends with `flag_off`.
 - `ship.pollSeconds` (default 120), `ship.minWakeGapSeconds` (600), `ship.maxDays` (7): Claude Code's
-  constants, settable for tests.
+  constants.
 
 ### 3.9 Adoption telemetry
 
@@ -383,39 +383,6 @@ branch or pull request names (AGENTS.md, Adoption telemetry). Emitted from `pa-s
 7. `pa-ship: left-behind notice on resume` and `pa-telemetry: schema 9 ship events`.
 
 Seven commits; 3 and 4 are the bulk. Commit 1 can land alone.
-
-## 5. Tests that prove it
-
-Each fails without its commit.
-
-- `pa-bash` (commit 1): `forge::is_forge_call` is true for `glab mr merge 3`, `npx glab mr list`,
-  `xargs -I{} tea pr merge {}`, `./bin/bb pr list`, `az repos pr list`, `aws codecommit merge-pull-request`;
-  false for `bb build` (a `bb` without a listed subcommand, Babashka), `az vm list`, `gh pr view`, a file
-  named `glab.md` passed to `cat`. One table-driven test.
-- `pa-core` (commit 2): a feature records the origin it sees; a typed prompt reports `Typed`, a
-  `scheduled_task_fire` row `Scheduled`, a folded monitor notice `Notice`.
-- `pa-ship` (commits 3-4), unit tests over a fake `gh` on `PATH` and a temp repository (hermetic per
-  `.claude/rules/testing.md`: `GIT_CONFIG_GLOBAL=/dev/null`, `TZ=UTC`):
-  - With a watch on and a `Scheduled` origin, `bash.run "gh pr merge 12"` is blocked with the listed-
-    commands reason; with `Typed` it is allowed.
-  - `git push --force origin feature` and `git push origin main` are blocked under the watch; the listed
-    `git -c core.hooksPath=/dev/null push origin feature:feature` is allowed.
-  - `glab mr merge 3` is blocked with the forge reason.
-  - A base merge whose diff touches `.mcp.json` is blocked and emits `ship_merge_refused {kind: "base"}`;
-    the watch stays on.
-  - A pass turn that ends with no `rlm.schedule_wakeup` ends the watch with `no_wakeup`; one that calls
-    `schedule_wakeup(stop=True)` ends it with `model_stop`.
-  - Changing `.git/hooks/pre-push` between passes ends the watch with `mark_changed`.
-  - A watch older than `ship.maxDays` ends with `time_limit` at the next pass.
-- Daemon e2e (`crates/pa-daemon/tests/`, faux provider): `/steward 12` arms a wake-up with prompt
-  `/steward --tend 12`; the fire arrives as a `scheduled_task_fire` row and runs a pass; a second
-  `schedule_wakeup` with another prompt supersedes it and the watch ends with `chain_ended`.
-- Resume (commit 7): resuming a session whose journal shows an open watch delivers exactly one
-  `feature_notice` with the left-behind text and starts no wake-up.
-- Telemetry catalog test lists the four new events at schema 9.
-- Skill (commit 5-6), Python unittest in `skills/ship/tests`: the poller prints nothing while the fake
-  `gh` output is unchanged, one line when a check turns red, and holds that line until 600 s after the
-  last wake (injected clock).
 
 ## 6. Risks
 

@@ -51,8 +51,7 @@ The rows are identical with and without the index (whole-row equality over both 
 
 ## Files owned
 
-Both in the session directory, line-compatible with the TS product (`tests/fixtures/ts-*.ndjson` were written by the
-TS writer, see `tests/fixtures/generate.ts`; this crate's output equals them byte for byte apart from its additions):
+Both in the session directory, line-compatible with the TS product (this crate's output equals the TS writer's byte for byte apart from its additions):
 
 - `session-index.ndjson`: `{"version":2}`, then `{"file","size","mtimeMs","info"}` per file (`info` in the TS
   `SerializedSessionInfo` key order, `null` for a non-session file).

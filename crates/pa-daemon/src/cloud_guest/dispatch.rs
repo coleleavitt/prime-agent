@@ -1,6 +1,5 @@
-//! Guest command dispatch: the claiming loop and the session-executor
-//! seam (TS `CloudProtocolServer.dispatchLoop` + the daemon's
-//! `dispatch`).
+//! Guest command dispatch: the claiming loop and the command executor
+//! (TS `CloudProtocolServer.dispatchLoop` + the daemon's `dispatch`).
 //!
 //! Claims are sequential: the claim's running transition is fsynced
 //! before the request is handed out (the journal's contract), the
@@ -8,17 +7,12 @@
 //! settle journals the terminal receipt before its command-state event
 //! is emitted. Restored uncertain commands are never claimed; restored
 //! accepted commands are claimed exactly once.
-//!
-//! The executor is a seam: the engine-backed implementation
-//! ([`crate::cloud_guest::executor`]) drives the real session engine;
-//! the loopback harness substitutes its own to prove the durability
-//! contract without the engine.
 
 use std::sync::Arc;
 
-use futures::future::BoxFuture;
 use pa_types::daemon::cloud::CloudCommandRequest;
 
+use crate::cloud_guest::executor::GuestExecutor;
 use crate::cloud_guest::journal::parse_claimed_request;
 use crate::cloud_guest::server::GuestProtocolServer;
 
@@ -28,7 +22,6 @@ use crate::cloud_guest::server::GuestProtocolServer;
 pub enum GuestDispatchOutcome {
     Completed { result: Option<String> },
     Failed { error: Option<String> },
-    Cancelled,
 }
 
 /// The session-facing snapshot fields the executor owns (the rest of
@@ -40,30 +33,10 @@ pub struct GuestSessionSnapshot {
     pub model: Option<String>,
 }
 
-/// One claimed command's executor (TS `CloudProtocolServerCallbacks.dispatch`):
-/// executes the request and answers with the terminal state, never by
-/// panicking across the seam (failures are [`GuestDispatchOutcome::Failed`]).
-pub trait GuestExecutor: Send + Sync {
-    /// Execute one claimed command under its stable id (the executor
-    /// may key its own idempotence on the id, though the journal
-    /// already guarantees one execution per admitted command).
-    fn dispatch(
-        &self,
-        command_id: String,
-        request: CloudCommandRequest,
-    ) -> BoxFuture<'static, GuestDispatchOutcome>;
-
-    /// The session-facing snapshot (cwd, model) for protocol snapshots.
-    fn snapshot(&self) -> GuestSessionSnapshot;
-}
-
 /// Serve claims until the server stops: claim, emit the running state,
 /// dispatch, settle. One loop serves every connection; the journal is
 /// the claim gate.
-pub(super) async fn dispatch_loop(
-    server: Arc<GuestProtocolServer>,
-    executor: Arc<dyn GuestExecutor>,
-) {
+pub(super) async fn dispatch_loop(server: Arc<GuestProtocolServer>, executor: Arc<GuestExecutor>) {
     server.refresh_snapshot(executor.snapshot());
     // A restart must replay restored-pending commands without waiting
     // for a new submit to wake the loop.
@@ -81,7 +54,7 @@ pub(super) async fn dispatch_loop(
         let outcome = match parse_claimed_request(&claimed.request) {
             Ok(request) => {
                 release = matches!(request, CloudCommandRequest::Release);
-                executor.dispatch(command_id.clone(), request).await
+                GuestExecutor::dispatch(request)
             }
             Err(_) => GuestDispatchOutcome::Failed {
                 error: Some("command request failed canonical parse".to_string()),

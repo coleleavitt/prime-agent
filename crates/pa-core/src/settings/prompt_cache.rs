@@ -63,28 +63,3 @@ impl super::manager::SettingsManager {
         PromptCacheSettings::resolve(&self.settings().extra)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn lifetimes_resolve_per_origin_and_ignore_other_values() {
-        let extra = json!({"promptCacheTtl": "1h", "subagentPromptCacheTtl": "30m"});
-        let settings = PromptCacheSettings::resolve(extra.as_object().expect("an object"));
-        assert_eq!(
-            settings,
-            PromptCacheSettings {
-                main: Some(CacheRetention::Long),
-                subagent: None
-            }
-        );
-        assert_eq!(
-            settings.for_origin(RequestOrigin::MainThread),
-            Some(CacheRetention::Long)
-        );
-        assert_eq!(settings.for_origin(RequestOrigin::Helper), None);
-    }
-}

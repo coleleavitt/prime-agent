@@ -76,9 +76,6 @@ pub(crate) struct SessionCore {
     pub(crate) rlm_child_id: Option<String>,
     pub(crate) parent_active_session_id: Option<String>,
     pub(crate) parent_session_id: Option<String>,
-    /// The create command's harness `childScript` (kept across the runtime swap
-    /// so a replacement's children stay scripted); `None` for product sessions.
-    pub(crate) child_script: Option<String>,
     /// The session's service-tier preference (TS `_serviceTierPreference`,
     /// `None` = "auto"): clamps `priority` to `default` without fast mode.
     pub(crate) service_tier: Option<pa_types::ai::ServiceTier>,
@@ -137,61 +134,5 @@ impl SessionCore {
     /// `hasOngoingSessionWork`); the supervisor-lost exit waits for it to settle.
     pub(crate) fn has_ongoing_work(&self) -> bool {
         self.busy || self.compacting || !self.steering.is_empty() || !self.follow_up.is_empty()
-    }
-
-    /// A created session core for command modules' unit tests (the private
-    /// bookkeeping fields stay owned here).
-    #[cfg(test)]
-    pub(crate) fn test_core(store: Option<SessionFile>, cwd: String) -> Self {
-        SessionCore {
-            active_session_id: store.as_ref().map_or_else(
-                || "test-session".to_string(),
-                |store| store.session_id().to_string(),
-            ),
-            generation: String::new(),
-            last_event_sequence: 0,
-            store,
-            cwd,
-            steering: VecDeque::new(),
-            follow_up: VecDeque::new(),
-            busy: false,
-            created: true,
-            attached_client_ids: Vec::new(),
-            abort_requested: false,
-            turn_cancelled: false,
-            turn_completed: false,
-            suppress_aborted_row: false,
-            send_now_cut: false,
-            shutdown_requested: false,
-            last_activity_ms: 0,
-            compacting: false,
-            running_tool_calls: std::collections::HashMap::new(),
-            running_admission_ids: std::collections::HashSet::new(),
-            steer_fold: super::steer_fold::FoldState::default(),
-            tool_use_count: 0,
-            stop: super::stop_state::StopState::default(),
-            auto_compaction_enabled: true,
-            last_action_snapshot: Some(SessionActionSnapshot::default()),
-            rlm_depth: 0,
-            runtime_kind: "top-level".to_string(),
-            rlm_child_id: None,
-            parent_active_session_id: None,
-            parent_session_id: None,
-            child_script: None,
-            service_tier: None,
-            active_service_tier: None,
-            steering_mode: "all".to_string(),
-            follow_up_mode: "one-at-a-time".to_string(),
-            forced_all_steering: false,
-            scoped_models: Vec::new(),
-            retry_abort_requested: false,
-            queued_input_suspended: false,
-            pending_next_turn: Vec::new(),
-            agent_message_digest_mode: false,
-            agent_message_digest_pin: super::digest::DigestLanePin::default(),
-            active_action: None,
-            feature_status: serde_json::Map::new(),
-            cwd_override: false,
-        }
     }
 }

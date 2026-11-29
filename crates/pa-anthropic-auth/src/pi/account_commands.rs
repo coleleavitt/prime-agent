@@ -794,6 +794,3 @@ impl crate::SharedStoreSource {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

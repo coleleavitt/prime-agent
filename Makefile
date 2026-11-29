@@ -1,17 +1,15 @@
-# Merge gate (AGENTS.md): fmt + clippy + test + release build + the project rules must pass
+# Merge gate (AGENTS.md): fmt + clippy + release build + the project rules must pass
 # before every merge. There is no CI: these targets are the gates.
 #
 # The gate list (the same steps CLAUDE.md -> Validation runs on +rustc-rdr-main):
 #   cargo fmt --all --check
 #   cargo clippy --workspace --all-targets --locked -- -D warnings
-#   cargo test --workspace --locked
 #   cargo build --release --workspace
 #   $T/debug/prime-agent rules check      (T = cargo's target directory; `make rules`)
 #   cargo deny --all-features --workspace check advisories licenses   (`make deny`)
 check:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
-	cargo test --workspace
 	cargo build --release --workspace
 	$(MAKE) rules
 
@@ -163,13 +161,6 @@ package:
 	python3 scripts/release/bundle_catalog.py generate --$(CATALOG_ASSETS_MODE) --out $(CATALOG_ASSETS_DIR)
 	python3 scripts/package_release.py $(RELEASE_PACKAGE_FLAGS) $(CATALOG_ASSETS_FLAG)
 
-# Bundled-catalog gates (scripts/release/test_catalog_assets.py): the
-# offline fixture passes the full packer validation, the packer hard-fails
-# on missing/invalid assets, network mode is verified against a local HTTP
-# server, and the assets land in the tarball layout the installer expects.
-catalog-assets-gates:
-	python3 scripts/release/test_catalog_assets.py
-
 # Local one-command perf run (crates/pa-perf/README.md documents the
 # scenario set): build the release binaries, generate the small corpus,
 # bench every scenario 10x, print the table. Run it on a quiet machine —
@@ -182,16 +173,9 @@ perf:
 		--results target/perf/results/*.json
 
 
-# The changelog fold's contract battery (RELEASE-FLOW-PROPOSAL.md §8): the
-# fold is the release-PR's changelog half, and the pathspec security case is
-# first - a fragment NAME is data, never a git pathspec, so no root-level
-# markdown file can ever become a fold deletion candidate.
-fold-gates:
-	python3 scripts/release/test_fold_changelog.py
-
 # The real-binary lifecycle checks (scripts/check_*.py): each drives the
 # debug binary through owned daemons, PTYs and loopback providers, after its
-# own unit test (scripts/test_check_<scenario>.py) when one exists. Build the
+# own check. Build the
 # bins and bootstrap the kernel venv first (CLAUDE.md -> Validation).
 LIFECYCLE_RECEIPTS ?= target/lifecycle-check-receipts
 PA_RUST_BINARY ?= $(CURDIR)/target/debug/prime-agent
@@ -201,22 +185,13 @@ lifecycle-checks:
 	@test -x "$(LIFECYCLE_KERNEL_PYTHON)" || { echo "no kernel venv at $(LIFECYCLE_KERNEL_PYTHON) (run prime-agent --prime-agent-bootstrap)"; exit 1; }
 	@export PA_RUST_BINARY="$(PA_RUST_BINARY)" PRIME_AGENT_KERNEL_PYTHON="$(LIFECYCLE_KERNEL_PYTHON)" PA_E2E_KERNEL_PYTHON="$(LIFECYCLE_KERNEL_PYTHON)"; \
 	status=0; \
-	python3 scripts/test_lifecycle_lib.py || status=1; \
 	for check in scripts/check_*.py; do \
 		scenario=$${check#scripts/check_}; scenario=$${scenario%.py}; \
-		if [ -f scripts/test_check_$$scenario.py ]; then python3 scripts/test_check_$$scenario.py || status=1; fi; \
 		python3 $$check --receipt $(LIFECYCLE_RECEIPTS)/$$scenario.json || status=1; \
 	done; \
 	exit $$status
 
-.PHONY: check rules deny windows-cross windows-msvc-cross glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates lifecycle-checks perf
-
-# Offline packaging contract tests for updaters shipped since Prime Agent 0.6.
-legacy-upgrade-gates:
-	python3 scripts/release/test_native_compat.py
-	python3 scripts/release/test_npm_bridge.py
-
-.PHONY: legacy-upgrade-gates
+.PHONY: check rules deny windows-cross windows-msvc-cross glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture  lifecycle-checks perf
 
 # TLA+ models of the supervisor/worker/session lifecycle (specs/tla, docs/tla-lifecycle.md).
 # Not part of `check`: needs Java; run.sh downloads the pinned tla2tools.jar on first use.

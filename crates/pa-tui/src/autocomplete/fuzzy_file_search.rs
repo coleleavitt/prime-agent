@@ -326,18 +326,6 @@ fn search(
     })
 }
 
-/// Resolve the typed `@` token — its scope, the fd pattern, the index scope — and hand
-/// the resolved search to `answer`. An invalid regex answers `None` without it.
-#[cfg(test)]
-pub(super) fn resolve_search(
-    base: &Path,
-    at_prefix: &str,
-    cancel: &AtomicBool,
-    answer: impl FnOnce(&AtSearch<'_>, &IndexScope) -> Option<Suggestions>,
-) -> Option<Suggestions> {
-    resolve_search_in(base, at_prefix, SearchMode::Attachment, cancel, answer)
-}
-
 /// [`resolve_search`] in `mode`.
 fn resolve_search_in(
     base: &Path,

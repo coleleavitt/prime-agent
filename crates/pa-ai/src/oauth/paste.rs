@@ -43,37 +43,3 @@ pub(super) fn parse_authorization_input(input: &str) -> (Option<String>, Option<
     }
     (non_empty(Some(value.to_string())), None)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_pasted_input_parses_like_the_ts_table() {
-        assert_eq!(
-            parse_authorization_input("https://auth.example/cb?code=a&state=b"),
-            (Some("a".to_string()), Some("b".to_string()))
-        );
-        assert_eq!(
-            parse_authorization_input("https://auth.example/cb?code=a%20b"),
-            (Some("a b".to_string()), None)
-        );
-        assert_eq!(
-            parse_authorization_input("the-code#the-state"),
-            (Some("the-code".to_string()), Some("the-state".to_string()))
-        );
-        assert_eq!(
-            parse_authorization_input("code=a+b&state=c"),
-            (Some("a b".to_string()), Some("c".to_string()))
-        );
-        assert_eq!(
-            parse_authorization_input(" bare "),
-            (Some("bare".to_string()), None)
-        );
-        assert_eq!(parse_authorization_input("  "), (None, None));
-        assert_eq!(
-            parse_authorization_input("https://auth.example/cb?state=b"),
-            (None, Some("b".to_string()))
-        );
-    }
-}

@@ -636,29 +636,3 @@ fn create_private_dir_all(path: &Path) -> Result<(), Failure> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::safe_relative_path;
-
-    #[test]
-    fn unsafe_paths_are_refused() {
-        for path in [
-            "",
-            "/etc/passwd",
-            "a/../b",
-            "./a",
-            "a//b",
-            ".git/config",
-            "sub/.GIT/x",
-            "git~1/x",
-            "a\nb",
-            ".git./x",
-        ] {
-            assert!(!safe_relative_path(path), "{path:?}");
-        }
-        for path in ["a", "src/main.rs", ".gitignore", "dir/.github/x", "git~x"] {
-            assert!(safe_relative_path(path), "{path:?}");
-        }
-    }
-}

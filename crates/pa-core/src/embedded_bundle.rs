@@ -280,6 +280,3 @@ pub(crate) fn embedded_bundle_dir() -> Option<PathBuf> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

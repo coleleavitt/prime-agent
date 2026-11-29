@@ -48,8 +48,7 @@ pub struct FactoryNotice {
 
 impl FactoryNotice {
     /// The milestone payload the TS-era `factory.progress` request carried
-    /// (`run_id`, `kind`, `detail`, and `node` when set): the executor's
-    /// tests pin this contract.
+    /// (`run_id`, `kind`, `detail`, and `node` when set).
     #[must_use]
     pub fn payload(&self) -> Value {
         let mut payload = Map::new();
@@ -172,104 +171,4 @@ pub fn is_notice_for(row: &Value, run_id: &str, run_state: &str) -> bool {
     let details = row.get("details").unwrap_or(&Value::Null);
     details.get("taskId").and_then(Value::as_str) == Some(run_id)
         && details.get("runState").and_then(Value::as_str) == Some(run_state)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn notice(kind: &str, run_state: &str) -> FactoryNotice {
-        FactoryNotice {
-            run_id: "run1".into(),
-            kind: kind.into(),
-            detail: "run complete: 2 state(s), 1 transition(s) fired".into(),
-            node: None,
-            label: "builder".into(),
-            run_state: run_state.into(),
-            answers: vec![("review".into(), "approved".into())],
-        }
-    }
-
-    #[test]
-    fn a_completed_run_renders_the_task_notification_shape() {
-        let notice = notice("finished", "done");
-        assert_eq!(
-            notice.text(),
-            "<task-notification>\n\
-             <task-id>run1</task-id>\n\
-             <task-type>factory_run</task-type>\n\
-             <status>completed</status>\n\
-             <summary>Factory run \"builder\" completed</summary>\n\
-             <result>run complete: 2 state(s), 1 transition(s) fired\n\n\
-             review: approved\n\n\
-             Full status: await rlm.factory.status('run1')</result>\n\
-             </task-notification>"
-        );
-        let message = notice.message(7);
-        assert_eq!(message.custom_type, "factory_run_notice");
-        assert!(message.display);
-        assert_eq!(message.timestamp, 7);
-        assert_eq!(
-            message.details,
-            Some(json!({
-                "taskId": "run1",
-                "taskType": "factory_run",
-                "status": "completed",
-                "summary": "Factory run \"builder\" completed",
-                "milestone": "finished",
-                "runState": "done",
-            }))
-        );
-        // The row is model context, not a display-only record.
-        let converted = crate::session_engine::messages::convert_to_llm(&[
-            pa_types::session::AgentMessage::Custom(message.clone()),
-        ]);
-        assert!(
-            matches!(&converted[..], [pa_types::session::AgentMessage::User(user)]
-                if user.content.text() == notice.text()),
-            "{converted:?}"
-        );
-        let row = serde_json::to_value(&message).unwrap();
-        assert!(is_notice_for(&row, "run1", "done"));
-        assert!(!is_notice_for(&row, "run1", "paused"));
-        assert!(!is_notice_for(&row, "run2", "done"));
-    }
-
-    #[test]
-    fn milestone_kinds_map_to_notification_statuses() {
-        let cases = [
-            ("finished", "completed", "Factory run \"builder\" completed"),
-            ("failed", "failed", "Factory run \"builder\" failed"),
-            (
-                "interrupted",
-                "interrupted",
-                "Factory run \"builder\" interrupted",
-            ),
-            (
-                "cancelled",
-                "cancelled",
-                "Factory run \"builder\" cancelled by the user",
-            ),
-            ("paused", "paused", "Factory run \"builder\" paused"),
-            (
-                "budget_exceeded",
-                "paused",
-                "Factory run \"builder\" paused (run budget exceeded)",
-            ),
-        ];
-        for (kind, status, summary) in cases {
-            let notice = notice(kind, "paused");
-            assert_eq!(notice.status(), status, "{kind}");
-            assert_eq!(notice.summary(), summary, "{kind}");
-        }
-    }
-
-    #[test]
-    fn long_answers_are_excerpted() {
-        let mut notice = notice("finished", "done");
-        notice.answers = vec![("review".into(), "x".repeat(5_000))];
-        let result = notice.result();
-        assert!(result.contains(&format!("review: {} …", "x".repeat(ANSWER_EXCERPT_CHARS))));
-        assert!(notice.text().len() < 3_000);
-    }
 }

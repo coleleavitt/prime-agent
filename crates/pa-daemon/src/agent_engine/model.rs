@@ -5,14 +5,7 @@
 
 use pa_types::sync::{MutexExt, RwLockExt};
 
-use super::{
-    AgentSessionEngine,
-    EngineModelSelection,
-    Model,
-    RestoredSessionModel,
-    SessionEngine,
-    StartupScope,
-};
+use super::{AgentSessionEngine, EngineModelSelection, Model, RestoredSessionModel, StartupScope};
 
 impl AgentSessionEngine {
     /// This session's auth: the stored credentials, with the Prime
@@ -134,7 +127,7 @@ impl AgentSessionEngine {
     }
 
     /// The create-time session-model restore (see
-    /// [`SessionEngine::restore_session_model`]): reset the selection to the
+    /// [`AgentSessionEngine::restore_session_model`]): reset the selection to the
     /// spawn-time fallback, read the saved model context, give the in-flight
     /// refreshes the bounded readiness window, and record the decision.
     /// Explicit spawn flags win; a miss records the fallback (never silent).
@@ -259,8 +252,8 @@ impl AgentSessionEngine {
     /// Resolve the model through the composed registry, then enforce the
     /// settings `allowedModels` allowlist: a resolution outside the allowlist
     /// fails loudly here (never a silent fallback), emitting `model refused`.
-    pub(super) fn resolve_registry_model(&self) -> anyhow::Result<Model> {
-        let model = self.resolve_registry_model_unchecked()?;
+    pub(crate) fn resolve_model(&self) -> anyhow::Result<Model> {
+        let model = self.resolve_model_unchecked()?;
         let selector = format!("{}/{}", model.provider, model.id);
         let allowlist = crate::model_allowlist::load(&self.cwd(), &self.config.agent_dir);
         if let Err(refusal) = crate::model_allowlist::assert_allowed(&allowlist, &selector) {
@@ -275,7 +268,7 @@ impl AgentSessionEngine {
 
     /// The registry resolution before the allowlist gate: the flagged-model
     /// arm or the startup chain.
-    fn resolve_registry_model_unchecked(&self) -> anyhow::Result<Model> {
+    fn resolve_model_unchecked(&self) -> anyhow::Result<Model> {
         let registry = self.session_model_registry();
         let selection = self.current_selection();
         let Some(model_name) = selection.model.as_deref() else {
@@ -301,51 +294,6 @@ impl AgentSessionEngine {
         resolved
             .model
             .ok_or_else(|| anyhow::anyhow!("No matching model found."))
-    }
-
-    /// Test seam: a scripted faux provider (same script contract as pa-cli's
-    /// print runtime) drives the engine without the network. The provider
-    /// registers once per engine: its queued responses then span the whole
-    /// session (multi-turn scripts), instead of replaying from the top on
-    /// every model resolution.
-    ///
-    /// The script model serves the session while the selection is unset or
-    /// names it; any other selection resolves through the registry (a
-    /// models.json faux-api model streams through this engine's scripted
-    /// provider).
-    pub(crate) fn resolve_model(&self) -> anyhow::Result<Model> {
-        if let Some(script) = &self.config.faux_script {
-            if self.faux_registration.get().is_none() {
-                // A racing resolve that registered first wins; this
-                // registration's provider then just goes unused.
-                let _ = self
-                    .faux_registration
-                    .set(faux_registration_from_script(script)?);
-            }
-            let model = self
-                .faux_registration
-                .get()
-                .expect("the faux registration was just set")
-                .get_model();
-            let selection = self.current_selection();
-            let names_script_model = selection
-                .provider
-                .as_deref()
-                .is_none_or(|provider| provider == model.provider.as_str())
-                && selection
-                    .model
-                    .as_deref()
-                    .is_none_or(|model_id| model_id == model.id.as_str());
-            if names_script_model {
-                return Ok(model);
-            }
-            let mut resolved = self.resolve_registry_model()?;
-            if resolved.api == "faux" {
-                resolved.api = model.api;
-            }
-            return Ok(resolved);
-        }
-        self.resolve_registry_model()
     }
 
     /// The session's live model for summarization-side model calls
@@ -535,7 +483,7 @@ impl AgentSessionEngine {
             .unwrap_or_else(|| {
                 pa_core::auth::AuthStorage::create_with_oauth(
                     &self.config.agent_dir,
-                    std::sync::Arc::clone(&self.request_auth_oauth),
+                    std::sync::Arc::new(pa_core::auth::ProviderOAuth::new()),
                 )
             })
             // The session directory's prime CLI context (as
@@ -593,43 +541,5 @@ pub(crate) fn saved_session_context_from_parts(
         thinking: has_thinking_level
             .then(|| pa_ai::models::thinking_level_from_str(&context.thinking_level))
             .flatten(),
-    }
-}
-
-/// Register the faux provider from a script. Scripts carry plain-text
-/// responses or content-block arrays (thinking, text, tool calls) so
-/// harnesses can script full turns. Each registration gets its own api, so
-/// concurrent engines never share a queue. Verification harness only.
-fn faux_registration_from_script(
-    script: &str,
-) -> anyhow::Result<pa_ai::faux::FauxProviderRegistration> {
-    let script: serde_json::Value = serde_json::from_str(script)?;
-    let parsed = pa_ai::faux::script::parse_faux_script(&script).map_err(anyhow::Error::msg)?;
-    Ok(pa_ai::faux::script::register_faux_provider_from_script(
-        &parsed,
-    ))
-}
-
-#[cfg(test)]
-impl AgentSessionEngine {
-    /// Wait until this engine's scripted faux provider has served at least
-    /// `calls` requests (the turn's provider request is in flight, its
-    /// scripted response dequeued), or panic after ten seconds.
-    pub(crate) async fn wait_for_script_faux_calls(&self, calls: u64) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let served = self
-                .faux_registration
-                .get()
-                .map_or(0, pa_ai::faux::FauxProviderRegistration::call_count);
-            if served >= calls {
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the scripted provider served {served} of {calls} requests"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
     }
 }

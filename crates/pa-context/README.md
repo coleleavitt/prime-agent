@@ -15,7 +15,7 @@ with age; `ctx.expand` brings any of it back. Queued changes land only on reques
   with a condensed magic-context compartment prompt; a reply publishes only whole and only while the history it
   continues is still the published one; failures back off 10 minutes, an hour after three.
 - The decay curve (`decay`, vendored from magic-context's `crates/mc-core/src/decay.rs`, MIT,
-  `LICENSE-magic-context`, golden-tested against the TS reference).
+  `LICENSE-magic-context`, matching the TS reference).
 - The reduce nudge after tool batches; the `ctx.*` host requests and the `ctx` skill.
 
 ## Non-goals

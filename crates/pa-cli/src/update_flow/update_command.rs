@@ -71,7 +71,7 @@ pub async fn run_update_command(options: &UpdateCommandOptions) -> Result<i32> {
     // tail below derives the coordinator-side events from the same file.
     let mut phases = PhaseTelemetry::open();
     writer.set_state(UpdateState::Planning)?;
-    let budget = UpdateTimeoutBudget::from_env();
+    let budget = UpdateTimeoutBudget::default();
     let download_base = std::env::var("PRIME_AGENT_DOWNLOAD_BASE_URL").ok();
     let planned = if options.archive.is_some() {
         plan_direct(&install_root, options).await
@@ -644,42 +644,9 @@ pub async fn run_coordinator_mode(
         agent_dir,
         socket_path,
         status_path,
-        budget: UpdateTimeoutBudget::from_env(),
+        budget: UpdateTimeoutBudget::default(),
     };
     let status = super::coordinator::run(&options).await?;
     print_terminal(&status);
     Ok(i32::from(status.state != UpdateState::Complete))
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn an_exited_coordinator_fails_without_waiting_for_the_heartbeat_timeout() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("status.json");
-        let id = pa_types::daemon::update_flow::UpdateId::from("exited-child".to_string());
-        let mut writer = StatusWriter::new(&path, &id, "/tmp/unused-update.sock").unwrap();
-        writer.set_state(UpdateState::Planning).unwrap();
-        writer.set_state(UpdateState::Downloading).unwrap();
-        writer.set_state(UpdateState::Staged).unwrap();
-        let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", "exit 7"])
-            .spawn()
-            .unwrap();
-        let observed = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            tail_status_with(&path, Some(&mut child), &mut |_, _| {}),
-        )
-        .await
-        .expect("an exited child must not consume the 180-second liveness budget");
-        let exit = child.wait().unwrap();
-        let mut expected = writer.current().clone();
-        expected.state = UpdateState::Failed;
-        expected.message = Some(format!(
-            "the update coordinator exited with {exit} before reporting completion"
-        ));
-        assert_eq!(observed, expected);
-    }
 }

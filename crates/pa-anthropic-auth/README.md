@@ -145,8 +145,7 @@ auth.json resolves the `anthropic` provider exactly as before.
     counting toward the cap; 16384 only for a model with no max output), pi's cache breakpoints and its cache mode (`claudeCache`), `metadata.user_id` (`{"device_id","account_uuid",
     "session_id"}`; the device id from `device.json` beside the store, created like the plugins' when missing; the
     account uuid the store holds; omitted without one). Sent as `JSON.stringify` bytes in Claude Code's key order
-    (`OutgoingRequest::body`). Golden: `tests/fixtures/golden/pi_requests.json`, recorded by
-    `generate_requests.ts` from pi's own provider entry point against an in-process fetch.
+    (`OutgoingRequest::body`).
   - server-side fallback (`pi/fallback.rs`, pi `stream.ts`): a request to Opus 5 (any point release) or Fable 5
     carries `fallbacks: "default"` and both server-side-fallback betas (`server-side-fallback-2026-06-01`, then
     `-07-01`) after the tuple. The `fallback` block a served fallback streams is kept as pi's marker (a thinking
@@ -197,16 +196,14 @@ auth.json resolves the `anthropic` provider exactly as before.
   transport artefacts (the SDK's own package version and the Node runtime's version, on every Anthropic request,
   OAuth or not), which the Rust port does not emulate for any provider. So every piece above is fork behaviour and
   comes through the request hooks, only for the store's tokens; `--no-default-features` sends what it always
-  sent. Goldens: `tests/fixtures/golden/request_shape.json` (headers, betas, billing, user agent; `generate.ts`) and
-  `pi_requests.json` (whole requests; `generate_requests.ts`).
+  sent.
 - Keep-alive, on the crate's own thread (`anthropic-keepalive`), started by the first served credential (never at
   install, on a paint path or during startup); its first pass a minute later, then every ten minutes plus up to a
   minute of jitter (the opencode plugin's tick): the SDK's machine-wide `keep_alive_once` (idle logins whose
   refresh token nears its expiry, one process per machine behind the store's lease; a pass with nothing due decides
   so on an unlocked read and takes no store lock, so it never queues behind the store's writers), then every login
   this process served within the hour whose access token expires within 20 minutes is refreshed ahead
-  (`refresh_shared`, claimed), so no request waits on that refresh. Off in `SharedStoreConfig::isolated`
-  (`background: false`).
+  (`refresh_shared`, claimed), so no request waits on that refresh.
 - Migration (`adopt_stored_login`, the custody half of anthropic-napi's `importOAuthAccount`, as the pi plugin
   moves its host's refresh token): an Anthropic OAuth login `auth.json` still holds is moved into the store on the
   first lookup. A live login is identified at the profile endpoint (an expired one is never refreshed to find out);
@@ -259,12 +256,10 @@ auth.json resolves the `anthropic` provider exactly as before.
   in a `0700` directory), rewritten after each change and tick, removed when nothing is tracked; records older
   than three minutes are ignored. `/claude-cachekeep [always|off|HH-HH|subagents on|off]` writes `cacheKeep` as
   pi's setters do and prints pi's status over every live process's sessions (`Next prewarm` in local time, en-US).
-  Golden (`pi_extras.json`): the prewarm bodies, the whole prewarm request pi's own scheduler sends 55 minutes
-  after a hybrid request, its registry record, and the command's texts and file writes. Not ported: the plugin's
+  Not ported: the plugin's
   per-prewarm request dumps and cache diagnostics, a record removed at process exit (the lease expires it), and
   subagent tracking (pi only persists the flag).
-- Account commands (`pi/account_commands.rs`; session slash commands, the plugins' arguments and texts, golden:
-  `tests/fixtures/golden/pi_extras.json`, recorded by `generate_extras.ts` from the plugins' own handlers):
+- Account commands (`pi/account_commands.rs`; session slash commands, the plugins' arguments and texts):
   - `/claude-routing [main-first|fallback-first|sticky-balanced|mode <m>|reset]` (pi's): the mode written to the
     sidecar's `routing.mode` (the routing reads it on the next request); `reset` forgets this session's sticky
     assignment (the top-level session's key, hashed, in the routing state), so its next request is assigned again.
@@ -291,7 +286,7 @@ auth.json resolves the `anthropic` provider exactly as before.
 ## Public API
 
 `install`, `shared_source`, `PROVIDER_ID`, `QUOTA_RESERVE_ENV`, `SharedStoreSource` (`new`, `store_path`, `usage`, `store_login`),
-`SharedStoreConfig` (`from_env`, `isolated`; `background` runs the keep-alive thread, `version_url` the version lookup, `quota_reserve` the reserve, `pi` the plugin's request-path files, `config_path` the plugins' sidecar, `routing_state_path` the sticky routing state, `cachekeep_registry_dir` the keep-alive's session registry), `PiConfig` (`from_env`, `under`), `NewLogin`, `StoredLogin` (`claude_code_notice`), `SourceUsage`, `STORE_LABEL`, `AnthropicAuthFeature`, `TELEMETRY_EVENT`.
+`SharedStoreConfig` (`from_env`; `version_url` the version lookup, `quota_reserve` the reserve, `pi` the plugin's request-path files, `config_path` the plugins' sidecar, `routing_state_path` the sticky routing state, `cachekeep_registry_dir` the keep-alive's session registry), `PiConfig` (`from_env`), `NewLogin`, `StoredLogin` (`claude_code_notice`), `SourceUsage`, `STORE_LABEL`, `AnthropicAuthFeature`, `TELEMETRY_EVENT`.
 
 ## Seams
 

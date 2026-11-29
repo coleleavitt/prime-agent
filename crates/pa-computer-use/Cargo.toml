@@ -50,16 +50,6 @@ objc2-application-services = { version = "0.3", default-features = false, featur
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "libc", "CGEvent", "CGEventTypes", "CGRemoteOperation", "CGSession", "CGWindow"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNRequest", "VNRecognizeTextRequest", "VNRequestHandler", "VNObservation", "VNTypes", "objc2-core-foundation"] }
 
-[dev-dependencies]
-regex = "1"
-serde = { workspace = true }
-tempfile = "3"
-tokio = { workspace = true, features = ["test-util"] }
-
-[target.'cfg(unix)'.dev-dependencies]
-# The fake compositor receives the keymap fd as SCM_RIGHTS ancillary data.
-rustix = { version = "1", features = ["fs", "net"] }
-
 [lints.rust]
 # Denied, not forbidden: the macOS platform module binds AppKit,
 # ApplicationServices, CoreGraphics and Vision through objc2, whose

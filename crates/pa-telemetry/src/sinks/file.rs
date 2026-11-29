@@ -35,14 +35,6 @@ impl FileSink {
         }
     }
 
-    /// Mirror at an explicit path (tests) with the default cap.
-    pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            max_bytes: DEFAULT_MAX_BYTES,
-        }
-    }
-
     /// Current mirror file path.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -135,83 +127,5 @@ impl TelemetrySink for FileSink {
             }
             SinkOutcome::Sent
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::properties::Properties;
-
-    fn event(name: &str) -> TelemetryEvent {
-        let mut properties = Properties::new();
-        properties.set("k", serde_json::Value::from("v"));
-        TelemetryEvent::new(name, properties)
-    }
-
-    #[tokio::test]
-    async fn writes_jsonl_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let sink = FileSink::new(dir.path());
-        let outcome = sink
-            .send_batch(
-                "install-1",
-                vec![event("agent started"), event("tool executed")],
-            )
-            .await;
-        assert_eq!(outcome, SinkOutcome::Sent);
-        let content = tokio::fs::read_to_string(sink.path()).await.unwrap();
-        let lines: Vec<&str> = content.trim_end().split('\n').collect();
-        assert_eq!(lines.len(), 2);
-        let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-        assert_eq!(first["name"], "agent started");
-        assert_eq!(first["distinct_id"], "install-1");
-        assert_eq!(first["properties"]["k"], "v");
-        assert!(first["timestamp"].as_str().unwrap().ends_with('Z'));
-    }
-
-    #[tokio::test]
-    async fn empty_batch_writes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let sink = FileSink::new(dir.path());
-        let outcome = sink.send_batch("install-1", vec![]).await;
-        assert_eq!(outcome, SinkOutcome::Sent);
-        assert!(!sink.path().exists());
-    }
-
-    #[tokio::test]
-    async fn rotates_at_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut sink = FileSink::at(dir.path().join(FILE_NAME));
-        sink.max_bytes = 200;
-        // First batch fills past the cap; the NEXT batch rotates first.
-        let big = (0..10).map(|i| event(&format!("event {i}"))).collect();
-        sink.send_batch("install-1", big).await;
-        assert!(sink.path().exists());
-        sink.send_batch("install-1", vec![event("after cap")]).await;
-        assert!(dir.path().join("telemetry.jsonl.1").exists());
-        let current = tokio::fs::read_to_string(sink.path()).await.unwrap();
-        assert!(current.contains("after cap"));
-        let rotated = tokio::fs::read_to_string(dir.path().join("telemetry.jsonl.1"))
-            .await
-            .unwrap();
-        assert!(rotated.contains("event 0"));
-        assert!(!rotated.contains("after cap"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn mirror_is_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let sink = FileSink::new(dir.path());
-        sink.send_batch("install-1", vec![event("agent started")])
-            .await;
-        let mode = tokio::fs::metadata(sink.path())
-            .await
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
     }
 }

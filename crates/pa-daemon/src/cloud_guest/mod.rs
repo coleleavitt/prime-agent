@@ -16,35 +16,29 @@
 //!   stale sandbox generations; the local claiming executor replays
 //!   only admitted-not-dispatched commands, never uncertain ones
 //!   ([`server`], [`dispatch`]);
-//! - one real session-engine turn runs through the existing pa-core
-//!   engine facade when an executor is wired ([`executor`]).
+//! - turn-facing commands settle as explicit failures: the guest wires no
+//!   inference credential ([`executor`]).
 //!
 //! Scope walls (the plan's offline-turn gates): no cloud-in-cloud (the
 //! guest hosts no cloud spawn target at all), no master credentials
 //! (the guest env carries a single scoped bridge token; no platform
 //! key is read here), no production tunnel or resolver (the transport
 //! is the same [`pa_types::platform::transport`] contract the daemon
-//! supervisor uses, so tests drive a loopback listener), and no
+//! supervisor uses), and no
 //! capability advertising (snapshots carry no `capabilities` field,
 //! which means the v1 event stream only, and the local daemon's
 //! `default_server_capabilities` stays untouched).
 
 pub(crate) mod dispatch;
-#[cfg(test)]
-mod engine_turn_tests;
 pub(crate) mod executor;
 pub(crate) mod journal;
 pub(crate) mod outbox;
 pub(crate) mod server;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod tests_support;
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow};
-use executor::EngineGuestExecutor;
+use executor::GuestExecutor;
 use server::GuestProtocolServer;
 
 /// Durable outbox record cap (TS `DEFAULT_MAX_RECORDS`, shared with the
@@ -192,7 +186,7 @@ pub async fn run_guest_daemon() -> Result<()> {
         env.workspace_dir.display().to_string(),
         env.model.clone(),
     )?);
-    let executor = EngineGuestExecutor::from_env(&env)?;
+    let executor = GuestExecutor::from_env(&env);
     // A hard-killed daemon leaves its socket file behind: remove the
     // stale inode before binding or the restart wedges on it forever
     // (TS `CloudProtocolServer.start`).

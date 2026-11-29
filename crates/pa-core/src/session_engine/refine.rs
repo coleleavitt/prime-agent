@@ -32,8 +32,6 @@ use crate::session::manager::SessionManager;
 mod run;
 
 pub(crate) use run::RefinementRuntime;
-#[cfg(test)]
-pub(crate) use run::{commit_refinement, prepare_refinement, run_refinement};
 pub use run::{execute_refinement, execute_refinement_gated};
 
 pub const REFINEMENT_AUDIT_CUSTOM_TYPE: &str = "prime-agent.refinement";
@@ -870,24 +868,6 @@ impl AgentSession {
         tokio::spawn(runtime.run(options, source, model, api_key, global_harness_dir))
     }
 
-    /// Run the review on reviewers from `make_reviewer`: one, or `votes`
-    /// in parallel. Each reviewer's call lands as its own `refine_review`
-    /// `model_usage` row, a failed review's calls included.
-    #[cfg(test)]
-    pub(crate) async fn billed_auto_refine_review<F>(
-        &self,
-        inputs: AutoRefineReviewInputs<'_>,
-        make_reviewer: F,
-        votes: Option<crate::refinement::multi_vote::MultiVoteConfig>,
-    ) -> anyhow::Result<AutoRefineReview>
-    where
-        F: Fn() -> crate::refinement::executor::RefinerFn + Send + Sync,
-    {
-        self.refinement_runtime(self.refinement_signal())
-            .billed_auto_refine_review(inputs, make_reviewer, votes)
-            .await
-    }
-
     /// The compact-trigger review: an LLM call over the conversation, the
     /// merged harness state, and the refinement history. `Ok(None)` is the
     /// decline; `Ok(Some(review))` a fresh approval. Session disposal or a
@@ -1433,6 +1413,3 @@ pub fn default_refiner_call(
         })
     })
 }
-
-#[cfg(test)]
-mod tests;

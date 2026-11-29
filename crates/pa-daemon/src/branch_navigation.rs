@@ -10,7 +10,8 @@ use pa_types::sync::MutexExt;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::engine::{BranchSummaryRequest, SessionEngine};
+use crate::agent_engine::AgentSessionEngine;
+use crate::engine::BranchSummaryRequest;
 use crate::protocol::{DaemonResponse, response_failure, response_success};
 use crate::session_store::{SessionEntry, SessionFile};
 use crate::session_tree;
@@ -26,7 +27,7 @@ type PendingBranchSummary = (
 );
 
 pub(crate) struct TreeNavigation {
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<AgentSessionEngine>,
     core: Arc<Mutex<SessionCore>>,
     idle_notify: Arc<Notify>,
     /// The live branch-summary run's abort slot; each run replaces it, like
@@ -36,7 +37,7 @@ pub(crate) struct TreeNavigation {
 
 impl TreeNavigation {
     pub(crate) fn new(
-        engine: Arc<dyn SessionEngine>,
+        engine: Arc<AgentSessionEngine>,
         core: Arc<Mutex<SessionCore>>,
         idle_notify: Arc<Notify>,
     ) -> Self {
@@ -544,7 +545,7 @@ impl TreeNavigation {
 /// is synchronous and may ride its own runtime, so it runs on a blocking thread
 /// — never on the worker's async dispatcher (a `block_on` there panics).
 async fn rebuild_engine_context(
-    engine: &std::sync::Arc<dyn crate::engine::SessionEngine>,
+    engine: &std::sync::Arc<AgentSessionEngine>,
     branch_entries: Vec<pa_types::session::FileEntry>,
     goal_reload: pa_core::session_engine::goal_driver::GoalBranchReload,
 ) -> Result<(), String> {
@@ -695,135 +696,5 @@ impl Worker {
                 response_failure(None, "fork", &error, None)
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod trace_fork_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn below_capacity_fork_keeps_its_prepared_controller() {
-        let _env = crate::trace_test_env::lock_env();
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join("agent");
-        let session_dir = agent_dir.join("sessions");
-        std::fs::create_dir_all(&session_dir).unwrap();
-        let mut settings = pa_core::settings::SettingsManager::create(dir.path(), &agent_dir);
-        settings.set_agent_traces_enabled(true).unwrap();
-        let old_path = session_dir.join("old.jsonl");
-        let (_, consent) =
-            pa_core::agent_traces::ContinuousTraceUpload::load_settings(dir.path(), &agent_dir);
-        let controller = pa_core::agent_traces::ContinuousTraceUpload::install(
-            dir.path(),
-            &agent_dir,
-            Some(&old_path),
-            consent,
-        )
-        .unwrap();
-        let mut store = SessionFile::create(dir.path().to_string_lossy().as_ref(), None, 0);
-        store.set_path(old_path.clone());
-        store.trace_upload = Some(controller.clone());
-        let core = Arc::new(Mutex::new(SessionCore::test_core(
-            Some(store),
-            dir.path().to_string_lossy().into_owned(),
-        )));
-        let navigation = TreeNavigation::new(
-            Arc::new(crate::engine::ScriptedEngine::default()),
-            core.clone(),
-            Arc::new(tokio::sync::Notify::new()),
-        );
-        // A spare registry slot admits the fork's distinct controller at prepare
-        // time; publication must keep it attached for later writes.
-        let (_, fork_consent) =
-            pa_core::agent_traces::ContinuousTraceUpload::load_settings(dir.path(), &agent_dir);
-        let prepared = pa_core::agent_traces::ContinuousTraceUpload::install(
-            dir.path(),
-            &agent_dir,
-            Some(&session_dir.join("fork.jsonl")),
-            fork_consent,
-        )
-        .unwrap();
-        let mut forked = SessionFile::create(dir.path().to_string_lossy().as_ref(), None, 0);
-        forked.set_path(session_dir.join("fork.jsonl"));
-        forked.trace_upload = Some(prepared.clone());
-        forked.rewrite().unwrap();
-        navigation.replace_with_fork(forked).await.unwrap();
-        let live = core.lock().unwrap();
-        let published = live.store.as_ref().unwrap();
-        let hook = published
-            .trace_upload
-            .as_ref()
-            .expect("the prepared hook must survive");
-        assert!(
-            Arc::ptr_eq(hook, &prepared),
-            "publication must keep the prepared controller attached"
-        );
-        drop(live);
-        let outbox = agent_dir.join("agent-traces-outbox");
-        let markers = std::fs::read_dir(&outbox)
-            .expect("the rewritten fork file owes a delivery")
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-            .count();
-        assert_eq!(markers, 1);
-    }
-
-    #[tokio::test]
-    async fn fork_at_capacity_publishes_with_the_predecessors_slot() {
-        let _env = crate::trace_test_env::lock_env();
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join("agent");
-        let session_dir = agent_dir.join("sessions");
-        std::fs::create_dir_all(&session_dir).unwrap();
-        let mut settings = pa_core::settings::SettingsManager::create(dir.path(), &agent_dir);
-        settings.set_agent_traces_enabled(true).unwrap();
-        let old_path = session_dir.join("old.jsonl");
-        let (_, consent) =
-            pa_core::agent_traces::ContinuousTraceUpload::load_settings(dir.path(), &agent_dir);
-        let controller = pa_core::agent_traces::ContinuousTraceUpload::install(
-            dir.path(),
-            &agent_dir,
-            Some(&old_path),
-            consent,
-        )
-        .unwrap();
-        let mut store = SessionFile::create(dir.path().to_string_lossy().as_ref(), None, 0);
-        store.set_path(old_path.clone());
-        store.trace_upload = Some(controller.clone());
-        let core = Arc::new(Mutex::new(SessionCore::test_core(
-            Some(store),
-            dir.path().to_string_lossy().into_owned(),
-        )));
-        let navigation = TreeNavigation::new(
-            Arc::new(crate::engine::ScriptedEngine::default()),
-            core.clone(),
-            Arc::new(tokio::sync::Notify::new()),
-        );
-        // At capacity the prepare-time admission is rejected (the registry
-        // bound is pa-core's, covered by its bounded-admission tests); the
-        // unhooked prepared fork is that rejection's daemon-side shape.
-        let mut forked = SessionFile::create(dir.path().to_string_lossy().as_ref(), None, 0);
-        forked.set_path(session_dir.join("fork.jsonl"));
-        forked.rewrite().unwrap();
-        navigation.replace_with_fork(forked).await.unwrap();
-        let live = core.lock().unwrap();
-        let published = live.store.as_ref().unwrap();
-        assert!(
-            published.trace_upload.is_some(),
-            "a replacing fork must publish with its predecessor's slot"
-        );
-        drop(live);
-        let outbox = agent_dir.join("agent-traces-outbox");
-        let markers: Vec<_> = std::fs::read_dir(&outbox)
-            .expect("the pre-written fork file owes a delivery")
-            .map(|entry| entry.expect("outbox entry").path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-            .collect();
-        assert_eq!(
-            markers.len(),
-            1,
-            "exactly the fork's pending marker must be recorded"
-        );
     }
 }

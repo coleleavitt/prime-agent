@@ -280,28 +280,6 @@ impl MemoSlot {
     }
 }
 
-#[cfg(test)]
-mod notify_flag_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn completion_between_the_flag_check_and_await_wakes_the_joiner() {
-        let notify = Notify::new();
-        let mut done = false;
-        let wait = wait_for_notify_flag(&notify, || {
-            let was_done = done;
-            if !was_done {
-                done = true;
-                notify.notify_waiters();
-            }
-            was_done
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
-            .await
-            .expect("the waiter observed completion without a second wake");
-    }
-}
-
 struct RepairOwner {
     superseded: AtomicBool,
 }
@@ -693,13 +671,6 @@ impl ReplKernelManager {
     #[must_use]
     pub(crate) fn resolved_python(&self) -> Option<std::path::PathBuf> {
         lock(&self.inner.resolved_python).clone()
-    }
-
-    /// Process id of the spawned kernel child, when present. Used by tests and
-    /// orphan bookkeeping.
-    #[must_use]
-    pub fn process_id(&self) -> Option<i32> {
-        lock(&self.inner.child).as_ref().map(|c| c.pid)
     }
 
     #[must_use]

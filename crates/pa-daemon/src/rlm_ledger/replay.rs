@@ -293,16 +293,9 @@ pub(super) struct ArtifactIndex {
     directories: Vec<(PathBuf, Option<FileIdentity>)>,
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(super) static ARTIFACT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// The session files under the artifacts tree, keyed by their durable session id (the file-name
 /// stem); non-session `.jsonl` sidecars key by their own stems and never collide.
 fn artifact_session_index(agent_dir: &Path) -> ArtifactIndex {
-    #[cfg(test)]
-    ARTIFACT_SCANS.with(|count| count.set(count.get() + 1));
     let mut index = ArtifactIndex::default();
     let root = agent_dir.join(crate::context_tree_children::RLM_SESSION_ARTIFACTS_DIR);
     index.directories.push((root.clone(), path_identity(&root)));

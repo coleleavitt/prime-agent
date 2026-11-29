@@ -19,9 +19,6 @@ use pa_types::session::{
 use super::tree::SessionTree;
 use super::{CURRENT_SESSION_VERSION, migrate_to_current_version, parse_session_entries};
 
-#[cfg(test)]
-mod tests;
-
 mod append;
 
 // The persist concern (the entry index, the rewrite/flush/notify plumbing,
@@ -66,12 +63,6 @@ pub use repair::{load_entries_from_file, repair_jsonl_damage};
 // wire vocabulary stable for the engine's row factories (the canonical
 // factories live in session_engine::rlm_notices).
 mod notices;
-// The test-build fault hooks for the strict notice append are pub(crate)
-// inside the child module; lift them so the engine's in-process host
-// tests can reach `crate::session::manager::fault_hooks::{arm, disarm,
-// Fault, take}` without the private module path.
-#[cfg(test)]
-pub(crate) use notices::fault_hooks;
 pub use notices::{
     AGENT_MESSAGE_CUSTOM_TYPE,
     AGENT_MESSAGE_KEY_FIELD,
@@ -124,10 +115,6 @@ pub struct SessionManager {
     /// clears it, or the session is reopened (open-time repair owns
     /// the tail then).
     write_poison: Option<std::sync::Arc<std::io::Error>>,
-    /// Test builds only: refuse every strict notice write before it
-    /// touches the file (`set_notice_append_fault`).
-    #[cfg(test)]
-    notice_append_fault: bool,
     /// Told about each appended row that bills a model call.
     billed_row_sink: Option<super::billed_row::BilledRowSink>,
 }

@@ -15,13 +15,13 @@ Preserve these properties:
 - **The client does not own execution.** The supervisor daemon routes to one worker process per session; closing the
   TUI never stops an agent. Anything that couples a session's life to a client connection is a bug.
 - **Existing installs keep working.** The TS product is no longer the spec (upstream #3870 dropped the parity-diff
-  merge gate and the TS comparison tests); on-disk formats, settings keys and wire identifiers stay stable for existing
+  merge gate); on-disk formats, settings keys and wire identifiers stay stable for existing
   installs, settings and clients (`AGENTS.md` → Branding).
 
 ## Authority
 
 `AGENTS.md` is upstream's development-rules document and is **authoritative**: crate ownership and dependency
-direction, style, tests, lint discipline, performance (no network on the paint path), merge gates, telemetry, branding,
+direction, style, lint discipline, performance (no network on the paint path), merge gates, telemetry, branding,
 surface contract. Do not restate or contradict it here. Each crate's `README.md` states its scope, non-goals and public
 API. Precedence when they disagree: explicit user instruction → `AGENTS.md` → this file → `.claude/rules/`.
 
@@ -43,8 +43,7 @@ API. Precedence when they disagree: explicit user instruction → `AGENTS.md` �
 
 **Other trees:** `prime-agent-runtime/` (the `rlm` package the kernel imports), `skills/` (bundled skills, e.g.
 `computer-use`, `factory`, `system-router`; both are embedded in the binary by `pa-core/build.rs` and extracted to
-`~/.prime/agent/runtime/<hash>/` when no packaged sidecar exists — the live checkout is never read at run time), `install-rust.sh` (installer; its platform map is pinned by
-`crates/pa-cli/tests/installer_platform_map.rs`), `docs/` (design docs for the Rust port and the fork's feature
+`~/.prime/agent/runtime/<hash>/` when no packaged sidecar exists — the live checkout is never read at run time), `install-rust.sh` (installer), `docs/` (design docs for the Rust port and the fork's feature
 crates; dated TS-era verification records, `docs/evidence/` and `docs/reviews/` are kept as history).
 
 **Fork features live in removable crates** (`docs/fork-feature-crates.md`): one `pa-<feature>` crate each, wired
@@ -57,7 +56,7 @@ backed by a host request → a session-engine hook → core surgery.
 **Protocol surfaces are two-sided contracts:** the kernel JSONL frames (`pa-core/src/kernel/protocol.rs` ⇄
 `repl.py`, documented in `prime-agent-runtime/src/rlm/repl.md`), the daemon wire (`pa-types::daemon`), and host
 request types. The runtime-ready probe (`kernel/bootstrap/venv/probe.rs`, `RUNTIME_READY_CHECK`) asserts the runtime's
-callable surface; a unit test pins its protocol number to `REPL_PROTOCOL_VERSION`. Change both sides together.
+callable surface and its protocol number must equal `REPL_PROTOCOL_VERSION`. Change both sides together.
 
 ## What this fork adds on top of upstream
 
@@ -296,7 +295,7 @@ a historian folding old history into decaying compartments, `ctx.expand`; on the
 `~/.anthropic-accounts` store via the vendored anthropic-rs SDK). The Claude Code parity port added `pa-web`,
 `pa-permissions`, `pa-observer`, `pa-advisor`, `pa-lsp` and `pa-cc-import` (all in pa-cli's default features;
 observer and advisor stay inert until their `experimental` settings name a model). Mermaid rendering (the fork's lovely-mermaid 0.3.3 port and its wide-diagram policy, formerly `pa-mermaid`) is built into `pa-tui/src/mermaid/`, so the native build draws diagrams too. On-disk
-formats are byte-compatible with the TS fork, proven by node-generated goldens in each crate's `tests/`. Static bug
+formats are byte-compatible with the TS fork. Static bug
 rules for this repo's hazard classes: `.prime/rules/*.yaml`, run by `prime-agent rules check` (`pa-rules`,
 `docs/rules-design.md`). Code structure (callers, callees, every path, def-use, references): the `codeflow` skill's
 `codeflow.cfg` in the kernel; Claude Code reaches the same tool through `codeflow mcp` (user-scope MCP server
@@ -331,16 +330,15 @@ Open:
   `rlm_in_process::inline` host (children driven turn by turn through `headless::boundary`, notices steered into
   the parent's lane). They share model resolution and roster text but not the hosting; folding print onto the
   resident host changes print's notice and compaction behavior, so it needs its own change with e2e evidence.
-- Computer use's Rust backends (`crates/pa-computer-use`) are tested over test doubles only (macOS compile-checked
-  for aarch64-apple-darwin, never run); none has been live-tested yet. The removed Python Wayland backend was
+- Computer use's Rust backends (`crates/pa-computer-use`) have never been live-tested (macOS is compile-checked
+  for aarch64-apple-darwin, never run). The removed Python Wayland backend was
   live-tested on niri 26.04 with a GTK 4 window; tiled windows lacked coordinate input and screenshots there (niri
   exposes positions only for floating windows), and the Rust Wayland backend refuses coordinate input on a tiled
-  window for the same reason (`tiled_windows_refuse_coordinate_input_without_moving_focus`) unless niri is the
+  window for the same reason unless niri is the
   computer-use fork (`WindowGeometry`/`CaptureWindow`/`WindowAt`, contract in the niri fork's `CONTRACT.md`).
 - `cargo deny` reports RUSTSEC-2026-0370/0371/0372 (`zbus_names`, `zvariant`, `zvariant_derive` unmaintained, via
   `pa-computer-use`'s AT-SPI backend); `deny.toml` ignores them with a reason (the newest `atspi` 0.14 still needs
   zbus 5). Drop the ignores when `atspi` ships a zbus-6 release.
-- The `attach-image` and `present-artifact` skill tests need Pillow (`PIL`), missing from the runtime venv.
 
 ## Working Rules
 
@@ -349,11 +347,6 @@ Open:
   `git add .`, `git stash`, `git reset --hard`, `git checkout .`, `git clean -fd`, `--no-verify`, force pushes, or
   identity overrides (`AGENTS.md` → Repository).
 - **Do not push or open PRs** unless asked; the upstream repo is the org's.
-- Tests must be hermetic against this machine (see `.claude/rules/testing.md`): global git config, gitignore, TZ,
-  `PI_OFFLINE`, backtrace env and the TS binary on PATH have all leaked into tests before. So has the real agent
-  state: a spawned binary gets `pa_types::platform::test_isolation::TestState` (temp agent dir, account store, Claude
-  config, test `HOME`), and the agent-dir/kernel-venv resolvers and binary startups refuse the passwd home's
-  `~/.prime`, `~/.anthropic-accounts` and `~/.claude` in any test process (`PA_TEST_PROTECTED_HOME` adds a sentinel).
 - Ask before removing functionality that looks intentional. No emoji in commits, code, or docs.
 
 ## Install and daemon
@@ -385,24 +378,22 @@ Open:
 S=/tmp/pa-gate; mkdir -p $S/home   # any scratch dir; CLIPPY_CONF_DIR below names the repo's clippy.toml (never ~/.clippy.toml)
 export HOME=$S/home PATH=/home/cole/.cargo/bin:$PATH CARGO_HOME=/home/cole/.cargo RUSTUP_HOME=/home/cole/.rustup \
        CLIPPY_CONF_DIR=$PWD UV_CACHE_DIR=/home/cole/.cache/uv UV_PYTHON_INSTALL_DIR=/home/cole/.local/share/uv/python
-unset PA_TS_BINARY PRIME_AGENT_KERNEL_VENV PRIME_AGENT_KERNEL_PYTHON PA_CORE_KERNEL_PYTHON PA_E2E_KERNEL_PYTHON
+unset PRIME_AGENT_KERNEL_VENV PRIME_AGENT_KERNEL_PYTHON PA_CORE_KERNEL_PYTHON
 
 cargo +rustc-rdr-main fmt --all -- --check --config-path /home/cole/.rustfmt.toml   # HEAD's style (HOME is the sandbox here)
 cargo +rustc-rdr-main clippy --workspace --all-targets --locked -- -D warnings
 T=$(cargo +rustc-rdr-main metadata --format-version 1 --no-deps | jq -r .target_directory)   # not always ./target
 cargo +rustc-rdr-main build --locked --workspace --bins && $T/debug/prime-agent --prime-agent-bootstrap   # kernel venv
-cargo +rustc-rdr-main test --workspace --locked --no-fail-fast
 cargo +rustc-rdr-main deny --all-features --workspace check advisories licenses
-(cd prime-agent-runtime && uv run python -m unittest discover -s test && uv run ruff check src test)
-(cd skills/computer-use && PYTHONPATH=src:tests ../../prime-agent-runtime/.venv/bin/python -m unittest discover -s tests)
+(cd prime-agent-runtime && uv run ruff check src)
 ```
 
 Formatting: HEAD is formatted with the `rustc-master` rustfmt (`rustc-rdr-main`'s rustfmt gives byte-identical output) and the user's
 `~/.rustfmt.toml` (vertical import lists). Format a touched file through stdin, so its `mod` declarations are not
 followed into untouched files:
 `rustfmt +rustc-rdr-main --edition 2024 --config-path /home/cole/.rustfmt.toml < f > f.tmp && mv f.tmp f`.
-Five files still use `gen` as an identifier, which edition 2024 reserves, so rustfmt cannot parse them with
-`--edition 2024`: `pa-ai/src/providers/faux/mod.rs`, `pa-tui/src/{auth_panel.rs,bash_view/tests.rs,session_ui/share.rs,session_ui/auth.rs}`.
+Three files still use `gen` as an identifier, which edition 2024 reserves, so rustfmt cannot parse them with
+`--edition 2024`: `pa-tui/src/{auth_panel.rs,session_ui/share.rs,session_ui/auth.rs}`.
 Rename the identifier (or write `r#gen`) when touching one.
 
 There is no CI: these gates and `make check` (the same gates, assuming a default environment) are the merge
@@ -411,17 +402,13 @@ gates, and `make lifecycle-checks` runs the `scripts/check_*.py` real-binary ver
 `~/RustProjects/forks/cargo-agents/README-personal.md`). A private edit, also in `lib.rs` or one that shifts lines,
 no longer rebuilds the crates that depend on the edited one, and line numbers stay exact. Its clippy and rustfmt
 match `rustc-master` warning for warning. Plain `cargo` in this checkout and its worktrees also selects it
-(a rustup directory override). `rustc-master` remains installed, with the same patched cargo but without RDR. A kernel-backed
-test run needs the sandbox HOME's venv bootstrapped by **this** checkout's binary — two checkouts testing
-concurrently against one venv will clobber each other.
+(a rustup directory override). `rustc-master` remains installed, with the same patched cargo but without RDR.
 
 On this machine every checkout under `forks/` shares one build directory (`forks/.cargo/config.toml`, outside the
-repo: `forks/target`; keep the name `target`: dev-build detection keys on it), so worktrees also share `debug/prime-agent` and the last build wins. Superseded test
-binaries are never deleted by cargo and reached 634 GB on 2026-10-15: check its size before a full test run and
+repo: `forks/target`; keep the name `target`: dev-build detection keys on it), so worktrees also share `debug/prime-agent` and the last build wins. Superseded
+build artifacts are never deleted by cargo and reached 634 GB on 2026-10-15: check its size before a full build and
 prune with `cargo sweep --maxsize 150GB`. The runtime finds the checkout's binary in cargo's build directory
 (`CARGO_TARGET_DIR`, else the nearest `build.target-dir` in a `.cargo/config.toml`; `rlm._host.cargo_target_dir`).
-The example plugin has its own gate, `examples/plugins/command-guard/check.sh` (needs the `wasm32-wasip2` target,
-installed only for `rustc-master` here, so run that gate with `+rustc-master`).
 
 ## Project Claude Layout
 
@@ -432,7 +419,7 @@ CLAUDE.md               this file (primary, tracked)
 AGENTS.md               upstream development rules (authoritative, tracked)
 MEMORY.md               local state and handoff notes
 .claude/CLAUDE.md       entrypoint pointing here
-.claude/rules/          code-style · testing · security
+.claude/rules/          code-style · security
 .claude/agents/         researcher (read-only) · verifier (runs the gates)
 .claude/commands/       /audit · /repro
 ```

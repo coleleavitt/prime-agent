@@ -1,7 +1,6 @@
 //! The read arm: the file-IO load surface — the streamed and windowed opens, the bounded
 //! header-only readers, the file-layout helpers, and the in-memory create.
 
-use super::view::is_warning_shown_row;
 use super::{
     BilledRowSinkSlot,
     BufRead,
@@ -176,7 +175,6 @@ impl SessionFile {
             lease: None,
             child_usage_recovery: super::child_usage::ChildUsageRecovery::default(),
             trace_upload: None,
-            anthropic_warning_shown: false,
             skipped_lines: 0,
             billed_row_sink: BilledRowSinkSlot::default(),
         };
@@ -196,12 +194,6 @@ impl SessionFile {
             }
         }
         fold_child_usage_attributions(&mut file.entries);
-        // The once-per-lifecycle gate rides the ACTIVE branch, exactly
-        // like the windowed walk below: a marker on an abandoned or
-        // sibling branch never suppresses the warning for the open leaf
-        // (fail-open — an off-path marker must not hide the warning on a
-        // branch that never showed it).
-        file.anthropic_warning_shown = file.branch().iter().copied().any(is_warning_shown_row);
         Ok(file)
     }
 
@@ -223,10 +215,6 @@ impl SessionFile {
                 _ => None,
             })
             .ok_or_else(|| anyhow!("window has no session header"))?;
-        // The window's walk already hydrated the once-per-session-lifecycle
-        // warning gate from the whole active branch (the row may sit in the
-        // discarded prefix, far outside this store's retained rows).
-        let anthropic_warning_shown = window.anthropic_warning_shown();
         let mut file = Self {
             path: path.to_owned(),
             header,
@@ -240,7 +228,6 @@ impl SessionFile {
             lease: None,
             child_usage_recovery: super::child_usage::ChildUsageRecovery::default(),
             trace_upload: None,
-            anthropic_warning_shown,
             skipped_lines: 0,
             billed_row_sink: BilledRowSinkSlot::default(),
         };
@@ -287,15 +274,6 @@ impl SessionFile {
         Ok(file)
     }
 
-    #[cfg(test)]
-    pub(super) fn ensure_full_history(&mut self) -> Result<()> {
-        if self.window.is_some() {
-            let full = Self::open(&self.path)?;
-            self.install_full_history(full);
-        }
-        Ok(())
-    }
-
     /// Merge appends made while the disk snapshot loaded without holding the store lock.
     pub(crate) fn install_full_history(&mut self, mut full: Self) {
         let Some(window) = &self.window else {
@@ -314,11 +292,6 @@ impl SessionFile {
         full.billed_row_sink.clone_from(&self.billed_row_sink);
         full.child_usage_recovery
             .clone_from(&self.child_usage_recovery);
-        // The merged store's leaf is the window's leaf: re-derive the gate
-        // from the merged ACTIVE branch — the full open's own-leaf answer
-        // can disagree, a post-snapshot marker must hydrate, and an
-        // off-path one must not (the full scan never wins here).
-        full.anthropic_warning_shown = full.branch().iter().copied().any(is_warning_shown_row);
         *self = full;
     }
 
@@ -346,7 +319,6 @@ impl SessionFile {
             lease: None,
             child_usage_recovery: super::child_usage::ChildUsageRecovery::default(),
             trace_upload: None,
-            anthropic_warning_shown: false,
             skipped_lines: 0,
             billed_row_sink: BilledRowSinkSlot::default(),
         }

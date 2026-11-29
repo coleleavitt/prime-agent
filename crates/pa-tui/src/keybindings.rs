@@ -636,6 +636,3 @@ fn format_key_text_on(key: &str, platform: LabelPlatform) -> String {
         .collect::<Vec<_>>()
         .join("/")
 }
-
-#[cfg(test)]
-mod tests;

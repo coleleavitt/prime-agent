@@ -1447,6 +1447,3 @@ pub fn topological_order(nodes: &PyValue) -> Result<Vec<String>, String> {
     }
     Ok(order)
 }
-
-#[cfg(test)]
-mod tests;

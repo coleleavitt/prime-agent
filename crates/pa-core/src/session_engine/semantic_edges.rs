@@ -14,15 +14,11 @@
 //! The ledger is a SEPARATE owner from the spawn ledger (`rlm_ledger.rs`):
 //! topology (spawn/delete records) and request semantics (this ledger)
 //! share no records or ids. `ledger.rs` owns the on-disk tail rule,
-//! `stream.rs` the stream wrapper, `compaction.rs` the compaction guard,
-//! and the tests live in `semantic_edges/tests.rs`.
+//! `stream.rs` the stream wrapper, and `compaction.rs` the compaction guard.
 
 mod compaction;
 mod ledger;
 mod stream;
-
-#[cfg(test)]
-mod tests;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

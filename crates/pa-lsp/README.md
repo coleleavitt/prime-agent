@@ -134,9 +134,3 @@ None written. Settings and `.lsp.json` are read on a session's first LSP use.
   `servers_configured`, `servers_started`, `requests`, `request_errors`, `diagnostic_deliveries`,
   `diagnostics_delivered`, `server_failures`. Never a server name or command, a path, a symbol or a diagnostic.
 
-## Tests
-
-`tests/e2e` runs a fake language server (the test binary re-executed with `PA_LSP_FAKE_SERVER=1`, a toy language in
-`.fake` files): every operation's text, diagnostics delivery and deduplication, crash recovery bounds,
-`ContentModified` retries, `workspace/configuration`, and shutdown at the session's end. No real language server is
-needed.

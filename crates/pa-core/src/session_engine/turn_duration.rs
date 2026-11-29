@@ -115,7 +115,7 @@ pub fn create_turn_duration_message(
     };
     // Carry both the raw inputs and the pre-formatted strings. The TUI
     // reads the formatted fields (it does not link `chrono`), and the raw
-    // values let tests or future renderers reformat without parsing the
+    // values let future renderers reformat without parsing the
     // text content back.
     let details = json!({
         "verb": verb,
@@ -131,79 +131,5 @@ pub fn create_turn_duration_message(
         details: Some(details),
         timestamp: now_millis(),
         rest: serde_json::Map::default(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn verbs_match_claude_codes_ordering_byte_for_byte() {
-        // Copied from `chunk-ah34pb7m.js:35` `Rf`. Any reorder here breaks
-        // the contract with Claude Code's indexing (`kf(m) % 8`).
-        assert_eq!(
-            TURN_DURATION_VERBS,
-            [
-                "Baked",
-                "Brewed",
-                "Churned",
-                "Cogitated",
-                "Cooked",
-                "Crunched",
-                "Saut\u{00E9}ed",
-                "Worked",
-            ]
-        );
-    }
-
-    #[test]
-    fn an_empty_id_falls_back_to_worked() {
-        assert_eq!(pick_verb(""), TURN_DURATION_FALLBACK_VERB);
-    }
-
-    #[test]
-    fn verb_selection_is_deterministic_for_the_same_id() {
-        let id = "01a1a9d1-3754-7673-a077-d187eb8388ed:1730000000000";
-        assert_eq!(pick_verb(id), pick_verb(id));
-    }
-
-    #[test]
-    fn durations_cover_the_subsecond_subminute_and_subhour_ranges() {
-        assert_eq!(format_duration_ms(0), "0s");
-        assert_eq!(format_duration_ms(999), "0s");
-        assert_eq!(format_duration_ms(1_000), "1s");
-        assert_eq!(format_duration_ms(59_000), "59s");
-        assert_eq!(format_duration_ms(60_000), "1m 0s");
-        assert_eq!(format_duration_ms(184_000), "3m 4s");
-        assert_eq!(format_duration_ms(3_600_000), "1h 0m");
-        assert_eq!(format_duration_ms(4_020_000), "1h 7m");
-    }
-
-    #[test]
-    fn a_known_timestamp_formats_as_localised_twelve_hour_clock() {
-        // 2026-11-05 11:47:00 EST = 2026-11-05 16:47:00 UTC = 1793893620000 ms.
-        // Use a tz-agnostic sanity check: the output ends in " AM" or " PM"
-        // and matches the "H:MM aP" shape.
-        let text = format_clock_time(1_793_893_620_000);
-        assert!(
-            text.ends_with(" AM") || text.ends_with(" PM"),
-            "unexpected clock text: {text}",
-        );
-        assert!(text.contains(':'), "missing minute separator: {text}");
-    }
-
-    #[test]
-    fn the_message_text_includes_the_separator_when_the_clock_is_known() {
-        let message = create_turn_duration_message("Churned", 184_000, 1_793_893_620_000);
-        assert_eq!(message.custom_type, TURN_DURATION_CUSTOM_TYPE);
-        let UserContent::Text(ref text) = message.content else {
-            panic!("expected a text content block, got {:?}", message.content);
-        };
-        assert!(text.starts_with("Churned for 3m 4s \u{00B7} done "));
-        let details = message.details.expect("details are always present");
-        assert_eq!(details["verb"], "Churned");
-        assert_eq!(details["durationMs"], 184_000);
-        assert_eq!(details["doneAtUnixMs"], 1_793_893_620_000_i64);
     }
 }

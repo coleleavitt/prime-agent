@@ -175,26 +175,6 @@ serde_json = { workspace = true }
 name = "prime-agent"
 path = "src/main.rs"
 
-[dev-dependencies]
-tempfile = "3"
-base64 = "0.22"
-# The file_processor tests build real PNGs so they pass pa-tui's
-# `image_limits::enforce` decode gate (which replaced the TS magic-only
-# accept — the gate rejects anything that is not a decodable image).
-image = { version = "0.25", default-features = false, features = ["png"] }
-# The traces login tests encrypt the challenge result with the flow's own
-# public key (same versions the workspace resolves for the engine).
-rsa = { version = "0.9", features = ["sha2", "pem"] }
-sha2 = "0.10"
-libc = "0.2"
-futures = { workspace = true }
-crossterm = "0.28"
-nix = { version = "0.29", features = ["term", "signal", "fs"] }
-url = "2"
-# `test-util` (tokio time pause) is test-only: the goal backoff-wake tests
-# drive the 10s/20s windows through the paused clock.
-tokio = { workspace = true, features = ["test-util"] }
-
 [lints.clippy]
 # pa-cli keeps its OWN lints table (not `workspace = true`): the
 # workspace's `rust.unsafe_code = "forbid"` would outlaw the e2e

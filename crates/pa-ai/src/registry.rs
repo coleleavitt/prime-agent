@@ -107,12 +107,6 @@ pub fn register_builtin_api_providers() {
     }
 }
 
-/// Clear then re-register built-ins (test helper parity with `resetApiProviders`).
-pub fn reset_api_providers() {
-    clear_api_providers();
-    register_builtin_api_providers();
-}
-
 /// Ensure built-ins are present (idempotent; matches the TS import side effect).
 pub fn ensure_builtins() {
     static ENSURED: OnceLock<()> = OnceLock::new();
@@ -149,10 +143,5 @@ impl ProviderRegistry {
     /// Remove all registered providers.
     pub fn clear(&self) {
         clear_api_providers();
-    }
-
-    /// Clear then re-register built-ins.
-    pub fn reset(&self) {
-        reset_api_providers();
     }
 }

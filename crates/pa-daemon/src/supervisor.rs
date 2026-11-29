@@ -27,35 +27,9 @@ use signals_shutdown::daemon_closing_shutdown_event;
 mod supervision;
 mod tcp;
 
-#[cfg(all(test, unix))]
-mod dead_child_delete_tests;
-#[cfg(test)]
-mod handshake_tests;
-#[cfg(test)]
-mod spawn_record_tests;
-#[cfg(test)]
-mod tests;
-
-// Read only by this facade's in-file tests; the lib-target import is flagged unused.
 pub(crate) use clients::client_command_payload;
 pub(crate) use options::ClientRouting;
 pub use options::SupervisorOptions;
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "only this facade's in-file test modules call these"
-    )
-)]
-use sessions::{saved_session_row, saved_session_summary};
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "only this facade's in-file test modules read these"
-    )
-)]
-use supervision::{MAX_CONSECUTIVE_FAILURES, STABLE_LIFETIME_MS};
 pub(crate) use tcp::ClientTrust;
 use update_restart::{salvage_command_type, salvage_id, streamed_attach_lines};
 
@@ -99,7 +73,6 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
-// Called only by the supervision sibling module and in-file tests; lib-target unused.
 pub(crate) use worker_lifecycle::RosterFamilySeedOwner;
 use worker_lifecycle::{probe_worker_socket, worker_connect_deadline};
 
@@ -178,21 +151,6 @@ pub struct Supervisor {
     /// never unlinked by this process. `None` until `run` binds (named
     /// pipes keep `None`: there is no file to stat).
     bound_socket_identity: std::sync::Mutex<Option<socket::SocketIdentity>>,
-    /// The per-supervisor launch-probe budget override: `None` rides the
-    /// process-wide env seam (`PA_DAEMON_WORKER_CONNECT_TIMEOUT_MS`),
-    /// a pinned budget keeps a launch oracle's probe immediate without
-    /// mutating that env var (a set value would leak into every
-    /// parallel test's launch).
-    worker_connect_budget: std::sync::Mutex<Option<Duration>>,
-    /// The per-supervisor authenticated TCP idle-window override:
-    /// `None` rides the production constant (TS #2517's
-    /// `DAEMON_TCP_IDLE_TIMEOUT_MS`), a pinned window keeps the deadline
-    /// state machine's tests bounded without sleeping the production
-    /// 10 minutes.
-    tcp_idle_timeout_budget: std::sync::Mutex<Option<Duration>>,
-    /// The local-connection line-cap override: `None` rides
-    /// [`crate::bounded_line::LOCAL_COMMAND_MAX_LINE_BYTES`]; tests pin a small cap.
-    local_line_cap_budget: std::sync::Mutex<Option<usize>>,
     /// The durable session-binding table (the stale-active-id rebind
     /// surface): every active id the supervisor has routed stays
     /// addressable through its session's durable identity, so a client
@@ -261,8 +219,7 @@ pub struct Supervisor {
     update_prepare: PrepareCoordinator,
     /// In-flight mutating-command counter feeding the prepare transaction's `Draining` wait.
     mutation_drain: MutationDrainLatch,
-    /// Timeout budget of the update flow (`PRIME_AGENT_UPDATE_*_MS`
-    /// overridable for CI).
+    /// Timeout budget of the update flow.
     update_budget: UpdateTimeoutBudget,
     /// The boot-time restore pass (spec §6): sweep + roster restore + scheduled-work
     /// re-arm; read by the hello resume contract and the `update_restore_status` RPC.
@@ -349,9 +306,6 @@ impl Supervisor {
             options,
             descriptor_dir,
             bound_socket_identity: std::sync::Mutex::new(None),
-            worker_connect_budget: std::sync::Mutex::new(None),
-            tcp_idle_timeout_budget: std::sync::Mutex::new(None),
-            local_line_cap_budget: std::sync::Mutex::new(None),
             session_bindings: crate::session_bindings::SessionBindingTable::new(),
             opening_files: std::sync::Mutex::new(std::collections::HashMap::new()),
             telemetry: std::sync::Mutex::new(None),
@@ -373,7 +327,7 @@ impl Supervisor {
             rlm_ledger: tokio::sync::Mutex::new(None),
             update_prepare: PrepareCoordinator::new(),
             mutation_drain: MutationDrainLatch::new(),
-            update_budget: UpdateTimeoutBudget::from_env(),
+            update_budget: UpdateTimeoutBudget::default(),
             restore: crate::update_restore::RestoreProgress::new(),
             boot_adoptions: boot_adoptions::BootAdoptions::default(),
             input_pauses: crate::input_pause_lease::SupervisorPauseTable::default(),

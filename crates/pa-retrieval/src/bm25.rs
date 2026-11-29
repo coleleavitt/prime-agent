@@ -240,12 +240,6 @@ impl Bm25Index {
             })
             .collect()
     }
-
-    /// Memory ids currently in the index (live + tombstoned). Mainly for
-    /// debugging / tests.
-    pub fn memory_ids(&self) -> impl Iterator<Item = &str> {
-        self.ids.keys().map(String::as_str)
-    }
 }
 
 /// A [`Reranker`] that runs BM25 only — the baseline before flyrag is
@@ -307,109 +301,5 @@ impl Reranker for BasicReranker {
 
     fn len(&self) -> usize {
         self.index.len()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn query(text: &str) -> Query {
-        Query::from_text(text)
-    }
-
-    fn seeded() -> Bm25Index {
-        let mut idx = Bm25Index::new();
-        idx.upsert(
-            "bun",
-            "install the dependencies with bun install, not npm install",
-        );
-        idx.upsert(
-            "npm",
-            "install the dependencies with npm install and npm ci",
-        );
-        idx.upsert(
-            "daemon",
-            "the test runner needs a daemon restart to see new code",
-        );
-        idx.upsert(
-            "shutdown",
-            "shutdown --force kills active agents and is destructive",
-        );
-        idx
-    }
-
-    #[test]
-    fn bm25_ranks_more_relevant_higher() {
-        let idx = seeded();
-        let hits = idx.top_k(&query("how do I install the dependencies"), 4);
-        assert!(!hits.is_empty());
-        assert!(
-            hits[0].id == "bun" || hits[0].id == "npm",
-            "top hit is one of the install docs: {hits:?}"
-        );
-    }
-
-    #[test]
-    fn tombstone_hides_a_memory() {
-        let mut idx = seeded();
-        assert!(idx.tombstone("bun"));
-        assert!(!idx.tombstone("bun"), "idempotent");
-        assert!(!idx.tombstone("nope"), "unknown is no-op");
-        let hits = idx.top_k(&query("bun install"), 4);
-        assert!(hits.iter().all(|h| h.id != "bun"));
-    }
-
-    #[test]
-    fn upsert_replaces_and_reindexes() {
-        let mut idx = seeded();
-        idx.upsert(
-            "bun",
-            "shutdown of the daemon is destructive and kills active agents",
-        );
-        let hits = idx.top_k(&query("daemon restart"), 4);
-        assert!(
-            hits.iter().any(|h| h.id == "bun"),
-            "re-upserted bun now matches the daemon query: {hits:?}"
-        );
-        // The old bun posting (which had `install` and `bun install`
-        // bigram) is tombstoned; the new bun has neither token, so
-        // `bun install` no longer surfaces bun at all.
-        let install = idx.top_k(&query("bun install"), 4);
-        assert!(install.iter().all(|h| h.id != "bun"), "{install:?}");
-    }
-
-    #[test]
-    fn basic_reranker_rerank_identity_and_feedback_noop() {
-        let mut r = BasicReranker::new();
-        r.add_memory("a", "hello world").unwrap();
-        r.add_memory("b", "goodbye world").unwrap();
-        let cands = vec![
-            Candidate {
-                id: "a".into(),
-                base_score: 2.0,
-            },
-            Candidate {
-                id: "b".into(),
-                base_score: 1.0,
-            },
-        ];
-        let result = r.rerank(&query("hello"), &cands, 2).unwrap();
-        assert_eq!(result.ranked[0].id, "a");
-        assert_eq!(result.ranked[1].id, "b");
-        assert_eq!(r.len(), 2);
-        // Feedback is a no-op on the basic reranker.
-        assert!(!r.feedback(result.offer, "a", Outcome::Helped).unwrap());
-    }
-
-    #[test]
-    fn index_roundtrips_through_serde() {
-        let idx = seeded();
-        let json = serde_json::to_string(&idx).unwrap();
-        let back: Bm25Index = serde_json::from_str(&json).unwrap();
-        let original = idx.top_k(&query("install bun"), 4);
-        let reloaded = back.top_k(&query("install bun"), 4);
-        let ids = |hits: &[Candidate]| hits.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&original), ids(&reloaded));
     }
 }

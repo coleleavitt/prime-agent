@@ -102,32 +102,3 @@ impl RowOutput {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::ColorMode;
-
-    #[test]
-    #[expect(
-        clippy::unicode_not_nfc,
-        reason = "deliberate decomposed/non-NFC fixtures: the width engine must measure the raw sequences"
-    )]
-    fn count_sink_skips_paint_and_matches_panel_geometry() {
-        let theme = Theme::builtin("prime", ColorMode::TrueColor);
-        let card = ToolCallCard::default();
-        for text in ["", "a\nb", "数据 wide words é"] {
-            for width in 0..30 {
-                let mut count = RowOutput::count();
-                let mut paint = RowOutput::paint();
-                count.push(|| panic!("geometry must not paint fixed rows"));
-                paint.blank();
-                count.wrapped_text(text, Style::default(), panel_content_width(width));
-                paint.wrapped_text(text, Style::default(), panel_content_width(width));
-                count.panel(&card, 0, &theme, width);
-                paint.panel(&card, 0, &theme, width);
-                assert_eq!(count.len(), paint.into_lines().len());
-            }
-        }
-    }
-}

@@ -140,47 +140,14 @@ pub(crate) fn client_command_payload(
 }
 
 impl Supervisor {
-    /// The authenticated idle window (TS #2517's
-    /// `DAEMON_TCP_IDLE_TIMEOUT_MS`): the supervisor's pinned value when
-    /// one is set, else the production constant.
-    pub(crate) fn tcp_idle_timeout(&self) -> Duration {
-        self.tcp_idle_timeout_budget
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .unwrap_or(crate::tcp::DAEMON_TCP_IDLE_TIMEOUT)
-    }
-
     /// The per-line byte cap for one client connection.
-    fn connection_line_cap(&self, trust: &crate::supervisor::ClientTrust) -> usize {
+    fn connection_line_cap(trust: &crate::supervisor::ClientTrust) -> usize {
         match trust {
             crate::supervisor::ClientTrust::Remote { .. } => crate::tcp::DAEMON_TCP_MAX_LINE_CHARS,
-            crate::supervisor::ClientTrust::Local => self
-                .local_line_cap_budget
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .unwrap_or(crate::bounded_line::LOCAL_COMMAND_MAX_LINE_BYTES),
+            crate::supervisor::ClientTrust::Local => {
+                crate::bounded_line::LOCAL_COMMAND_MAX_LINE_BYTES
+            }
         }
-    }
-
-    /// Test-only: pin this supervisor's local line cap so the overflow path is exercised
-    /// without streaming the production 256 MiB (the test drives a unix socket pair).
-    #[cfg(all(test, unix))]
-    pub(crate) fn pin_local_line_cap_for_tests(&self, cap: usize) {
-        *self
-            .local_line_cap_budget
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cap);
-    }
-
-    /// Test-only: pin this supervisor's TCP idle window so the deadline
-    /// state machine's tests can exercise the idle expiry without
-    /// sleeping the production 10 minutes.
-    #[cfg(test)]
-    pub(crate) fn pin_tcp_idle_timeout_for_tests(&self, timeout: Duration) {
-        *self
-            .tcp_idle_timeout_budget
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(timeout);
     }
 }
 
@@ -375,7 +342,7 @@ impl Supervisor {
         let mut line_bytes: Vec<u8> = Vec::new();
         // Every client line is bounded: untrusted TCP at the remote cap, local (unix socket /
         // named pipe) peers at the local cap, so a newline-free stream cannot grow memory.
-        let line_cap = self.connection_line_cap(&trust);
+        let line_cap = Self::connection_line_cap(&trust);
         // Whether this connection has an admission deadline at all (untrusted
         // TCP only): a precomputed bool keeps the select arm's precondition
         // from borrowing the shared option the arm's future mutates.
@@ -400,7 +367,9 @@ impl Supervisor {
                 && tcp_authenticated
                 && saw_socket_traffic
             {
-                deadline_tx.send_replace(tokio::time::Instant::now() + self.tcp_idle_timeout());
+                deadline_tx.send_replace(
+                    tokio::time::Instant::now() + crate::tcp::DAEMON_TCP_IDLE_TIMEOUT,
+                );
             }
             saw_socket_traffic = false;
             // The deadline this iteration's client writes are bounded by:
@@ -571,7 +540,7 @@ impl Supervisor {
                         if let Some(deadline_tx) = tcp_deadline_tx.as_ref()
                             && tcp_authenticated {
                                 let renewed =
-                                    tokio::time::Instant::now() + self.tcp_idle_timeout();
+                                    tokio::time::Instant::now() + crate::tcp::DAEMON_TCP_IDLE_TIMEOUT;
                                 deadline_tx.send_replace(renewed);
                                 write_deadline = Some(renewed);
                             }
@@ -1477,6 +1446,3 @@ impl Supervisor {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-mod tests;

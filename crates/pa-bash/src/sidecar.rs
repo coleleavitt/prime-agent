@@ -1,6 +1,6 @@
 //! The standalone transport: `prime-agent --prime-agent-bash-host` serves the
 //! `bash.*` requests of one kernel process over its stdin/stdout, for a
-//! runtime that runs outside a Prime Agent host (tests, scripts). Each line
+//! runtime that runs outside a Prime Agent host (scripts). Each line
 //! in is `{"id": <string>, "data": <request>}`, each line out
 //! `{"id": <same>, "data": <reply>}`; requests run concurrently (a
 //! `bash.follow` waits for its job's next event). A line

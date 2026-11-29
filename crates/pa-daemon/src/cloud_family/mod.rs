@@ -23,7 +23,7 @@
 //! Local->guest `send_message` (the [`pa_types::daemon::cloud::CloudSendMessageRequest`]
 //! wire form) is submit-journaled by the registry attachment and requires the
 //! tunnel attached; it cannot be initiated while the laptop is offline.
-//! Nothing in this module fabricates delivery: no fake transport, no local
+//! Nothing in this module fabricates delivery: no simulated transport, no local
 //! fallback for cloud targets, and no receipt before receiver admission.
 //!
 //! The production receiver-side seam ([`delivery::LocalFamilyDelivery`])

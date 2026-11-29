@@ -131,7 +131,6 @@ impl AgentSessionEngine {
                     .unwrap_or_default()
             })),
             remote_source: None,
-            probe_override: None,
         });
         // The declared servers beyond `mcpServers` (the approved `.mcp.json`
         // servers, opted in Claude Code's), read in the live cwd.
@@ -146,7 +145,7 @@ impl AgentSessionEngine {
         let mcp = std::sync::Arc::new(std::sync::Mutex::new(mcp));
         crate::mcp_login::wire_worker_mcp_login(
             &mcp,
-            std::sync::Arc::new(crate::mcp_login::WorkerMcpLoginUi::from_env()),
+            std::sync::Arc::new(crate::mcp_login::WorkerMcpLoginUi),
             std::sync::Arc::new(pa_core::mcp::ReqwestOAuthHttp::new()),
         );
         // Queue delivery modes arrive at create, so the engine starts
@@ -197,7 +196,6 @@ impl AgentSessionEngine {
             pending_branch: std::sync::Mutex::new(None),
             prompt_context_boundary: std::sync::Mutex::new(None),
             provider_target: std::sync::Arc::new(std::sync::RwLock::new(None)),
-            request_auth_oauth: std::sync::Arc::new(pa_core::auth::ProviderOAuth::new()),
             request_auth_registry: std::sync::Mutex::new(None),
             image_route: std::sync::Mutex::new(None),
             reload_lock: std::sync::Mutex::new(()),
@@ -230,7 +228,6 @@ impl AgentSessionEngine {
             rlm_max_depth_source: std::sync::Mutex::new("default"),
             pending_max_depth: std::sync::Mutex::new(None),
             reloaded_goal_update: std::sync::Mutex::new(None),
-            faux_registration: std::sync::OnceLock::new(),
             overflow_recovery: std::sync::Mutex::new(OverflowRecovery::default()),
             auto_compaction_abort: std::sync::Mutex::new(None),
             autocompact_offer_suppressed: std::sync::atomic::AtomicBool::new(false),
@@ -1201,7 +1198,6 @@ impl AgentSessionEngine {
                     &self.config.agent_dir,
                 ),
                 execution_mode: create_resources.execution_mode.clone(),
-                now: None,
                 telemetry_enabled: Some(
                     pa_core::session_engine::telemetry::telemetry_enabled_switch(
                         &self.cwd(),

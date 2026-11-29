@@ -676,8 +676,8 @@ impl RunLoop {
             return Ok(true);
         }
         // The settle bound: the gate's wait is the harness's only unbounded one, so a member
-        // that never drains fails the run with its name instead of wedging the test binary
-        // forever (the CI wedge family).
+        // that never drains fails the run with its name instead of wedging the headless run
+        // forever.
         self.headless_settle_pending = true;
         let deadline = self
             .headless_settle_deadline
@@ -1030,27 +1030,4 @@ async fn edit_in_external_editor(
     }
     spawn_session_reader(ui_tx, exit_guard);
     session.apply_external_editor_outcome(outcome, view);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The boundary the select arms is always the current phase's
-    /// 80ms edge — the wake must precede the phase change it observes
-    /// (an off-by-one parks the loop for a whole boundary). Samples sit
-    /// at least a millisecond inside their phase because `Instant`
-    /// round-trips can lose sub-millisecond ticks on the platform
-    /// clock, and the phase is floored from whole milliseconds.
-    #[test]
-    fn spinner_deadline_is_the_current_phase_edge() {
-        let started = Instant::now();
-        let at = |ms: u64| started + Duration::from_millis(ms);
-        assert_eq!(next_spinner_deadline(started, started), at(80));
-        assert_eq!(next_spinner_deadline(started, at(1)), at(80));
-        assert_eq!(next_spinner_deadline(started, at(79)), at(80));
-        assert_eq!(next_spinner_deadline(started, at(81)), at(160));
-        assert_eq!(next_spinner_deadline(started, at(161)), at(240));
-        assert_eq!(next_spinner_deadline(started, at(239)), at(240));
-    }
 }

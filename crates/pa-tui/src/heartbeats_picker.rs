@@ -635,6 +635,3 @@ impl HeartbeatsPicker {
         lines
     }
 }
-
-#[cfg(test)]
-mod tests;

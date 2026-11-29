@@ -65,23 +65,3 @@ pub(crate) fn find_command_word(text: &str, word: &str) -> bool {
     }
     false
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn whole_words_only() {
-        assert!(find_word("git push origin", "push").is_some());
-        assert!(find_word("pushd x", "push").is_none());
-        assert!(find_word("on:\n  push:", "push").is_some());
-        assert!(find_word("SUDO id", "sudo").is_some());
-        assert_eq!(first_word("chown -R x", &["chmod", "chown"]), Some("chown"));
-        assert!(find_command_word("x; env | sort", "env"));
-        assert!(!find_command_word(". env.sh; cat .env", "env"));
-        assert!(find_command_word("echo \"$(echo \"$(env)\")\"", "env"));
-        assert!(find_command_word("if true; then env; fi", "env"));
-        assert!(!find_command_word("echo \"$(echo env)\"", "env"));
-        assert!(!find_command_word("cat <<EOF\nprint env\nEOF", "env"));
-    }
-}

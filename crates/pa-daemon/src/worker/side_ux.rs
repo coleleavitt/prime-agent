@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 use super::summary::{broadcast_custom_row_locked, persist_custom_row};
 use super::turn::TurnRunner;
-use crate::engine::{SessionEngine, SideUxOutcome, SideUxRequest};
+use crate::agent_engine::AgentSessionEngine;
+use crate::engine::{SideUxOutcome, SideUxRequest};
 use crate::side_ux::{
     PROMPT_SUGGESTION_EVENT,
     SESSION_RECAP_EVENT,
@@ -26,7 +27,7 @@ impl TurnRunner {
     /// titleable prompt and the session has no name or title yet.
     pub(crate) fn maybe_generate_title(
         &self,
-        engine: &Arc<dyn SessionEngine>,
+        engine: &Arc<AgentSessionEngine>,
         message: &str,
         custom_message: Option<&Value>,
         agent_message: Option<&str>,
@@ -72,7 +73,6 @@ impl TurnRunner {
                 }
                 SideUxOutcome::Nothing
                 | SideUxOutcome::Disabled
-                | SideUxOutcome::Unsupported
                 | SideUxOutcome::RefinementApplied { .. }
                 | SideUxOutcome::RefinementDeclined { .. } => {
                     return;
@@ -115,7 +115,7 @@ impl TurnRunner {
     /// `awaySummaryEnabled` / `PRIME_AGENT_ENABLE_AWAY_SUMMARY`. A `/recap`
     /// still runs on demand through the ordinary `Recap` request and is
     /// unaffected.
-    pub(crate) fn maybe_generate_recap(&self, engine: &Arc<dyn SessionEngine>) {
+    pub(crate) fn maybe_generate_recap(&self, engine: &Arc<AgentSessionEngine>) {
         let session_id = {
             let core = self.core.lock_or_recover();
             if core.attached_client_ids.is_empty()
@@ -158,7 +158,7 @@ impl TurnRunner {
     /// panel. Gated by the side-ux `tool_use_labels` switch (default
     /// off). No-op when the engine returns [`SideUxOutcome::Nothing`]
     /// (e.g. no tools ran this turn).
-    pub(crate) fn maybe_generate_tool_use_label(&self, engine: &Arc<dyn SessionEngine>) {
+    pub(crate) fn maybe_generate_tool_use_label(&self, engine: &Arc<AgentSessionEngine>) {
         let session_id = {
             let core = self.core.lock_or_recover();
             if core.attached_client_ids.is_empty() {
@@ -209,7 +209,7 @@ impl TurnRunner {
     /// Code's `appendSystemMessage` placement for extracted memories.
     pub(crate) fn maybe_extract_memories(
         &self,
-        engine: &Arc<dyn SessionEngine>,
+        engine: &Arc<AgentSessionEngine>,
         user_message_count: u32,
     ) {
         let session_id = {
@@ -305,7 +305,7 @@ impl TurnRunner {
 
     /// Predict the next prompt after a run's true end; the suggestion
     /// reaches the clients only while the session is still idle.
-    pub(crate) fn maybe_suggest_prompt(&self, engine: &Arc<dyn SessionEngine>) {
+    pub(crate) fn maybe_suggest_prompt(&self, engine: &Arc<AgentSessionEngine>) {
         let session_id = {
             let core = self.core.lock_or_recover();
             if core.attached_client_ids.is_empty()

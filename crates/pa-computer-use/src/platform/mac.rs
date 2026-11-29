@@ -2,9 +2,9 @@
 //! posted to the app's pid, `screencapture` captures, `NSWorkspace`
 //! discovery, the pasteboard and Vision text recognition.
 //!
-//! The rules live in this module and its children, platform-independent and
-//! tested on any host over test doubles: [`ax`] holds the accessibility
-//! reads (over the [`ax::Ax`] transport), [`events`] the event sequences, and
+//! The rules live in this module and its children, platform-independent:
+//! [`ax`] holds the accessibility
+//! reads (over the [`sys::SysAx`] calls), [`events`] the event sequences, and
 //! this file the workspace, launch and capture flows (subprocesses through
 //! [`Tools`], like the Python skill). The only code touching the OS is
 //! `sys`, compiled on macOS alone: the one module of the crate allowed
@@ -12,9 +12,7 @@
 
 pub(crate) mod ax;
 pub(crate) mod events;
-pub(crate) mod pasteboard;
 
-#[cfg(target_os = "macos")]
 mod sys;
 
 use std::path::Path;
@@ -22,8 +20,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use self::ax::{Accessibility, Ax};
+use self::ax::Accessibility;
 use self::events::MacEvent;
+use self::sys::{AxNode, SysAx, SysDesktop};
 use crate::capture::CaptureDir;
 use crate::element::{Observation, Pair, Rect};
 use crate::error::{
@@ -84,32 +83,6 @@ pub(crate) struct WorkspaceApp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PostError(pub String);
 
-/// `AppKit`, `CoreGraphics` and the session: everything outside AX.
-pub(crate) trait Desktop: Clipboard + TextRecognizer + Send + Sync {
-    fn running_applications(&self) -> Vec<WorkspaceApp>;
-    fn frontmost_pid(&self) -> Option<i64>;
-    /// Make the app with `pid` key (ignoring other apps); `false` when no
-    /// running app has the pid.
-    fn activate(&self, pid: i64) -> bool;
-    /// The `CFBundleIdentifier` of the app bundle at `bundle_dir`.
-    fn bundle_identifier(&self, bundle_dir: &Path) -> Option<String>;
-    /// The session dictionary's `CGSSessionScreenIsLocked` flag; `None`
-    /// when there is no readable session dictionary.
-    fn session_locked(&self) -> Option<bool>;
-    /// The Accessibility grant, read without prompting.
-    fn accessibility_trusted(&self) -> Option<bool>;
-    /// The Screen Recording preflight (never the prompting request call).
-    fn screen_capture_allowed(&self) -> Option<bool>;
-    /// The on-screen windows' `CGWindowID` and bounds, front to back.
-    fn on_screen_windows(&self) -> Option<Vec<(i64, Rect)>>;
-    /// Post `events` to the process `pid`, in order.
-    ///
-    /// # Errors
-    ///
-    /// The first event that could not be created or posted.
-    fn post(&self, pid: i64, events: &[MacEvent]) -> std::result::Result<(), PostError>;
-}
-
 /// Python's `os.path.abspath` for a `which` result.
 fn absolute_path(path: &str) -> String {
     std::path::absolute(path).map_or_else(
@@ -127,34 +100,22 @@ fn escape_spotlight(value: &str) -> String {
         .replace('?', "\\?")
 }
 
-/// The macOS backend over its seams.
-pub(crate) struct MacPlatform<T: Tools, X: Ax, D: Desktop> {
-    tools: T,
-    accessibility: Accessibility<X>,
-    desktop: D,
+/// The macOS backend.
+pub(crate) struct MacPlatform {
+    tools: Tools,
+    accessibility: Accessibility,
+    desktop: SysDesktop,
     capture: CaptureDir,
-    /// How long a launched app has to show up in the running apps.
-    appear_timeout: Duration,
-    appear_poll: Duration,
 }
 
-impl<T: Tools, X: Ax, D: Desktop> MacPlatform<T, X, D> {
-    pub(crate) fn new(tools: T, ax: X, desktop: D, capture: CaptureDir) -> Self {
+impl MacPlatform {
+    pub(crate) fn new(capture: CaptureDir) -> Self {
         Self {
-            tools,
-            accessibility: Accessibility { ax },
-            desktop,
+            tools: Tools,
+            accessibility: Accessibility { ax: SysAx },
+            desktop: SysDesktop,
             capture,
-            appear_timeout: APPEAR_TIMEOUT,
-            appear_poll: APPEAR_POLL,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_appear_timeout(mut self, timeout: Duration, poll: Duration) -> Self {
-        self.appear_timeout = timeout;
-        self.appear_poll = poll;
-        self
     }
 
     /// A window's bounds from the window server, matched by its `CGWindowID`.
@@ -257,7 +218,7 @@ impl<T: Tools, X: Ax, D: Desktop> MacPlatform<T, X, D> {
     }
 }
 
-impl<T: Tools, X: Ax, D: Desktop> Workspace for MacPlatform<T, X, D> {
+impl Workspace for MacPlatform {
     fn running_apps(&self) -> Result<Vec<RunningApp>> {
         Ok(self.running())
     }
@@ -334,7 +295,7 @@ impl<T: Tools, X: Ax, D: Desktop> Workspace for MacPlatform<T, X, D> {
                     .with_details(json!({"command": head(&command.join(" "), ERROR_LIMIT)})),
             );
         }
-        let deadline = Instant::now() + self.appear_timeout;
+        let deadline = Instant::now() + APPEAR_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(app) = self
                 .running()
@@ -343,18 +304,18 @@ impl<T: Tools, X: Ax, D: Desktop> Workspace for MacPlatform<T, X, D> {
             {
                 return Ok(app);
             }
-            std::thread::sleep(self.appear_poll);
+            std::thread::sleep(APPEAR_POLL);
         }
         let spec = format!("{{'bundle_id': {}}}", repr_str(bundle_id));
         Err(not_running(format!(
             "{bundle_id} did not start within {} seconds; call get_app again once it is running",
-            self.appear_timeout.as_secs()
+            APPEAR_TIMEOUT.as_secs()
         ))
         .with_details(json!({"spec": head(&spec, ERROR_LIMIT)})))
     }
 }
 
-impl<T: Tools, X: Ax, D: Desktop> ElementActions<X::Node> for MacPlatform<T, X, D> {
+impl ElementActions<AxNode> for MacPlatform {
     fn default_action(&self, actions: &[String]) -> Option<String> {
         actions
             .iter()
@@ -362,32 +323,32 @@ impl<T: Tools, X: Ax, D: Desktop> ElementActions<X::Node> for MacPlatform<T, X, 
             .then(|| "AXPress".to_string())
     }
 
-    fn perform(&self, element: &X::Node, action: &str) -> Result<()> {
+    fn perform(&self, element: &AxNode, action: &str) -> Result<()> {
         self.accessibility.perform(element, action)
     }
 
-    fn is_settable(&self, element: &X::Node) -> bool {
+    fn is_settable(&self, element: &AxNode) -> bool {
         self.accessibility.is_settable(element, "AXValue")
     }
 
-    fn current_value(&self, element: &X::Node) -> Option<String> {
+    fn current_value(&self, element: &AxNode) -> Option<String> {
         self.accessibility.current_value(element)
     }
 
-    fn set_value(&self, element: &X::Node, value: &str) -> Result<()> {
+    fn set_value(&self, element: &AxNode, value: &str) -> Result<()> {
         self.accessibility.set_value(element, value)
     }
 
-    fn select_range(&self, element: &X::Node, location: usize, length: usize) -> Result<()> {
+    fn select_range(&self, element: &AxNode, location: usize, length: usize) -> Result<()> {
         self.accessibility.select_range(element, location, length)
     }
 
-    fn live_security(&self, element: &X::Node) -> Security {
+    fn live_security(&self, element: &AxNode) -> Security {
         Security::from_probe(self.accessibility.live_is_secure(element))
     }
 }
 
-impl<T: Tools, X: Ax, D: Desktop> FocusControl for MacPlatform<T, X, D> {
+impl FocusControl for MacPlatform {
     fn activate(&self, target: Target) -> Result<()> {
         if self.desktop.activate(target) {
             return Ok(());
@@ -403,13 +364,8 @@ impl<T: Tools, X: Ax, D: Desktop> FocusControl for MacPlatform<T, X, D> {
     }
 }
 
-impl<T, X, D> Platform for MacPlatform<T, X, D>
-where
-    T: Tools + 'static,
-    X: Ax + 'static,
-    D: Desktop + 'static,
-{
-    type Element = X::Node;
+impl Platform for MacPlatform {
+    type Element = AxNode;
 
     fn kind(&self) -> PlatformKind {
         PlatformKind::Mac
@@ -431,13 +387,13 @@ where
         }
     }
 
-    fn observe(&self, target: Target) -> Result<Observation<X::Node>> {
+    fn observe(&self, target: Target) -> Result<Observation<AxNode>> {
         Ok(self
             .accessibility
             .observe(target, |id| self.server_rect(id)))
     }
 
-    fn live_fingerprint(&self, element: &X::Node) -> Result<(Option<String>, Option<String>)> {
+    fn live_fingerprint(&self, element: &AxNode) -> Result<(Option<String>, Option<String>)> {
         Ok(self.accessibility.live_fingerprint(element))
     }
 
@@ -491,7 +447,7 @@ where
         }
     }
 
-    fn element_actions(&self) -> Option<&dyn ElementActions<X::Node>> {
+    fn element_actions(&self) -> Option<&dyn ElementActions<AxNode>> {
         Some(self)
     }
 
@@ -514,23 +470,9 @@ pub(crate) mod native {
     use std::path::Path;
 
     use super::MacPlatform;
-    use super::sys::{SysAx, SysDesktop};
     use crate::capture::CaptureDir;
-    use crate::process::SystemTools;
 
-    pub(crate) type NativeMac = MacPlatform<SystemTools, SysAx, SysDesktop>;
-
-    pub(crate) fn platform(agent_dir: &Path) -> NativeMac {
-        MacPlatform::new(
-            SystemTools,
-            SysAx,
-            SysDesktop,
-            CaptureDir::under_agent_dir(agent_dir),
-        )
+    pub(crate) fn platform(agent_dir: &Path) -> MacPlatform {
+        MacPlatform::new(CaptureDir::under_agent_dir(agent_dir))
     }
 }
-
-#[cfg(test)]
-mod fakes;
-#[cfg(test)]
-mod tests;

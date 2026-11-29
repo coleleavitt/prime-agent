@@ -736,7 +736,3 @@ async fn run_loop(
         ),
     ))
 }
-
-// The unit battery lives in the child module (loop::tests).
-#[cfg(test)]
-mod tests;

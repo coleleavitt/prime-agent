@@ -192,30 +192,6 @@ impl SessionFile {
         Ok(())
     }
 
-    /// Durably mark that this session has drawn the Anthropic subscription
-    /// ban-risk warning (the once-per-session-lifecycle gate, operator
-    /// directive 2026-09-29): append the
-    /// [`pa_core::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE`] custom row
-    /// and arm the in-memory flag, so a reattach, a resume, or a worker
-    /// replacement rebuild reads the row and the gate holds.
-    ///
-    /// # Errors
-    ///
-    /// Returns the underlying I/O error when the durable append fails; the
-    /// in-memory flag stays unset then, so the next open re-warns (a lost
-    /// marker costs one repeated warning, never a suppressed one).
-    pub fn mark_anthropic_warning_shown(&mut self) -> Result<()> {
-        self.persist_entry(
-            "custom",
-            json!({
-                "customType": pa_core::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE,
-                "data": { "shown": true },
-            }),
-        )?;
-        self.anthropic_warning_shown = true;
-        Ok(())
-    }
-
     /// Append one entry stamped with the given time. The interrupted-
     /// compaction replay re-stamps the supervisor's declaration, so the
     /// entry's timestamp is the row's stable identity: a replacement that
@@ -271,22 +247,6 @@ impl SessionFile {
         if !self.path.as_os_str().is_empty() && self.path.exists() {
             let mut bytes = Vec::new();
             write_line(&mut bytes, &entry)?;
-            #[cfg(test)]
-            if let Some(cut) = (entry.type_ == "child_usage_attributed")
-                .then(|| super::child_usage_tests::PARTIAL_CHILD_APPEND.with(std::cell::Cell::take))
-                .flatten()
-            {
-                // Isolated unleased fixture only: simulate write_all's partial
-                // prefix + Err postcondition, not a real injected OS failure.
-                anyhow::ensure!(
-                    self.lease.is_none() && cut < bytes.len(),
-                    "invalid partial append fixture"
-                );
-                let mut file = fs::OpenOptions::new().append(true).open(&self.path)?;
-                file.write_all(&bytes[..cut])?;
-                file.flush()?;
-                anyhow::bail!("injected partial attribution append error");
-            }
             match &self.lease {
                 Some(lease) => lease.append(&self.path, &bytes)?,
                 None => pa_core::session::window::append_cached(
@@ -295,13 +255,6 @@ impl SessionFile {
                     pa_core::session::window::AppendOwnership::Unleased,
                 )
                 .with_context(|| format!("append to {}", self.path.display()))?,
-            }
-            #[cfg(test)]
-            if entry.type_ == "child_usage_attributed"
-                && super::child_usage_tests::FAIL_AFTER_CHILD_APPEND
-                    .with(|fault| fault.replace(false))
-            {
-                anyhow::bail!("injected post-append pre-index error");
             }
             // The line is in the file now: index it so the in-memory leaf matches what a
             // reload sees.
@@ -314,20 +267,8 @@ impl SessionFile {
             // indexed first; a failed rewrite rolls the index back. The live
             // attribution fold is DEFERRED until the rewrite succeeds.
             let previous_leaf = self.leaf_id.clone();
-            #[cfg(test)]
-            let entry_is_child = entry.type_ == "child_usage_attributed";
             self.push_index_inner(entry, false);
             let rewritten = self.rewrite();
-            #[cfg(test)]
-            let rewritten = rewritten.and_then(|()| {
-                if entry_is_child
-                    && super::child_usage_tests::FAIL_AFTER_CHILD_APPEND
-                        .with(|fault| fault.replace(false))
-                {
-                    anyhow::bail!("injected post-bootstrap pre-index error");
-                }
-                Ok(())
-            });
             if let Err(error) = rewritten {
                 self.unindex_last();
                 self.set_leaf(previous_leaf);

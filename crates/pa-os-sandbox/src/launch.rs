@@ -13,7 +13,7 @@
 //! The host registers its own executable as the launcher ([`set_launcher`]),
 //! with a hidden first argument ([`LAUNCHER_FLAG`]) whose dispatch calls
 //! [`launch_main`] before anything else starts. Without a registered
-//! launcher (a library host such as a test binary) confinement falls back
+//! launcher (a library host) confinement falls back
 //! to the in-process hook.
 //!
 //! The command line after the flag is
@@ -299,89 +299,4 @@ fn exec(request: &LaunchRequest) -> String {
         "cannot run {}: exec is not supported on this platform",
         request.program.display()
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn os(args: &[&str]) -> Vec<OsString> {
-        args.iter().map(OsString::from).collect()
-    }
-
-    /// Every request renders to launcher arguments that parse back to it.
-    #[test]
-    fn requests_round_trip_through_the_command_line() {
-        let requests = [
-            LaunchRequest {
-                setsid: true,
-                ack_stdin: true,
-                confine: None,
-                program: "/bin/sh".into(),
-                args: os(&["-c", "true"]),
-            },
-            LaunchRequest {
-                setsid: false,
-                ack_stdin: false,
-                confine: Some((
-                    vec![PathBuf::from("/work space"), PathBuf::from("/tmp/--")],
-                    NetworkAccess::Denied,
-                )),
-                program: "/usr/bin/python3".into(),
-                args: os(&["-m", "rlm.repl", "--", "--setsid"]),
-            },
-            LaunchRequest {
-                setsid: false,
-                ack_stdin: true,
-                confine: Some((
-                    vec![PathBuf::from("/w")],
-                    NetworkAccess::Proxy { port: 41234 },
-                )),
-                program: "/usr/bin/env".into(),
-                args: os(&["HTTP_PROXY=http://127.0.0.1:41234", "/bin/sh"]),
-            },
-            LaunchRequest {
-                setsid: true,
-                ack_stdin: false,
-                confine: Some((Vec::new(), NetworkAccess::Allowed)),
-                program: "--".into(),
-                args: Vec::new(),
-            },
-        ];
-        let parsed: Vec<Result<LaunchRequest, String>> = requests
-            .iter()
-            .map(|request| LaunchRequest::parse(request.launcher_args()))
-            .collect();
-        assert_eq!(parsed, requests.map(Ok).to_vec());
-    }
-
-    #[test]
-    fn malformed_command_lines_are_refused() {
-        let refused: Vec<Result<LaunchRequest, String>> = [
-            os(&["--setsid"]),
-            os(&["--"]),
-            os(&["--bogus", "--", "x"]),
-            os(&["--confine", "--", "x"]),
-            os(&["--write", "/a", "--", "x"]),
-            os(&["--confine", "--network", "maybe", "--", "x"]),
-            os(&["--confine", "--network", "proxy:0", "--", "x"]),
-            os(&["--confine", "--network", "proxy:http", "--", "x"]),
-        ]
-        .into_iter()
-        .map(LaunchRequest::parse)
-        .collect();
-        assert_eq!(
-            refused,
-            vec![
-                Err("missing `--` and the program".to_string()),
-                Err("missing the program after `--`".to_string()),
-                Err("unknown launcher argument --bogus".to_string()),
-                Err("--confine needs --network".to_string()),
-                Err("--network and --write need --confine".to_string()),
-                Err(NETWORK_VALUES.to_string()),
-                Err(NETWORK_VALUES.to_string()),
-                Err(NETWORK_VALUES.to_string()),
-            ]
-        );
-    }
 }

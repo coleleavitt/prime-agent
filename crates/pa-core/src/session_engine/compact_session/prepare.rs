@@ -1,16 +1,7 @@
 //! Compact-session preparation: the skip guards, the prior-compaction
-//! boundary and previous-summary anchors, the cut resolution, and the
-//! session-cut test seam.
+//! boundary and previous-summary anchors, and the cut resolution.
 use super::recent_state_anchor::extract_recent_state_anchor;
-use super::{
-    AgentMessage,
-    CutPointResult,
-    FileEntry,
-    SessionManager,
-    context_tokens,
-    find_cut_point,
-    message_from_entry,
-};
+use super::{AgentMessage, CutPointResult, FileEntry, find_cut_point, message_from_entry};
 
 /// Why a compaction cannot prepare: `/compact` raises the message,
 /// the kernel `compact.run` host request returns the short reason.
@@ -122,14 +113,4 @@ pub fn prepare_compaction(
         previous_summary,
         recent_state_anchor,
     })
-}
-
-/// The cut computed for a session (test seam for decision verification).
-#[must_use]
-pub fn compute_cut(session: &SessionManager, keep_recent_tokens: u64) -> (CutPointResult, u64) {
-    let entries = session.retained_entries();
-    let start = usize::from(matches!(entries.first(), Some(FileEntry::Header { .. })));
-    let cut = find_cut_point(entries, start, entries.len(), keep_recent_tokens);
-    let tokens = context_tokens(entries, session.get_leaf_id());
-    (cut, tokens)
 }

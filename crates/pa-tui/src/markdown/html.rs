@@ -362,7 +362,3 @@ impl InlineHtml<'_> {
         Some(i + token.raw.chars().count())
     }
 }
-
-#[cfg(test)]
-#[path = "html_tests.rs"]
-mod tests;

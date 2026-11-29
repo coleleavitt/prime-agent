@@ -188,8 +188,6 @@ impl SessionFile {
     /// The ancestor of `position` at chain depth `depth` (at most the position's own depth).
     pub(super) fn ancestor_at(&self, mut position: usize, depth: usize) -> usize {
         while self.chain[position].depth > depth {
-            #[cfg(test)]
-            super::view::CHAIN_STEPS.with(|steps| steps.set(steps.get() + 1));
             let link = self.chain[position];
             position = if self.chain[link.jump].depth >= depth {
                 link.jump

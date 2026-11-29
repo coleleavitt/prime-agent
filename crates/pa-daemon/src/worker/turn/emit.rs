@@ -18,7 +18,7 @@ use super::super::{
     SessionCore,
     TurnSettle,
 };
-use crate::engine::SessionEngine;
+use crate::agent_engine::AgentSessionEngine;
 use crate::protocol::{DaemonOutbound, create_daemon_event_meta};
 use crate::types::SessionActionSnapshot;
 
@@ -51,7 +51,7 @@ pub(super) struct TurnSignals {
 /// The turn's shared handles.
 pub(super) struct EmitContext {
     pub(super) core: Arc<Mutex<SessionCore>>,
-    pub(super) engine: Arc<dyn SessionEngine>,
+    pub(super) engine: Arc<AgentSessionEngine>,
     pub(super) events: Arc<EventPump>,
     /// `message_update` frames park in a single slot; other frames go
     /// out direct, flushing the parked update first (wire order matches

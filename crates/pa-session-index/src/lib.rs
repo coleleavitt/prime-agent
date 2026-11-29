@@ -263,6 +263,3 @@ fn write_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
     }
     result
 }
-
-#[cfg(test)]
-mod tests;

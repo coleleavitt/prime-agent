@@ -1,7 +1,11 @@
 //! The engine wire types: the prompt records, the event stream shape, the
 //! goal-continuation + bash-notice plumbing, the RLM session identity, and
 //! the compaction/branch-summary/side-question records.
-use super::{Arc, SideQuestionTurn, Value, json, json_round_trip};
+use std::sync::Arc;
+
+use pa_core::session_engine::provider_adapter::json_round_trip;
+use pa_core::session_engine::side_question::SideQuestionTurn;
+use serde_json::{Value, json};
 
 /// One user prompt accepted by the engine.
 #[derive(Debug, Clone)]
@@ -278,9 +282,6 @@ pub struct RlmSessionIdentity {
     pub session_id: Option<String>,
     pub session_file: Option<String>,
     pub thinking: Option<String>,
-    /// Verification seam: children of this session spawn with a scripted
-    /// engine file. Product sessions carry `None`.
-    pub child_script: Option<String>,
     /// The session's semantic-edge spawn origin (TS
     /// `semanticParentSessionId` + `semanticSpawnedByRequestId`, carried
     /// by a subagent create): `Some` only for a create whose runtime
@@ -336,8 +337,8 @@ pub struct CompactionRun {
     pub result: Value,
     /// Usage billed by the summarizer call(s), for the persisted entry.
     pub usage: Option<Value>,
-    /// The full durable `compaction` record; null for scripted engines
-    /// (a test seam with no real entry).
+    /// The full durable `compaction` record; null for a skipped
+    /// compaction (it has no real entry).
     pub entry: Value,
     /// The post-compaction `ipython_state` notice (`role: "custom"`) when
     /// the engine's kernel was running.
@@ -470,8 +471,6 @@ pub enum SideUxOutcome {
     Nothing,
     /// The behavior's setting is off.
     Disabled,
-    /// This engine has no model behind it (a scripted session).
-    Unsupported,
     /// The model call failed; the user-facing error.
     Failed(String),
     /// A per-turn `MemoryExtract` applied a refinement; the serialized

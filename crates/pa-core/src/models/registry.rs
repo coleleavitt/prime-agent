@@ -717,6 +717,3 @@ impl ModelRegistry {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

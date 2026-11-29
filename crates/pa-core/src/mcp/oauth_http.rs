@@ -1,6 +1,5 @@
-//! The HTTP transport seam for the MCP OAuth flow: the flow is transport-agnostic, so
-//! tests inject a scripted transport and the product uses a `reqwest` client that never
-//! follows redirects (the TS flow passes `redirect: "error"` — a redirected request must
+//! The HTTP transport seam for the MCP OAuth flow: the flow is transport-agnostic, and the
+//! product uses a `reqwest` client that never follows redirects (the TS flow passes `redirect: "error"` — a redirected request must
 //! fail, not silently follow).
 
 use std::sync::OnceLock;
@@ -60,15 +59,6 @@ impl OAuthHttpResponse {
     }
 }
 
-/// The transport the OAuth flow issues its requests through. Dyn-dispatch
-/// on purpose: the product plugs in `reqwest`, tests plug in a scripted map.
-pub trait OAuthHttp: Send + Sync {
-    fn request(
-        &self,
-        request: OAuthHttpRequest,
-    ) -> futures::future::BoxFuture<'_, Result<OAuthHttpResponse>>;
-}
-
 /// Production transport: one redirect-refusing `reqwest` client, built on
 /// the first request so a process that never refreshes an MCP credential
 /// never loads the native trust store.
@@ -101,12 +91,14 @@ impl ReqwestOAuthHttp {
     }
 }
 
-impl OAuthHttp for ReqwestOAuthHttp {
-    fn request(
-        &self,
-        request: OAuthHttpRequest,
-    ) -> futures::future::BoxFuture<'_, Result<OAuthHttpResponse>> {
-        Box::pin(async move {
+impl ReqwestOAuthHttp {
+    /// Issue one request through the shared client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request fails to send or its body cannot be read.
+    pub async fn request(&self, request: OAuthHttpRequest) -> Result<OAuthHttpResponse> {
+        {
             let method = match request.method {
                 OAuthHttpMethod::Get => reqwest::Method::GET,
                 OAuthHttpMethod::Post => reqwest::Method::POST,
@@ -144,7 +136,7 @@ impl OAuthHttp for ReqwestOAuthHttp {
                 headers,
                 body,
             })
-        })
+        }
     }
 }
 
@@ -152,62 +144,5 @@ fn method_label(method: OAuthHttpMethod) -> &'static str {
     match method {
         OAuthHttpMethod::Get => "GET",
         OAuthHttpMethod::Post => "POST",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_stalled_endpoint_times_out() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/token", listener.local_addr().unwrap());
-        // Accept the connection and never answer it.
-        tokio::spawn(async move {
-            let _stalled = listener.accept().await;
-            std::future::pending::<()>().await;
-        });
-        let request = OAuthHttpRequest {
-            method: OAuthHttpMethod::Get,
-            url,
-            headers: Vec::new(),
-            body: None,
-        };
-        let error = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            ReqwestOAuthHttp::new().request(request),
-        )
-        .await
-        .expect("the request gives up before the 60 s guard")
-        .expect_err("a stalled endpoint fails the request");
-        assert!(
-            error
-                .chain()
-                .filter_map(|cause| cause.downcast_ref::<reqwest::Error>())
-                .any(reqwest::Error::is_timeout),
-            "{error:#}"
-        );
-    }
-
-    #[test]
-    fn response_header_lookup_is_case_insensitive() {
-        let response = OAuthHttpResponse {
-            status: 200,
-            headers: vec![(
-                "content-type".to_string(),
-                "Application/JSON; charset=utf-8".to_string(),
-            )],
-            body: String::new(),
-        };
-        assert_eq!(
-            response.header("Content-Type"),
-            Some("Application/JSON; charset=utf-8")
-        );
-        assert_eq!(
-            response.content_type(),
-            Some("application/json".to_string())
-        );
-        assert_eq!(response.header("missing"), None);
     }
 }

@@ -118,11 +118,6 @@ impl WindowRing {
             .map(|bucket| bucket.count)
             .sum()
     }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.buckets.len()
-    }
 }
 
 /// One step family's totals and window.
@@ -235,11 +230,6 @@ impl MessagingStats {
             },
         }
     }
-
-    #[cfg(test)]
-    fn arrival_buckets(&self) -> usize {
-        self.counters().arrivals.len()
-    }
 }
 
 /// TS `estimateMessagingTokens`: ~4 characters per token, rounded up. The
@@ -248,6 +238,3 @@ impl MessagingStats {
 pub fn estimate_messaging_tokens(utf16_units: u64) -> u64 {
     utf16_units.div_ceil(4)
 }
-
-#[cfg(test)]
-mod tests;

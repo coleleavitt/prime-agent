@@ -3,7 +3,6 @@
 pub mod anthropic;
 pub mod azure_openai_responses;
 pub mod bedrock;
-pub mod faux;
 pub mod google;
 pub mod google_shared;
 pub mod google_stream;
@@ -19,8 +18,3 @@ mod opencode_headers;
 pub mod simple_options;
 mod stream_end;
 pub mod transform_messages;
-
-#[cfg(test)]
-mod json_content_type_tests;
-#[cfg(test)]
-mod stream_stall_tests;

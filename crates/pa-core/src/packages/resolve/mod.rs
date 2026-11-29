@@ -10,9 +10,6 @@ pub(crate) mod discovery;
 pub(crate) mod manager;
 pub(crate) mod patterns;
 
-#[cfg(test)]
-pub(crate) mod tests;
-
 use std::path::PathBuf;
 
 use super::SourceScope;

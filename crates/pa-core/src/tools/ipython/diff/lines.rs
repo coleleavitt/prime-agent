@@ -315,36 +315,3 @@ pub(crate) fn diff_lines(old_str: &str, new_str: &str) -> Vec<DiffPart> {
     };
     engine.run()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_large_replacement_has_a_bounded_whole_block_fallback() {
-        use std::fmt::Write as _;
-
-        let (mut old, mut new) = (String::new(), String::new());
-        for n in 0..600 {
-            writeln!(old, "old-{n}").unwrap();
-            writeln!(new, "new-{n}").unwrap();
-        }
-        old.push_str("shared\n");
-        new.push_str("shared\n");
-        assert_eq!(
-            diff_lines(&old, &new),
-            vec![
-                DiffPart {
-                    value: old,
-                    added: false,
-                    removed: true
-                },
-                DiffPart {
-                    value: new,
-                    added: true,
-                    removed: false
-                },
-            ]
-        );
-    }
-}

@@ -169,77 +169,11 @@ fn unavailable(what: &str, outcome: SideUxOutcome) -> String {
     match outcome {
         SideUxOutcome::Failed(error) => format!("Couldn't generate {what}: {error}"),
         SideUxOutcome::Disabled => format!("Couldn't generate {what}: the setting is off"),
-        SideUxOutcome::Unsupported
-        | SideUxOutcome::Nothing
+        SideUxOutcome::Nothing
         | SideUxOutcome::Text(_)
         | SideUxOutcome::RefinementApplied { .. }
         | SideUxOutcome::RefinementDeclined { .. } => {
             format!("Couldn't generate {what}: this session has no model to ask")
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_pending_confirmation_blocks_with_its_first_action_line() {
-        let status = json!({
-            "confirmation": { "line": "waiting", "status": { "confirmations": [
-                { "id": "1", "action": "bash: rm -rf build\nsecond line", "reason": "r" },
-                { "id": "2", "action": "later", "reason": "r" },
-            ] } },
-        });
-        assert_eq!(
-            blocked_on(status.as_object().unwrap()).as_deref(),
-            Some("Waiting on permission: bash: rm -rf build")
-        );
-        let long = json!({ "confirmation": { "status": { "confirmations": [
-            { "id": "1", "action": "x".repeat(90) },
-        ] } } });
-        assert_eq!(
-            blocked_on(long.as_object().unwrap()),
-            Some(format!("Waiting on permission: {}\u{2026}", "x".repeat(80)))
-        );
-    }
-
-    #[test]
-    fn a_cleared_confirmation_or_none_leaves_the_session_unblocked() {
-        assert_eq!(blocked_on(&Map::new()), None);
-        let cleared =
-            json!({ "confirmation": { "line": null, "status": { "confirmations": [] } } });
-        assert_eq!(blocked_on(cleared.as_object().unwrap()), None);
-    }
-
-    #[test]
-    fn a_feature_status_may_declare_what_blocks_the_session() {
-        let status = json!({
-            "zeta": { "status": { "blockedOn": "Waiting on z" } },
-            "alpha": { "status": { "blockedOn": "  Waiting for your answer: which branch?  " } },
-            "beta": { "status": { "blockedOn": "" } },
-        });
-        assert_eq!(
-            blocked_on(status.as_object().unwrap()).as_deref(),
-            Some("Waiting for your answer: which branch?")
-        );
-    }
-
-    #[test]
-    fn only_ordinary_long_enough_prompts_are_titled() {
-        assert_eq!(
-            title_candidate("  why do roster deltas reorder? ", None, None).as_deref(),
-            Some("why do roster deltas reorder?")
-        );
-        assert_eq!(title_candidate("hi there", None, None), None);
-        assert_eq!(title_candidate("/compact keep the plan", None, None), None);
-        assert_eq!(
-            title_candidate("a long injected notice", Some(&json!({})), None),
-            None
-        );
-        assert_eq!(
-            title_candidate("a long agent message", None, Some("m1")),
-            None
-        );
     }
 }

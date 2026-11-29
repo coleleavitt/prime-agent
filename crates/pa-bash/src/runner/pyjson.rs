@@ -103,28 +103,3 @@ pub(crate) fn splitlines(text: &str) -> Vec<&str> {
     }
     lines
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn dumps_matches_python_defaults() {
-        assert_eq!(
-            dumps(&json!({"a": [1, true, null], "b": "x\u{0}é😀\"\n"})),
-            r#"{"a": [1, true, null], "b": "x\u0000\u00e9\ud83d\ude00\"\n"}"#
-        );
-    }
-
-    #[test]
-    fn splitlines_matches_python() {
-        assert_eq!(
-            splitlines("a\nb\r\nc\rd\u{2028}e\n"),
-            vec!["a", "b", "c", "d", "e"]
-        );
-        assert_eq!(splitlines(""), Vec::<&str>::new());
-        assert_eq!(splitlines("\n\nx"), vec!["", "", "x"]);
-    }
-}

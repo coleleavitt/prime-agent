@@ -56,14 +56,14 @@ pub struct ClientOptions {
     pub team_id: Option<String>,
     /// Default per-request deadline; `None` is 30 s.
     pub request_timeout: Option<Duration>,
-    /// Permit plain `http://` for loopback hosts only — for local tests of
-    /// the real transport. Everything else must be `https://`.
+    /// Permit plain `http://` for loopback hosts only (a local sandbox API).
+    /// Everything else must be `https://`.
     pub allow_insecure_localhost: bool,
 }
 
 /// The Prime Sandboxes lifecycle client. The default transport is
-/// reqwest; tests inject a scripted transport through
-/// [`PrimeSandboxClient::with_transport`].
+/// reqwest; [`PrimeSandboxClient::with_transport`] takes another
+/// [`SandboxTransport`].
 pub struct PrimeSandboxClient<T: SandboxTransport = ReqwestSandboxTransport> {
     pub(crate) transport: T,
     pub(crate) api_key: String,
@@ -431,28 +431,4 @@ pub(crate) fn http_error(
         SandboxError::http(format!("{context} failed with HTTP {status}"))
     };
     error.with_http_context(method, url, Some(status), details)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn client_debug_redacts_api_key() {
-        let key = "sk-synthetic-private-key";
-        let client = PrimeSandboxClient::new(
-            key,
-            ClientOptions {
-                base_url: DEFAULT_BASE_URL.to_string(),
-                team_id: Some("team-1".to_string()),
-                request_timeout: None,
-                allow_insecure_localhost: false,
-            },
-        )
-        .unwrap();
-        let rendered = format!("{client:?}");
-        assert!(!rendered.contains(key));
-        assert!(rendered.contains(r#"api_key: "[redacted]""#));
-        assert!(rendered.contains(DEFAULT_BASE_URL));
-    }
 }

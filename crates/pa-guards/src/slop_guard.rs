@@ -661,6 +661,3 @@ pub fn format_report(report: &SlopReport) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

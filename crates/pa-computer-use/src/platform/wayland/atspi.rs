@@ -1,4 +1,4 @@
-//! AT-SPI observation, focus and element operations, over an accessible-graph seam.
+//! AT-SPI observation, focus and element operations, over the accessibility bus.
 //!
 //! The application is found on the accessibility bus by the niri window's
 //! pid, the window's frame by its title. Element positions are
@@ -9,6 +9,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::bus::{BusAtSpi, BusNode};
 use super::niri::WindowRecord;
 use crate::element::{Element, MAX_ACTIONS, MAX_DEPTH, MAX_ELEMENTS, cap};
 use crate::pyfmt::repr_float;
@@ -27,49 +28,6 @@ pub(crate) struct States {
     pub editable: bool,
 }
 
-/// The accessibility bus as the backend reads it. Every call maps a D-Bus
-/// or toolkit failure to "unreadable" (`None`, or `Err` with its text).
-pub(crate) trait AtSpi: Send + Sync {
-    /// One live accessible object.
-    type Node: Clone + PartialEq + Send + Sync + 'static;
-
-    /// Whether the bus can be used at all; `Err` names the fix.
-    fn available(&self) -> Result<(), String>;
-    /// The desktop's children (the applications); `None` when the desktop
-    /// does not answer.
-    fn applications(&self) -> Option<Vec<Self::Node>>;
-    fn process_id(&self, node: &Self::Node) -> Option<i64>;
-    fn child_count(&self, node: &Self::Node) -> Option<usize>;
-    fn child(&self, node: &Self::Node, index: usize) -> Option<Self::Node>;
-    fn states(&self, node: &Self::Node) -> Option<States>;
-    /// Whether the node's role is `ROLE_PASSWORD_TEXT`; `None` when unreadable.
-    fn is_password(&self, node: &Self::Node) -> Option<bool>;
-    fn role_name(&self, node: &Self::Node) -> Option<String>;
-    fn name(&self, node: &Self::Node) -> Option<String>;
-    fn description(&self, node: &Self::Node) -> Option<String>;
-    /// Whether the node exposes the Text interface.
-    fn has_text(&self, node: &Self::Node) -> bool;
-    fn character_count(&self, node: &Self::Node) -> Option<i64>;
-    /// `[start, end)` in characters.
-    fn text(&self, node: &Self::Node, start: i64, end: i64) -> Option<String>;
-    /// The Value interface's current value, when exposed and readable.
-    fn current_value(&self, node: &Self::Node) -> Option<f64>;
-    /// The Action interface's action count; `None` without the interface.
-    fn action_count(&self, node: &Self::Node) -> Option<usize>;
-    fn action_name(&self, node: &Self::Node, index: usize) -> Option<String>;
-    fn do_action(&self, node: &Self::Node, index: usize) -> Result<bool, String>;
-    /// The WINDOW-relative extents (x, y, width, height).
-    fn extents(&self, node: &Self::Node) -> Option<(i32, i32, i32, i32)>;
-    /// Component.GrabFocus; `None` when not exposed or it failed.
-    fn grab_focus(&self, node: &Self::Node) -> Option<bool>;
-    /// Whether the node exposes the `EditableText` interface.
-    fn has_editable_text(&self, node: &Self::Node) -> bool;
-    fn set_text_contents(&self, node: &Self::Node, value: &str) -> Result<bool, String>;
-    fn selection_count(&self, node: &Self::Node) -> Option<i64>;
-    fn set_selection(&self, node: &Self::Node, start: i64, end: i64) -> Result<bool, String>;
-    fn add_selection(&self, node: &Self::Node, start: i64, end: i64) -> Result<bool, String>;
-}
-
 const MAX_TEXT_READ: i64 = 2000;
 const FINGERPRINT_VALUE_CHARS: usize = 200;
 
@@ -82,28 +40,28 @@ pub(crate) struct Walk<N> {
 }
 
 /// The accessible-graph logic over one bus.
-pub(crate) struct Accessibility<A: AtSpi> {
-    pub(crate) bus: A,
+pub(crate) struct Accessibility {
+    pub(crate) bus: BusAtSpi,
 }
 
-impl<A: AtSpi> Accessibility<A> {
+impl Accessibility {
     fn showing(states: Option<States>) -> bool {
         states.is_none_or(|states| states.showing)
     }
 
     /// The node's children, skipping unreadable ones.
-    pub(crate) fn children(&self, node: &A::Node) -> Vec<A::Node> {
+    pub(crate) fn children(&self, node: &BusNode) -> Vec<BusNode> {
         (0..self.bus.child_count(node).unwrap_or(0))
             .filter_map(|index| self.bus.child(node, index))
             .collect()
     }
 
-    fn focused(&self, node: &A::Node) -> bool {
+    fn focused(&self, node: &BusNode) -> bool {
         self.bus.states(node).is_some_and(|states| states.focused)
     }
 
     /// The application owned by `pid` on the bus.
-    pub(crate) fn application(&self, pid: Option<i64>) -> Option<A::Node> {
+    pub(crate) fn application(&self, pid: Option<i64>) -> Option<BusNode> {
         self.bus
             .applications()?
             .into_iter()
@@ -113,7 +71,7 @@ impl<A: AtSpi> Accessibility<A> {
     /// The app's top-level accessible that is the niri window: the frame
     /// named like the window (the active one among several); without a
     /// name match, the active frame of a focused window, or an app's only frame.
-    pub(crate) fn frame(&self, app: &A::Node, window: &WindowRecord) -> Option<A::Node> {
+    pub(crate) fn frame(&self, app: &BusNode, window: &WindowRecord) -> Option<BusNode> {
         let frames = self.children(app);
         if frames.is_empty() {
             return None;
@@ -122,11 +80,11 @@ impl<A: AtSpi> Accessibility<A> {
             .get("title")
             .and_then(serde_json::Value::as_str)
             .filter(|title| !title.is_empty());
-        let named: Vec<&A::Node> = frames
+        let named: Vec<&BusNode> = frames
             .iter()
             .filter(|frame| title.is_some() && self.bus.name(frame).as_deref() == title)
             .collect();
-        let active: Vec<&A::Node> = frames
+        let active: Vec<&BusNode> = frames
             .iter()
             .filter(|frame| self.bus.states(frame).is_some_and(|states| states.active))
             .collect();
@@ -157,7 +115,7 @@ impl<A: AtSpi> Accessibility<A> {
 
     /// The node's text through the Text interface (the first 2000
     /// characters), `""` when empty, `None` without the interface.
-    fn text_value(&self, node: &A::Node) -> Option<String> {
+    fn text_value(&self, node: &BusNode) -> Option<String> {
         if !self.bus.has_text(node) {
             return None;
         }
@@ -169,7 +127,7 @@ impl<A: AtSpi> Accessibility<A> {
     }
 
     /// One accessible in the element contract.
-    pub(crate) fn describe(&self, node: &A::Node) -> Element {
+    pub(crate) fn describe(&self, node: &BusNode) -> Element {
         let secure = self.bus.is_password(node);
         let role = if secure == Some(true) {
             Some(ATSPI_SECURE_ROLE.to_string())
@@ -213,7 +171,7 @@ impl<A: AtSpi> Accessibility<A> {
     /// Walk the frame's showing descendants depth-first within the element,
     /// depth and time bounds. Hidden elements (closed menus, hidden tabs)
     /// are skipped with their subtrees.
-    pub(crate) fn walk(&self, frame: &A::Node, deadline: Instant) -> Walk<A::Node> {
+    pub(crate) fn walk(&self, frame: &BusNode, deadline: Instant) -> Walk<BusNode> {
         let mut walk = Walk {
             tree: Vec::new(),
             refs: Vec::new(),
@@ -228,10 +186,10 @@ impl<A: AtSpi> Accessibility<A> {
 
     fn walk_into(
         &self,
-        parent: &A::Node,
+        parent: &BusNode,
         depth: usize,
         siblings: &mut Vec<Element>,
-        walk: &mut Walk<A::Node>,
+        walk: &mut Walk<BusNode>,
         deadline: Instant,
     ) {
         for child in self.children(parent) {
@@ -259,8 +217,8 @@ impl<A: AtSpi> Accessibility<A> {
 
     /// The frames focus can live in: the bound frame plus the app's active
     /// frames (dialogs).
-    pub(crate) fn focus_roots(&self, app: &A::Node, window: &WindowRecord) -> Vec<A::Node> {
-        let mut roots: Vec<A::Node> = self.frame(app, window).into_iter().collect();
+    pub(crate) fn focus_roots(&self, app: &BusNode, window: &WindowRecord) -> Vec<BusNode> {
+        let mut roots: Vec<BusNode> = self.frame(app, window).into_iter().collect();
         for candidate in self.children(app) {
             if !roots.contains(&candidate)
                 && self
@@ -278,10 +236,10 @@ impl<A: AtSpi> Accessibility<A> {
     /// `(element, complete)`, incomplete when a bound stopped the search.
     pub(crate) fn find_focused(
         &self,
-        roots: &[A::Node],
+        roots: &[BusNode],
         deadline: Instant,
-    ) -> (Option<A::Node>, bool) {
-        let mut stack: Vec<A::Node> = roots.iter().rev().cloned().collect();
+    ) -> (Option<BusNode>, bool) {
+        let mut stack: Vec<BusNode> = roots.iter().rev().cloned().collect();
         let mut seen = 0;
         while let Some(node) = stack.pop() {
             if seen >= MAX_ELEMENTS || Instant::now() > deadline {
@@ -303,7 +261,7 @@ impl<A: AtSpi> Accessibility<A> {
     }
 
     /// The live (role, name) as rendered; unreadable reads `(None, None)`.
-    pub(crate) fn live_fingerprint(&self, node: &A::Node) -> (Option<String>, Option<String>) {
+    pub(crate) fn live_fingerprint(&self, node: &BusNode) -> (Option<String>, Option<String>) {
         if self.bus.available().is_err() {
             return (None, None);
         }
@@ -322,7 +280,7 @@ impl<A: AtSpi> Accessibility<A> {
     /// element's role, name and (only when verifiably not secure) text head.
     pub(crate) fn focus_fingerprint(
         &self,
-        roots: &[A::Node],
+        roots: &[BusNode],
         budget: Duration,
     ) -> [Option<String>; 4] {
         let count = roots
@@ -348,7 +306,7 @@ impl<A: AtSpi> Accessibility<A> {
     }
 
     /// The element's full current text (the uncapped search source).
-    pub(crate) fn current_value(&self, node: &A::Node) -> Option<String> {
+    pub(crate) fn current_value(&self, node: &BusNode) -> Option<String> {
         if !self.bus.has_text(node) {
             return None;
         }
@@ -360,13 +318,13 @@ impl<A: AtSpi> Accessibility<A> {
     }
 
     /// Whether the node accepts text writes: `EditableText` plus `EDITABLE`.
-    pub(crate) fn is_settable(&self, node: &A::Node) -> bool {
+    pub(crate) fn is_settable(&self, node: &BusNode) -> bool {
         self.bus.has_editable_text(node)
             && self.bus.states(node).is_some_and(|states| states.editable)
     }
 
     /// Poll `STATE_FOCUSED` until it holds or `timeout` passes.
-    pub(crate) fn wait_focused(&self, node: &A::Node, timeout: Duration) -> bool {
+    pub(crate) fn wait_focused(&self, node: &BusNode, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
             if self.focused(node) {

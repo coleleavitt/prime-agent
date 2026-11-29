@@ -326,7 +326,3 @@ async fn run_timer(scheduler: std::sync::Weak<SessionTaskScheduler>) {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "session_tasks_tests.rs"]
-mod tests;

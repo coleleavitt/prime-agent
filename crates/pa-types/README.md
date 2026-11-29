@@ -53,8 +53,6 @@ Daemon wire mechanics shared by the serving side (pa-daemon) and clients (pa-tui
   surface stays owned in one place. Nothing here transports, journals,
   gates capability advertising, or spawns sessions: the gateway,
   executor, tunnel, and guest wiring belong to pa-daemon/pa-core.
-  TS-recorded golden corpus: `tests/golden/cloud_protocol/`
-  (regenerate with `tests/golden/cloud_protocol/harness.mjs`).
 
 - `daemon::update_flow`: the update-flow state machine's shared vocabulary:
   the coordinator FSM states + legal
@@ -62,7 +60,7 @@ Daemon wire mechanics shared by the serving side (pa-daemon) and clients (pa-tui
   `status.json` — TS status-file shape, `prepared/<id>/{roster,marker}.json`),
   the roster-snapshot projection (sessions/workers/subagents/heartbeats,
   durable session ids, heartbeat re-arm fields only), the timeout-budget
-  table with `PRIME_AGENT_UPDATE_*_MS` overrides, and the artifact path
+  table, and the artifact path
   layout under `<agent-dir>/update-restarts/`. Pure serde + pure data
   helpers; the FSM drivers and watchdogs are owned by pa-daemon/pa-cli. The
   prepare/commit wire commands (`prepare_update_restart`/`

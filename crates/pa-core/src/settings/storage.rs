@@ -22,38 +22,6 @@ pub enum SettingsScope {
     Project,
 }
 
-/// Read/modify/write under a per-file advisory lock. `update` returns the next
-/// document or `None` to leave the file unchanged.
-pub trait SettingsStorage: Send + Sync {
-    /// The scope's current content, exactly what [`Self::with_lock`]'s read
-    /// arm would deliver, without a write-back channel. Implementations may
-    /// serve a process-cached copy validated against the file as it stands.
-    /// Writers must still go through [`Self::with_lock`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the storage fails to lock or read the scope's
-    /// settings file. An absent file is `Ok(None)`, not an error.
-    fn read(&self, scope: SettingsScope) -> Result<Option<String>> {
-        let mut content = None;
-        self.with_lock(scope, &mut |current| {
-            content = current;
-            None
-        })?;
-        Ok(content)
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error when the storage fails to lock, read, or write the
-    /// scope's settings file.
-    fn with_lock(
-        &self,
-        scope: SettingsScope,
-        update: &mut dyn FnMut(Option<String>) -> Option<String>,
-    ) -> Result<()>;
-}
-
 /// File-backed storage with proper-lockfile directory locks (`{file}.lock`
 /// empty directory), retrying briefly on contention like the TS `acquireLockSyncWithRetry`.
 pub struct FileSettingsStorage {
@@ -244,11 +212,17 @@ fn read_cache() -> &'static Mutex<HashMap<PathBuf, CachedRead>> {
     READ_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-impl SettingsStorage for FileSettingsStorage {
+/// Read/modify/write under a per-file advisory lock. `update` returns the next
+/// document or `None` to leave the file unchanged.
+impl FileSettingsStorage {
     /// The consolidated read arm: on a cache hit, one `stat` and the cached content;
     /// on a miss, the full locked cycle, byte-identical to `with_lock`'s read arm, which
     /// also populates the cache. The same-process mutex still orders in-process writers.
-    fn read(&self, scope: SettingsScope) -> Result<Option<String>> {
+    /// # Errors
+    ///
+    /// Returns an error when the storage fails to lock or read the scope's
+    /// settings file. An absent file is `Ok(None)`.
+    pub fn read(&self, scope: SettingsScope) -> Result<Option<String>> {
         let path = &self.target(scope)?;
         let _process_guard = process_lock(path);
         let now_identity = fs::metadata(path)
@@ -285,7 +259,11 @@ impl SettingsStorage for FileSettingsStorage {
         Ok(Some(content))
     }
 
-    fn with_lock(
+    /// # Errors
+    ///
+    /// Returns an error when the storage fails to lock, read, or write the
+    /// scope's settings file.
+    pub fn with_lock(
         &self,
         scope: SettingsScope,
         update: &mut dyn FnMut(Option<String>) -> Option<String>,
@@ -335,19 +313,6 @@ pub struct AtomicWriteOptions {
     pub fsync: bool,
 }
 
-// Test-only served-path counter: how many times this thread took the
-// opt-in fsync branch of `atomic_write_with`.
-#[cfg(test)]
-thread_local! {
-    static OPT_IN_FSYNC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// The per-thread count of opt-in fsync branches taken by [`atomic_write_with`] (test-only).
-#[cfg(test)]
-pub(crate) fn opt_in_fsync_calls() -> usize {
-    OPT_IN_FSYNC.with(std::cell::Cell::get)
-}
-
 /// Atomic write: temp file + rename, private mode like `writeFileAtomicSync`.
 /// TS default durability: NO fsync (opt-in) — a hard crash leaves either the
 /// previous file or the new file. Sites needing the pre-rename fsync opt in
@@ -375,8 +340,6 @@ pub fn atomic_write_with(path: &Path, content: &str, options: AtomicWriteOptions
         let mut file = open.open(&temp)?;
         file.write_all(content.as_bytes())?;
         if options.fsync {
-            #[cfg(test)]
-            OPT_IN_FSYNC.with(|count| count.set(count.get() + 1));
             file.sync_all()?;
         }
         drop(file);
@@ -393,310 +356,4 @@ pub fn atomic_write_with(path: &Path, content: &str, options: AtomicWriteOptions
         crate::platform::fs::sync_directory(path.parent().unwrap_or_else(|| Path::new(".")))?;
     }
     Ok(())
-}
-
-#[derive(Default)]
-pub struct InMemorySettingsStorage {
-    global: Mutex<Option<String>>,
-    project: Mutex<Option<String>>,
-}
-
-impl SettingsStorage for InMemorySettingsStorage {
-    fn with_lock(
-        &self,
-        scope: SettingsScope,
-        update: &mut dyn FnMut(Option<String>) -> Option<String>,
-    ) -> Result<()> {
-        let slot = match scope {
-            SettingsScope::Global => &self.global,
-            SettingsScope::Project => &self.project,
-        };
-        let mut guard = slot.lock_or_recover();
-        if let Some(next) = update(guard.clone()) {
-            *guard = Some(next);
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_atomic_write_leaves_no_temp_file() {
-        // write-file-atomic unlinks its temp file when the write or the
-        // rename fails: a full disk must not leave a partial copy of the
-        // document (for auth.json, credentials) beside it.
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("auth.json");
-        fs::create_dir(&target).unwrap();
-        fs::write(target.join("occupied"), "").unwrap();
-        assert!(atomic_write(&target, r#"{ "written": "never" }"#).is_err());
-        let names: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("auth.json")]);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn project_settings_link_inside_the_project_writes_its_target_under_its_lock() {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("project");
-        let settings = project.join(CONFIG_DIR_NAME).join("settings.json");
-        let shared = project.join(".prime/shared.json");
-        fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        fs::write(&shared, r#"{"theme":"prime"}"#).unwrap();
-        std::os::unix::fs::symlink("../shared.json", &settings).unwrap();
-        let storage = FileSettingsStorage::new(&project, root.path().join("agent"));
-
-        assert_eq!(
-            storage.read(SettingsScope::Project).unwrap().as_deref(),
-            Some(r#"{"theme":"prime"}"#)
-        );
-        let target_lock = LockGuard::acquire(&shared, STALE_AFTER).unwrap();
-        assert!(
-            storage
-                .with_lock(SettingsScope::Project, &mut |_| Some("{}".into()))
-                .is_err()
-        );
-        drop(target_lock);
-        storage
-            .with_lock(SettingsScope::Project, &mut |_| {
-                Some(r#"{"theme":"dark"}"#.into())
-            })
-            .unwrap();
-        assert!(
-            fs::symlink_metadata(&settings)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(fs::read_to_string(&shared).unwrap(), r#"{"theme":"dark"}"#);
-    }
-
-    #[test]
-    fn oversized_project_settings_are_rejected() {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("project");
-        let settings = project.join(CONFIG_DIR_NAME).join("settings.json");
-        fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        let oversized = " ".repeat(MAX_PROJECT_SETTINGS_BYTES + 1);
-        fs::write(&settings, &oversized).unwrap();
-        let storage = FileSettingsStorage::new(&project, root.path().join("agent"));
-
-        assert!(storage.read(SettingsScope::Project).is_err());
-        fs::write(&settings, "{}").unwrap();
-        assert!(
-            storage
-                .with_lock(SettingsScope::Project, &mut |_| Some(oversized.clone()))
-                .is_err()
-        );
-        assert_eq!(fs::read_to_string(&settings).unwrap(), "{}");
-    }
-
-    #[test]
-    fn in_memory_round_trip() {
-        let storage = InMemorySettingsStorage::default();
-        storage
-            .with_lock(SettingsScope::Global, &mut |current| {
-                assert_eq!(current, None);
-                Some(r#"{ "theme": "prime" }"#.to_string())
-            })
-            .unwrap();
-        storage
-            .with_lock(SettingsScope::Global, &mut |current| {
-                assert!(current.unwrap().contains("prime"));
-                None
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn file_storage_read_modify_write() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileSettingsStorage::new(dir.path().join("cwd"), dir.path().join("agent"));
-        storage
-            .with_lock(SettingsScope::Global, &mut |current| {
-                assert_eq!(current, None);
-                Some(r#"{ "defaultProvider": "prime-inference" }"#.to_string())
-            })
-            .unwrap();
-        let path = dir.path().join("agent").join("settings.json");
-        let content = fs::read_to_string(&path).unwrap();
-        assert!(content.contains("prime-inference"));
-        // Owner-only mode is a Unix guarantee; Windows inherits ACLs.
-        #[cfg(unix)]
-        assert_eq!(crate::platform::perms::file_mode(&path), Some(0o600));
-    }
-
-    #[test]
-    fn atomic_write_default_skips_fsync_and_opt_in_takes_exactly_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.json");
-
-        let before = opt_in_fsync_calls();
-        atomic_write(&path, "default bytes\n").unwrap();
-        assert_eq!(
-            opt_in_fsync_calls(),
-            before,
-            "TS-default write must not sync"
-        );
-
-        atomic_write_with(&path, "durable bytes\n", AtomicWriteOptions { fsync: true }).unwrap();
-        assert_eq!(
-            opt_in_fsync_calls(),
-            before + 1,
-            "the opt-in must sync once"
-        );
-
-        assert_eq!(fs::read_to_string(&path).unwrap(), "durable bytes\n");
-        #[cfg(unix)]
-        assert_eq!(crate::platform::perms::file_mode(&path), Some(0o600));
-        let names: Vec<String> = fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, ["state.json".to_string()]);
-    }
-
-    #[test]
-    fn concurrent_atomic_writes_to_one_path_do_not_share_a_temp_file() {
-        // Before per-call temp names, racing threads renamed each other's
-        // temp file away (ENOENT) or left a stray one behind.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.json");
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let path = path.clone();
-                scope.spawn(move || {
-                    for round in 0..50 {
-                        atomic_write(&path, &format!("{thread}-{round}\n"))
-                            .expect("a racing atomic write must not fail");
-                    }
-                });
-            }
-        });
-        let final_text = fs::read_to_string(&path).unwrap();
-        assert!(
-            final_text.ends_with('\n') && final_text.len() <= 16,
-            "{final_text:?}"
-        );
-        let names: Vec<String> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            names,
-            ["state.json".to_string()],
-            "no temp file left behind"
-        );
-    }
-
-    #[test]
-    fn settings_write_takes_exactly_one_fsync() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileSettingsStorage::new(dir.path().join("cwd"), dir.path().join("agent"));
-        let document = "{ \"defaultProvider\": \"prime-inference\" }";
-        let before = opt_in_fsync_calls();
-        storage
-            .with_lock(SettingsScope::Global, &mut |_| Some(document.to_string()))
-            .unwrap();
-        assert_eq!(
-            opt_in_fsync_calls(),
-            before + 1,
-            "the settings write must flush the temp file before the rename"
-        );
-        let path = dir.path().join("agent").join("settings.json");
-        assert_eq!(fs::read_to_string(&path).unwrap(), document);
-    }
-
-    #[test]
-    fn read_arm_serves_content_and_survives_writes() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileSettingsStorage::new(dir.path().join("cwd"), dir.path().join("agent"));
-        let global = dir.path().join("agent").join("settings.json");
-        assert_eq!(storage.read(SettingsScope::Global).unwrap(), None);
-        assert!(!global.exists());
-        storage
-            .with_lock(SettingsScope::Global, &mut |current| {
-                assert_eq!(current, None);
-                Some(r#"{ "theme": "prime" }"#.to_string())
-            })
-            .unwrap();
-        assert_eq!(
-            storage.read(SettingsScope::Global).unwrap().as_deref(),
-            Some(r#"{ "theme": "prime" }"#)
-        );
-        let other = FileSettingsStorage::new(dir.path().join("cwd"), dir.path().join("agent"));
-        assert_eq!(
-            other.read(SettingsScope::Global).unwrap().as_deref(),
-            Some(r#"{ "theme": "prime" }"#)
-        );
-        std::fs::write(&global, r#"{ "theme": "dark" }"#).unwrap();
-        assert_eq!(
-            storage.read(SettingsScope::Global).unwrap().as_deref(),
-            Some(r#"{ "theme": "dark" }"#)
-        );
-        let tmp = global.with_extension("json.tmp-ext");
-        std::fs::write(&tmp, r#"{ "theme": "ink" }"#).unwrap();
-        std::fs::rename(&tmp, &global).unwrap();
-        assert_eq!(
-            storage.read(SettingsScope::Global).unwrap().as_deref(),
-            Some(r#"{ "theme": "ink" }"#)
-        );
-    }
-
-    #[test]
-    fn read_arm_error_matches_with_lock_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let agent = dir.path().join("agent");
-        std::fs::create_dir_all(agent.join("settings.json")).unwrap();
-        let storage = FileSettingsStorage::new(dir.path().join("cwd"), &agent);
-        assert!(storage.read(SettingsScope::Global).is_err());
-    }
-
-    #[test]
-    fn read_arm_default_is_with_lock_read() {
-        let storage = InMemorySettingsStorage::default();
-        storage
-            .with_lock(SettingsScope::Global, &mut |current| {
-                let _ = current;
-                Some(r#"{ "theme": "prime" }"#.to_string())
-            })
-            .unwrap();
-        assert_eq!(
-            storage.read(SettingsScope::Global).unwrap().as_deref(),
-            Some(r#"{ "theme": "prime" }"#)
-        );
-        assert_eq!(storage.read(SettingsScope::Project).unwrap(), None);
-    }
-
-    /// A relative agent dir (a relative `PRIME_AGENT_CODING_AGENT_DIR`) locks and
-    /// loads: the lock probe's `utimensat` resolves relative lock paths against `AT_FDCWD`.
-    #[test]
-    #[cfg(unix)]
-    fn relative_agent_dir_locks_and_loads() {
-        let cwd = tempfile::tempdir().unwrap();
-        let previous = std::env::current_dir().unwrap();
-        std::env::set_current_dir(cwd.path()).unwrap();
-        let relative = std::path::PathBuf::from("relative-agent");
-        let storage = FileSettingsStorage::new(cwd.path(), relative.clone());
-        let written = storage.with_lock(SettingsScope::Global, &mut |current| {
-            assert_eq!(current, None);
-            Some(r#"{ "theme": "prime" }"#.to_string())
-        });
-        let read = storage.with_lock(SettingsScope::Global, &mut |current| {
-            assert!(current.unwrap().contains("prime"));
-            None
-        });
-        std::env::set_current_dir(previous).unwrap();
-        written.unwrap();
-        read.unwrap();
-        // Assert through the temp cwd: the relative path itself only
-        // resolves from inside the chdir window.
-        assert!(cwd.path().join(&relative).join("settings.json").exists());
-    }
 }

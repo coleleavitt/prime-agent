@@ -19,6 +19,7 @@ use super::{
     json,
     oneshot,
 };
+use crate::agent_engine::AgentSessionEngine;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lane {
@@ -254,10 +255,7 @@ pub(crate) enum QueueCheckpoint {
 
 /// Clear a withdrawn run's note before publishing an idle, empty queue.
 /// Call while holding the core lock; summary readers take core then note too.
-pub(crate) fn clear_withdrawn_progress_note(
-    core: &SessionCore,
-    engine: &dyn crate::engine::SessionEngine,
-) {
+pub(crate) fn clear_withdrawn_progress_note(core: &SessionCore, engine: &AgentSessionEngine) {
     if !core.busy && core.steering.is_empty() && core.follow_up.is_empty() {
         engine.clear_progress_note();
     }
@@ -924,7 +922,7 @@ pub(crate) fn withdraw_factory_run_notice(
     core: &Arc<Mutex<SessionCore>>,
     run_id: &str,
     run_state: &str,
-    engine: Option<&dyn crate::engine::SessionEngine>,
+    engine: Option<&AgentSessionEngine>,
 ) -> bool {
     let stale = |item: &QueuedItem| {
         item.custom_message.as_ref().is_some_and(|row| {
@@ -961,7 +959,7 @@ pub(crate) fn withdraw_bash_completion_notice(
     recovery: &std::sync::Mutex<Option<WorkerRecoveryJournal>>,
     core: &Arc<Mutex<SessionCore>>,
     notice: &crate::engine::BashConsumedNotice,
-    engine: Option<&dyn crate::engine::SessionEngine>,
+    engine: Option<&AgentSessionEngine>,
 ) {
     let removed = {
         let mut core_guard = core.lock_or_recover();

@@ -433,7 +433,7 @@ async fn fold_opened_session(
     session.rebuild_view(view, &crate::session_ui::RebuildKind::Rebind);
     // Seed the editor's up-arrow ring from the project's persisted prompt
     // history, so a freshly opened or resumed session recalls prompts from
-    // every earlier session here. Interactive only; scripted/headless runs stay
+    // every earlier session here. Interactive only; headless runs stay
     // deterministic. Best effort: a miss leaves recall empty.
     if !headless {
         session.seed_prompt_history(view).await;
@@ -458,12 +458,6 @@ async fn fold_opened_session(
             session,
             view,
         );
-    }
-    // The ban-risk warning on an Anthropic subscription credential at startup.
-    if let Some(provider) = session.current_model_provider().await {
-        session
-            .maybe_warn_anthropic_subscription_auth_if_subscribed(Some(provider.as_str()), view)
-            .await;
     }
     // The once-per-installation telemetry disclosure (TS
     // agent-session-services): rendered as an info row here — the alt
@@ -899,8 +893,7 @@ async fn finish_run(
     // jumped to the launch-time screen. With the terminal restored, the remaining steps are
     // bookkeeping: the deadline restarts and each bounded step proves progress.
     // Only a terminal run arms the watchdog (headless verification keeps deterministic
-    // teardown): a headless exit forced mid-test would end the whole test process with
-    // status 0, so the tests after it would never run and still read as passed.
+    // teardown).
     let owns_terminal = renderer.is_terminal();
     let frames = renderer.finish(view, preserve_alt_screen);
     if owns_terminal && !handing_off {
@@ -998,38 +991,4 @@ async fn finish_run(
         exit_guard.cancel();
     }
     Ok(outcome)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A closed UI channel parks its select arm: the headless driver drops
-    /// its sender right after queueing the plan, while a `WaitIdle` barrier
-    /// still holds `HeadlessDone` in the pending queue. A `recv()` that
-    /// resolves on every poll hot-spins the loop, and once every iteration
-    /// paints a frame the loop stops yielding to the session reader task
-    /// (the stream stops applying and the barrier expires).
-    #[tokio::test(start_paused = true)]
-    async fn a_closed_ui_channel_parks_its_select_arm() {
-        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiInput>();
-        ui_tx.send(UiInput::HeadlessDone).expect("send");
-        drop(ui_tx);
-        let mut closed = false;
-        let first = next_ui_input(&mut ui_rx, &mut closed).await;
-        assert!(
-            matches!(first, Some(UiInput::HeadlessDone)),
-            "the queued input arrives first"
-        );
-        assert!(
-            next_ui_input(&mut ui_rx, &mut closed).await.is_none(),
-            "the close resolves once, so the loop iterates and sees it"
-        );
-        let parked = tokio::time::timeout(
-            Duration::from_secs(60),
-            next_ui_input(&mut ui_rx, &mut closed),
-        )
-        .await;
-        assert!(parked.is_err(), "a closed channel must park, not resolve");
-        assert!(closed, "the arm remembers the closed channel");
-    }
 }

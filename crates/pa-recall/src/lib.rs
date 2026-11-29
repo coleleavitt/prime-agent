@@ -26,15 +26,7 @@ pub use claims::{
     mentions_build_command,
     merge_recall_claims,
 };
-pub use feature::{
-    MarkOutcome,
-    MarkWriter,
-    RecallOptions,
-    SkipReason,
-    WORKSPACE_RECALL_ENV,
-    WorkspaceRecall,
-    is_workspace_recall_enabled,
-};
+pub use feature::{WORKSPACE_RECALL_ENV, WorkspaceRecall, is_workspace_recall_enabled};
 pub use git::{GitFailure, find_recall_repo, resolve_repo_root};
 pub use mark::{
     AbsentPresence,

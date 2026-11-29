@@ -170,24 +170,6 @@ The redesign keeps the dangers and drops the guessing:
 The OS sandbox (`pa-os-sandbox`) contains what runs; the guards are speed
 bumps for the dangers they name, not a sandbox.
 
-Tests: `prime-agent --prime-agent-bash-host` with
-`PA_TEST_BASH_HOST_ROOT=<dir>` is a test host that re-executes
-itself under the `read-only` OS sandbox with `<dir>` as its only writable
-directory and no network (and refuses every command where the sandbox cannot
-be enforced). The Python guard suites start their host this way
-(`prime-agent-runtime/test/guard_safety.py`), and a case that expects a
-refusal is only ever checked, never run.
-
-## Parity
-
-`tests/corpus/guards.jsonl` (+ `messages.json`) holds every input the Python
-guard suites fed the guards, judged by the Python guards in a neutral context
-(1618 inputs x 6 guards), captured before their deletion.
-`guards::corpus_tests` replays it on every test run: each verdict matches the
-Python one, or `tests/corpus/deltas.jsonl` records the difference with its
-category (no evidence, resolved, unset variable, not run, narrowed policy,
-new refusal).
-
 ## Parser choice
 
 The model keeps a hand-written parser. Re-evaluated for the redesign:

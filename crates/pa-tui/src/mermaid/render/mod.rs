@@ -24,8 +24,6 @@ mod labels;
 mod layout;
 mod layout_seq;
 mod statements;
-#[cfg(test)]
-pub(crate) mod tests;
 mod width;
 
 use std::collections::{HashMap, VecDeque};

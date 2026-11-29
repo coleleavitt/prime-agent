@@ -138,9 +138,8 @@ impl PackageManager {
             global_base_dir,
         );
 
-        if let Some(bundled_dir) = self.bundled_skills_dir()
-            && self.enable_builtin_skills()
-        {
+        if self.enable_builtin_skills() {
+            let bundled_dir = self.bundled_skills_dir();
             let builtin_metadata = PathMetadata {
                 source: MetadataSource::Builtin,
                 scope: super::super::SourceScope::User,

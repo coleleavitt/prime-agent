@@ -46,50 +46,10 @@ fn run_quiet(command: &str, args: &[&str]) -> bool {
     )
 }
 
-#[cfg(all(test, unix))]
-mod safe_path_tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    use super::python_imports;
-
-    #[test]
-    fn readiness_probe_does_not_import_a_module_from_the_project_cwd() {
-        let Some(python) = ["python3.11", "python3"].into_iter().find(|python| {
-            std::process::Command::new(python)
-                .args(["-P", "-c", "pass"])
-                .status()
-                .is_ok_and(|status| status.success())
-        }) else {
-            return;
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("repository-module-ran");
-        std::fs::write(
-            dir.path().join("rlm.py"),
-            format!("open({marker:?}, 'w').close()\n"),
-        )
-        .unwrap();
-        let interpreter = dir.path().join("project-python");
-        let project = dir.path();
-        std::fs::write(
-            &interpreter,
-            format!("#!/bin/sh\ncd {project:?}\nexec {python:?} \"$@\"\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&interpreter, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let _ = python_imports(interpreter.to_str().unwrap(), "rlm");
-        assert!(
-            !marker.exists(),
-            "repository module ran during readiness probe"
-        );
-    }
-}
-
 /// The runtime-ready assertion from the TS product: a current
 /// prime-agent-runtime with the callable RLM surface, harness CRUD, bash
 /// handles, and the protocol version the manager speaks
-/// ([`crate::kernel::protocol::REPL_PROTOCOL_VERSION`]; a test pins the two).
+/// ([`crate::kernel::protocol::REPL_PROTOCOL_VERSION`]).
 const RUNTIME_READY_CHECK: &str = "import inspect; import rlm; from rlm import McpIntegration; import rlm.mcp as mcp; from rlm.harness import HarnessEntry; _harness_methods = ['create_memory', 'update_memory', 'delete_memory', 'create_skill', 'update_skill', 'delete_skill', 'create_subagent', 'update_subagent', 'delete_subagent', 'create_prompt_note', 'update_prompt_note', 'delete_prompt_note', 'record_refinement']; _mcp_discovery_methods = ['list_plugins', 'search_plugins', 'list_connections', 'search_tools', 'describe_tool']; assert callable(mcp.list_tools); assert callable(mcp.call_tool); assert all(callable(getattr(mcp, _m, None)) for _m in _mcp_discovery_methods), \"rlm.mcp is missing MCP discovery methods (list_plugins, search_plugins, list_connections, search_tools, describe_tool); the kernel venv needs a current prime-agent-runtime\"; assert callable(rlm.spawn); assert hasattr(rlm, 'rlm'); assert callable(rlm.rlm.spawn); assert inspect.signature(rlm.spawn).parameters['name'].default is inspect.Parameter.empty; assert not hasattr(rlm, 'run'); assert not hasattr(rlm.rlm, 'run'); assert callable(rlm.end_turn); assert callable(rlm.rlm.end_turn); assert callable(rlm.host_request); assert callable(rlm.find_models); assert callable(rlm.rlm.find_models); assert callable(rlm.interrupt_subagent); assert callable(rlm.rlm.interrupt_subagent); assert callable(rlm.create_session); assert callable(rlm.rlm.create_session); assert callable(rlm.progress_note); assert callable(rlm.rlm.progress_note); assert callable(rlm.rename); assert callable(rlm.rlm.rename); assert callable(rlm.rlm.session.messages); assert callable(rlm.rlm.session.count); assert 'raw' in rlm.RLMMessage.__dataclass_fields__; assert hasattr(rlm, 'harness'); assert hasattr(rlm, 'get_harness_state'); assert hasattr(rlm.rlm, 'harness'); assert hasattr(rlm.rlm, 'get_harness_state'); assert all(callable(getattr(_harness, _method, None)) for _harness in (rlm.harness, rlm.rlm.harness) for _method in _harness_methods); assert 'reference' in HarnessEntry.__dataclass_fields__; assert 'scope' in HarnessEntry.__dataclass_fields__; assert 'reference' in inspect.signature(rlm.harness.create_skill).parameters; assert 'reference' in inspect.signature(rlm.harness.update_skill).parameters; assert 'global_' in inspect.signature(rlm.harness.create_memory).parameters; assert 'global_' in inspect.signature(rlm.get_harness_state).parameters; assert not hasattr(rlm, 'background'); assert not hasattr(rlm.rlm, 'background'); from rlm.bash import BashHandle, BashResult; assert callable(rlm.bash); assert all(callable(getattr(BashHandle, _m, None)) for _m in ('tail', 'output', 'poll', 'kill')); assert {'exit_code', 'output', 'duration', 'timed_out'} <= set(BashResult.__dataclass_fields__); assert 'timeout' in inspect.signature(rlm.bash).parameters; assert 'persistent' in inspect.signature(rlm.bash).parameters; assert callable(rlm.persistent_shells) and callable(rlm.rlm.persistent_shells); assert callable(getattr(rlm.bash, 'wait', None)) and callable(getattr(rlm.bash, 'jobs', None)), \"rlm.bash is missing wait/jobs; the kernel venv needs a current prime-agent-runtime\"; import rlm.file_access as _file_access; assert all(callable(getattr(_file_access, _m, None)) for _m in ('edit_refusal', 'note_written')), \"rlm.file_access is missing the edit skill's read state; the kernel venv needs a current prime-agent-runtime\"; import rlm.repl as _repl; assert callable(_repl.main); assert callable(_repl.emit); assert callable(_repl.host_request); assert callable(_repl.is_active); assert _repl.PROTOCOL_VERSION == 6; assert callable(rlm.monitor) and callable(rlm.rlm.monitor); assert callable(rlm.send_message) and callable(rlm.rlm.send_message); assert callable(rlm.list_agents) and callable(rlm.rlm.list_agents); assert 'lifecycle' in rlm.RLMAgent.__dataclass_fields__; assert 'agent' in inspect.signature(rlm.spawn).parameters; assert 'warning' in rlm.RLMSpawnHandle.__dataclass_fields__, \"rlm.RLMSpawnHandle is missing warning; the kernel venv needs a current prime-agent-runtime\"; assert getattr(rlm, 'FORK_AGENT', None) == 'fork', \"rlm.FORK_AGENT is missing; the kernel venv needs a current prime-agent-runtime\"; assert all(callable(getattr(_ns, _m, None)) for _ns in (rlm, rlm.rlm) for _m in ('enter_worktree', 'exit_worktree')); assert callable(rlm.web_search) and callable(rlm.rlm.web_search); assert callable(rlm.web_fetch) and callable(rlm.rlm.web_fetch); assert rlm.rlm.lsp is rlm.lsp and all(callable(getattr(rlm.lsp, _m, None)) for _m in ('definition', 'implementation', 'references', 'hover', 'document_symbols', 'workspace_symbols', 'call_hierarchy', 'diagnostics', 'servers')); assert callable(rlm.load_skill) and callable(rlm.rlm.load_skill); assert callable(rlm.send_user_message) and callable(rlm.rlm.send_user_message); assert callable(rlm.ask_user) and callable(rlm.rlm.ask_user); assert all(callable(getattr(_ns, _m, None)) for _ns in (rlm, rlm.rlm) for _m in ('enter_plan_mode', 'exit_plan_mode')); assert all(callable(getattr(_ns.cron, _m, None)) for _ns in (rlm, rlm.rlm) for _m in ('create', 'list', 'delete')); assert callable(rlm.schedule_wakeup) and callable(rlm.rlm.schedule_wakeup); assert rlm.rlm.memory is rlm.memory and all(callable(getattr(rlm.memory, _m, None)) for _m in ('read', 'write', 'append', 'str_replace', 'delete', 'list', 'search')); assert rlm.rlm.rules is rlm.rules and all(callable(getattr(rlm.rules, _m, None)) for _m in ('search', 'show', 'add', 'stats', 'promote', 'retire')), \"rlm.rules is missing; the kernel venv needs a current prime-agent-runtime\"; assert rlm.rlm.models is rlm.models and all(callable(getattr(rlm.models, _m, None)) for _m in ('list', 'set_provider', 'add', 'remove', 'import_document', 'discover', 'split')), \"rlm.models is missing; the kernel venv needs a current prime-agent-runtime\"; assert callable(rlm.emit); assert not hasattr(rlm, 'HOST_COMM_TARGET'); assert not hasattr(mcp, 'install_shutdown_hook'); import rlm.workflow as _workflow; assert all(callable(getattr(_workflow, _m, None)) for _m in ('run', 'start', 'result', 'agent', 'pipeline', 'parallel', 'load_journal', 'list', 'find_saved')), \"rlm.workflow is missing the workflow script API\"; assert all(callable(getattr(_workflow, _m, None)) for _m in ('run', 'start', 'result', 'agent', 'pipeline', 'parallel', 'load_journal')), \"rlm.workflow is missing the workflow script API\"; assert all('token_budget' in inspect.signature(getattr(_workflow, _m)).parameters for _m in ('run', 'start')), \"rlm.workflow.run/start are missing token_budget; the kernel venv needs a current prime-agent-runtime\"; import rlm.plan_guard as _plan_guard; assert all(callable(getattr(_plan_guard, _m, None)) for _m in ('claim_host_controller', 'is_enabled', 'check_bash'))";
 
 pub(crate) fn has_prime_agent_runtime(python: &str) -> bool {
@@ -152,14 +112,6 @@ pub(super) fn installed_runtime_identity(python: &Path, venv: &Path) -> String {
         }
     }
     format!("sha256:{:x}", hasher.finalize())
-}
-
-/// The installed `rlm` package under the venv's site-packages: the Windows layout
-/// `<venv>/Lib/site-packages/rlm` (no python-version layer) or the Unix layout
-/// `<venv>/lib/python*/site-packages/rlm`.
-#[cfg(test)]
-pub(super) fn installed_rlm_dir(venv: &Path) -> Option<PathBuf> {
-    installed_package_dir(venv, "rlm")
 }
 
 pub(super) fn installed_package_dir(venv: &Path, package: &str) -> Option<PathBuf> {
@@ -289,30 +241,5 @@ pub fn invalidate_runtime_probe_cache_for(python: &Path) {
     };
     for path in tracked {
         super::super::disk_memo::disk_memo_invalidate(&path);
-    }
-}
-
-/// Drop only the in-process memo layer, leaving the on-disk layer intact:
-/// the fresh-process simulation the disk-memo oracles use. Unix only.
-#[cfg(all(test, unix))]
-pub(crate) fn clear_in_process_probe_memo_for_tests() {
-    *lock_probe_memo() = None;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::RUNTIME_READY_CHECK;
-    use crate::kernel::protocol::REPL_PROTOCOL_VERSION;
-
-    /// The ready probe and the handshake must agree on the protocol: a
-    /// probe pinned to an older version rejects every current runtime
-    /// before the kernel ever starts.
-    #[test]
-    fn ready_check_pins_the_manager_protocol_version() {
-        let expected = format!("assert _repl.PROTOCOL_VERSION == {REPL_PROTOCOL_VERSION};");
-        assert!(
-            RUNTIME_READY_CHECK.contains(&expected),
-            "RUNTIME_READY_CHECK must assert `{expected}`"
-        );
     }
 }

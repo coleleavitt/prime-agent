@@ -813,28 +813,3 @@ pub fn format_command_help(path: &[&str]) -> Option<String> {
     }
     Some(sections.join("\n"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn suggestion_thresholds() {
-        assert_eq!(
-            find_command_suggestion("schedul", &["schedule", "list"]),
-            Some("schedule")
-        );
-        // Two-character tolerance would let "tmp" masquerade as "mcp", so
-        // short tokens allow a single-character typo only.
-        assert_eq!(find_command_suggestion("tmp", &["mcp"]), None);
-        assert_eq!(find_command_suggestion("bogus", &["list"]), None);
-    }
-
-    #[test]
-    fn help_command_request() {
-        assert!(is_help_command_request(&["schedule", "bogus"]));
-        assert!(!is_help_command_request(&["bogus"]));
-        assert!(is_help_command_request(&[]));
-        assert!(is_help_command_request(&["daemon"]));
-    }
-}

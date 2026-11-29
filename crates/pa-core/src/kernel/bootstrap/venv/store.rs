@@ -10,7 +10,7 @@
 //! rebuild: only skill syncs, which stay per venv.
 //!
 //! `<agent dir>/kernel-venv`, the old single venv, becomes a symlink to the
-//! venv most recently booted (Unix): tools, docs and tests that name that
+//! venv most recently booted (Unix): tools and docs that name that
 //! path keep working, and an old binary that rebuilds it replaces only the
 //! link (`remove_dir_all` does not follow it). An old venv there is adopted
 //! once, by rename, when its recorded identity is the current one.
@@ -471,6 +471,3 @@ pub(crate) fn path_in_use(dir: &Path) -> bool {
 pub(crate) fn path_in_use(_dir: &Path) -> bool {
     false
 }
-
-#[cfg(test)]
-mod tests;

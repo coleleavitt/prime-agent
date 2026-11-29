@@ -175,8 +175,6 @@ pub fn date_change_row(announced: &Announced, today: &str) -> Option<CustomMessa
 pub struct SessionContextRows {
     source: SessionContextSource,
     reminders: Reminders,
-    /// Today's date (tests pin it).
-    today: Arc<dyn Fn() -> String + Send + Sync>,
     /// The cwd the source reads, when it reads a movable one.
     cwd: Option<Arc<std::sync::Mutex<std::path::PathBuf>>>,
     /// The model facts the source reads, when it reads switchable ones.
@@ -199,7 +197,6 @@ impl SessionContextRows {
         Self {
             source,
             reminders,
-            today: Arc::new(crate::prompts::session_context::today_utc),
             cwd: None,
             model: None,
             observer: std::sync::OnceLock::new(),
@@ -259,13 +256,6 @@ impl SessionContextRows {
         }
     }
 
-    /// Replace the clock's date source (tests).
-    #[must_use]
-    pub fn with_today(mut self, today: Arc<dyn Fn() -> String + Send + Sync>) -> Self {
-        self.today = today;
-        self
-    }
-
     #[must_use]
     pub fn reminders(&self) -> &Reminders {
         &self.reminders
@@ -308,7 +298,10 @@ impl SessionContextRows {
         let mut rows = Vec::new();
         let announced = announced(messages);
         if announced.full {
-            rows.extend(date_change_row(&announced, &(self.today)()));
+            rows.extend(date_change_row(
+                &announced,
+                &crate::prompts::session_context::today_utc(),
+            ));
         } else {
             rows.extend(context_row_for(&(self.source)(), &announced));
         }
@@ -371,7 +364,3 @@ pub(super) async fn after_turn(
         agent.steer(batch);
     }
 }
-
-#[cfg(test)]
-#[path = "context_rows_tests.rs"]
-mod tests;

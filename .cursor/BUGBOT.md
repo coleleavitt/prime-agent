@@ -7,7 +7,7 @@ either changes.
 
 - When a migration or refactor completes within a PR, its staging scaffolding must be deleted, not kept: no type aliases where two names point at one type, no re-exports "for compatibility" without a live external consumer, no migration-era vocabulary ("staged", "legacy", "new-style") surviving in names, comments, or test titles.
 - Flag any parameter, option type, or constant that has exactly one legal value at every call site. That is ceremony, not configuration.
-- Flag exported symbols, fields, and methods with zero non-test consumers. Speculative surface is worse than dead code in security-relevant modules: it implies invariants that do not exist.
+- Flag exported symbols, fields, and methods with zero consumers. Speculative surface is worse than dead code in security-relevant modules: it implies invariants that do not exist.
 - Flag predicates that are provably equivalent to an existing check, and call sites that check the same condition twice under two spellings.
 
 ## Comments
@@ -19,12 +19,12 @@ either changes.
 
 - One concern per module, named for what it owns. Reject new `utils.rs`/`common.rs` grab-bag modules.
 - A new concern lands as a new module beside its siblings (for example `crates/pa-core/src/kernel/manager/` or `crates/pa-core/src/cron/store/`), not as more lines in an already-large orchestration file; when a PR grows such a file, suggest splitting by responsibility.
-- When code moves into a new module, its related tests and docs move with it.
+- When code moves into a new module, its related docs move with it.
 - Prefer private modules with an explicitly exported crate API; internals are `pub(crate)`. New traits need doc comments explaining their role and how implementations are expected to behave.
 
 ## File size (advisory)
 
-- Flag new or grown Rust files past ~2,000 lines (tests included) as advisory guidance: cite the growth and suggest splitting by responsibility. Size is ADVISORY per the operator's ruling - a soft cap that informs review and never blocks a merge.
+- Flag new or grown Rust files past ~2,000 lines as advisory guidance: cite the growth and suggest splitting by responsibility. Size is ADVISORY per the operator's ruling - a soft cap that informs review and never blocks a merge.
 - Generated files are exempt from the size rule (see Generated files).
 
 ## Dependency direction
@@ -43,17 +43,11 @@ either changes.
 ## Repo hygiene
 
 - Flag scripts and tools that no Makefile target or other code runs, such as one-off review, parity, evidence, or reproduction scripts (for example a 520-line TS-vs-Rust shutdown comparison script added in a feature PR). Nothing keeps them working; their results belong in the PR body, not in the repo.
-- Flag test files that nothing runs. Before flagging, check `cargo test` (Rust test targets) and the globs, loops, and paths built at run time in the Makefile (for example, `make lifecycle-checks` runs `scripts/test_check_<scenario>.py` through a path built inside its loop over `scripts/check_*.py`). A file name that appears nowhere can still run. Flag only when no runner, glob, or loop reaches the file; such a test only looks like coverage.
-- Flag committed artifacts that no code or test reads: evidence logs, reports, generated outputs, and local venvs or caches.
+- Flag committed artifacts that no code reads: evidence logs, reports, generated outputs, and local venvs or caches.
 - Flag a PR body that presents a script or run that no Makefile gate runs as lasting proof (for example "covered by `scripts/foo.py`"). One-off evidence belongs in the body, but it must read as a one-off run with its command and result, not as coverage.
 
 ## Tests
 
-- A bug fix that changes meaningful behavior lands with a regression test that fails without the fix; flag tests that pass without it. Trivial or documentation-only changes need no test.
-- Reject incidental or duplicate coverage, tests that re-check behavior the PR does not change, and copy/string snapshot assertions that merely restate labels or descriptions; assert text only when the text is the behavior.
-- Flag test code far out of proportion to the product change (for example 2,300 test lines for ~400 product lines). Ask for one discriminating test per behavior change, not several tests that pin the same behavior.
-- Tests must wait for observable readiness: flag fixed sleeps, polling loops, and retry-to-green wrappers used as readiness signals. A timeout may bound failure; it must not make the test pass.
-- Flag skipped or disabled tests without a reason stated at the test; flag tests that should use isolated ports and temporary paths but do not, and tests that leave shared state unrestored.
 
 ## Lint discipline
 
@@ -63,5 +57,5 @@ either changes.
 
 ## Generated files
 
-- The model catalog is hand-maintained data: `crates/pa-ai/src/models_generated.rs` is hand-written Rust (no generator, no generated JSON — edit it by hand), and the catalog fixture `crates/pa-models/tests/fixtures/catalog.v1.json` refreshes with `scripts/generate-catalog-fixture.py` from the real `PrimeIntellect-ai/prime-agent-catalog` snapshot. Flag edits that would reintroduce a generator or hand-tweak the fixture rows.
+- The model catalog is hand-maintained data: `crates/pa-ai/src/models_generated.rs` is hand-written Rust (no generator, no generated JSON — edit it by hand). Flag edits that would reintroduce a generator.
 - Bulk data files are exempt from the size guidance; the exemption's reason is that the file mirrors an upstream data source.

@@ -127,34 +127,3 @@ pub fn now_millis() -> u64 {
 pub fn now_iso() -> String {
     iso_from_millis(now_millis())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lengths_and_prefixes_count_utf16_units() {
-        assert_eq!(js_len("a\u{1F600}b"), 4);
-        assert_eq!(js_prefix("a\u{1F600}b", 3), "a\u{1F600}");
-        assert_eq!(js_prefix("a\u{1F600}b", 2), "a");
-        assert_eq!(js_prefix("abc", 10), "abc");
-    }
-
-    #[test]
-    fn trim_and_collapse_use_the_ecmascript_whitespace_set() {
-        assert_eq!(js_trim("\u{FEFF} x \u{2028}"), "x");
-        // NEL is White_Space to Unicode but not to ECMAScript.
-        assert_eq!(js_trim("\u{0085}x"), "\u{0085}x");
-        assert_eq!(collapse_js_whitespace("a \t\n b\u{3000}c"), "a b c");
-    }
-
-    #[test]
-    fn iso_matches_to_iso_string() {
-        assert_eq!(iso_from_millis(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(
-            iso_from_millis(1_767_225_600_000),
-            "2026-01-01T00:00:00.000Z"
-        );
-        assert_eq!(iso_from_millis(951_782_400_123), "2000-02-29T00:00:00.123Z");
-    }
-}

@@ -178,7 +178,6 @@ pub(crate) fn resolve_session_resources(
         cwd: options.cwd.clone(),
         agent_dir: options.agent_dir.clone(),
         settings,
-        bundled_skills_dir: options.bundled_skills_dir.clone(),
         extra_builtin_skill_overrides: options.extra_builtin_skill_overrides.clone(),
     });
     let resolved = manager.resolve()?;

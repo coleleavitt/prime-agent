@@ -13,9 +13,5 @@ anyhow = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 
-[dev-dependencies]
-pa-types = { workspace = true }
-tokio = { workspace = true }
-
 [lints]
 workspace = true

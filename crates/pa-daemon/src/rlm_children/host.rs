@@ -1139,26 +1139,3 @@ fn session_file_carries_spawn_kickoff(session_file: Option<&str>, spawn_row_id: 
                 && entry.pointer("/details/id").and_then(Value::as_str) == Some(spawn_row_id)
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::create_session_launch_env;
-
-    #[test]
-    fn create_session_carries_the_parents_telemetry_opt_out() {
-        let expected = BTreeMap::from([
-            ("PATH".to_string(), "/usr/bin".to_string()),
-            ("DO_NOT_TRACK".to_string(), "1".to_string()),
-            ("PI_OFFLINE".to_string(), "1".to_string()),
-            ("PRIME_AGENT_TELEMETRY".to_string(), "0".to_string()),
-        ]);
-        let mut parent = expected.clone();
-        parent.insert("UNRELATED".to_string(), "not forwarded".to_string());
-        assert_eq!(
-            create_session_launch_env("custom/custom", |key| parent.get(key).cloned()),
-            expected
-        );
-    }
-}

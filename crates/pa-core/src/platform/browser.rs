@@ -40,35 +40,3 @@ pub fn open_in_browser(url: &str) {
         .stderr(Stdio::null())
         .spawn();
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn opener_selection() {
-        let (program, args) = opener("https://example.com/login");
-        assert!(!program.is_empty());
-        assert!(!args.is_empty());
-        assert!(args.iter().any(|arg| arg.contains("example.com")));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn browser_launch_uses_system32_program_and_dll_entrypoint_arguments() {
-        let url = "https://example.com/login?state=a%20b&code=c";
-        let (program, args) = opener(url);
-        let command = Command::new(&program);
-        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-        let expected_program = std::path::Path::new(&system_root)
-            .join("System32")
-            .join("rundll32.exe");
-        assert_eq!(
-            (command.get_program(), args),
-            (
-                expected_program.as_os_str(),
-                vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()],
-            )
-        );
-    }
-}

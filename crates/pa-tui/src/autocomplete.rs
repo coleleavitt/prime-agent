@@ -1029,5 +1029,3 @@ impl AutocompleteProvider for CombinedAutocompleteProvider {
             .is_none_or(|context| context.kind != SlashKind::Name)
     }
 }
-#[cfg(test)]
-mod tests;

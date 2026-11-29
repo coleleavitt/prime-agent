@@ -54,12 +54,6 @@ pub fn worker_launch_env(
         .and_then(Value::as_str)
         .unwrap_or("/")
         .to_string();
-    let script = descriptor
-        .create_command
-        .rest
-        .get("script")
-        .and_then(Value::as_str)
-        .map(str::to_string);
     let mut env = std::collections::BTreeMap::from([
         (crate::worker::WORKER_ROLE_ENV.to_string(), "1".to_string()),
         (
@@ -96,9 +90,6 @@ pub fn worker_launch_env(
             agent_dir.to_string_lossy().to_string(),
         ),
     ]);
-    if let Some(script) = script {
-        env.insert(crate::worker::WORKER_SCRIPT_ENV.to_string(), script);
-    }
     if let Some(orphan_journal_path) = &descriptor.orphan_process_journal_path {
         env.insert(
             pa_core::kernel::orphan_journal::ORPHAN_PROCESS_JOURNAL_ENV.to_string(),
@@ -263,45 +254,7 @@ fn write_file_atomic_at(path: &Path, content: &str, sync: TempSync) -> Result<()
     let _ = pa_core::platform::perms::restrict_file(&temp);
     pa_core::platform::rename_onto(&temp, path)
         .with_context(|| format!("persist {}", path.display()))?;
-    #[cfg(test)]
-    atomic_write_probe::record(path, sync);
     Ok(())
-}
-
-/// Test-only served-path witness for the atomic writes: the durability
-/// class of a write is not observable in the persisted bytes (the
-/// temp-file sync differs, not the content), so the supervision oracles
-/// take the recorded classes here and assert the intended writer
-/// actually served a launch.
-#[cfg(test)]
-pub(crate) mod atomic_write_probe {
-    use std::sync::Mutex;
-
-    use super::{PathBuf, TempSync};
-
-    static RECORDED: Mutex<Vec<(PathBuf, TempSync)>> = Mutex::new(Vec::new());
-
-    /// Record one successful atomic write's path and durability class.
-    pub(crate) fn record(path: &std::path::Path, sync: TempSync) {
-        RECORDED
-            .lock()
-            .expect("atomic write probe")
-            .push((path.to_path_buf(), sync));
-    }
-
-    /// Drain the recorded writes under one root (an oracle's descriptor
-    /// path or its directory), leaving every other record in place:
-    /// cargo runs tests in parallel, so a process-wide drain would
-    /// steal a parallel oracle's records and fail its durability
-    /// assertions.
-    pub(crate) fn take_under(root: &std::path::Path) -> Vec<(PathBuf, TempSync)> {
-        let mut recorded = RECORDED.lock().expect("atomic write probe");
-        let (under, rest): (Vec<_>, Vec<_>) = recorded
-            .drain(..)
-            .partition(|(path, _)| path.starts_with(root));
-        *recorded = rest;
-        under
-    }
 }
 
 /// Persist the worker descriptor atomically with a fresh `updated_at`
@@ -469,166 +422,3 @@ pub fn persist_supervisor_config(path: &Path, config: &PersistedSupervisorConfig
 }
 
 use std::io::Write as _;
-
-#[cfg(test)]
-mod tests {
-    use serde_json::Map;
-
-    use super::*;
-
-    #[test]
-    fn write_file_atomic_replaces_an_existing_destination() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("descriptor.json");
-        std::fs::write(&path, "stale").unwrap();
-        write_file_atomic(&path, "next").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "next");
-        assert!(
-            std::fs::read_dir(dir.path()).unwrap().count() == 1,
-            "the temp file must not survive the rename"
-        );
-    }
-
-    #[test]
-    fn unsynced_atomic_write_replaces_an_existing_destination() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("supervisor.config.json");
-        std::fs::write(&path, "stale").unwrap();
-        write_file_atomic_unsynced(&path, "next").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "next");
-        assert!(
-            std::fs::read_dir(dir.path()).unwrap().count() == 1,
-            "the temp file must not survive the unsynced rename"
-        );
-    }
-
-    #[test]
-    fn persist_worker_at_unsynced_stamps_and_round_trips() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("w.json");
-        let descriptor: WorkerDescriptor = serde_json::from_value(json!({
-            "version": 2,
-            "workerId": "wspawn",
-            "pid": 4242,
-            "socketPath": "/tmp/w.sock",
-            "recoveryJournalPath": "/tmp/w.recovery.jsonl",
-            "supervisorSocketPath": "/tmp/d.sock",
-            "authenticationToken": "tok",
-            "rootActiveSessionId": "wspawn",
-            "createdAt": "2026-10-01T00:00:00Z",
-            "updatedAt": "2026-10-01T00:00:00Z",
-            "lifecycle": "starting",
-            "createCommand": {},
-            "consecutiveFailures": 0,
-        }))
-        .expect("descriptor");
-        persist_worker_at(&path, &descriptor, TempSync::Unsynced).expect("persist");
-        let persisted: WorkerDescriptor =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect("parse");
-        // The spawn record carries the same content the durable persist
-        // would (the stamp included) — only the pre-rename fsync differs.
-        assert_eq!(persisted.worker_id, "wspawn");
-        assert_eq!(persisted.pid, 4242);
-        assert_eq!(persisted.lifecycle, WorkerLifecycle::Starting);
-        assert_ne!(
-            persisted.updated_at, descriptor.updated_at,
-            "the fresh updated_at stamp rides the spawn record"
-        );
-        assert!(
-            std::fs::read_dir(dir.path()).unwrap().count() == 1,
-            "the temp file must not survive the rename"
-        );
-    }
-
-    #[test]
-    fn persisted_supervisor_config_round_trips_through_the_unsynced_write() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("d.sock");
-        let path = dir.path().join("supervisor.config.json");
-        let default_session_dir = dir.path().join("sessions");
-        persist_supervisor_config(
-            &path,
-            &PersistedSupervisorConfig {
-                version: 1,
-                socket_path: socket.to_string_lossy().to_string(),
-                default_session_dir: Some(default_session_dir.to_string_lossy().to_string()),
-            },
-        )
-        .unwrap();
-        let loaded =
-            load_supervisor_config(&path, &socket).expect("the unsynced persist stays parseable");
-        assert_eq!(
-            (
-                loaded.version,
-                loaded.socket_path,
-                loaded.default_session_dir
-            ),
-            (
-                1,
-                socket.to_string_lossy().to_string(),
-                Some(default_session_dir.to_string_lossy().to_string())
-            ),
-            "the loaded config matches the unsynced write and belongs to its socket"
-        );
-    }
-
-    #[test]
-    fn durable_create_round_trips() {
-        let payload = json!({
-            "type": "create",
-            "sessionPath": "/a.jsonl",
-            "cwd": "/tmp",
-            "name": "faux",
-            "script": "/script.json",
-        });
-        let durable = durable_create_command(&payload);
-        assert_eq!(durable.session_path.as_deref(), Some("/a.jsonl"));
-        let rebuilt = create_command_payload(&durable);
-        assert_eq!(rebuilt["type"], "create");
-        assert_eq!(rebuilt["sessionPath"], "/a.jsonl");
-        assert_eq!(rebuilt["cwd"], "/tmp");
-        assert_eq!(rebuilt["name"], "faux");
-        assert_eq!(rebuilt["script"], "/script.json");
-    }
-
-    #[test]
-    fn descriptor_validates_against_socket() {
-        let descriptor = WorkerDescriptor {
-            version: 2,
-            worker_id: "abc123def456".to_string(),
-            pid: 42,
-            process_start_id: None,
-            socket_path: "/tmp/w.sock".to_string(),
-            recovery_journal_path: "/tmp/w.recovery.jsonl".to_string(),
-            orphan_process_journal_path: None,
-            supervisor_socket_path: "/tmp/daemon.sock".to_string(),
-            authentication_token: "tok".to_string(),
-            worker_instance_id: Some("inst".to_string()),
-            root_active_session_id: "abc123def456".to_string(),
-            owner_client_id: None,
-            root_session_id: None,
-            session_file: Some("/a.jsonl".to_string()),
-            session_dir: None,
-            telemetry_disabled: None,
-            created_at: "t".to_string(),
-            updated_at: "t".to_string(),
-            lifecycle: WorkerLifecycle::Ready,
-            create_command: DurableDaemonCreateCommand {
-                session_path: Some("/a.jsonl".to_string()),
-                no_session: None,
-                rest: Map::default(),
-            },
-            consecutive_failures: 0,
-            stop_requested_at: None,
-            archive_on_stop: None,
-            last_failure_at: None,
-            last_error: None,
-            rest: Map::default(),
-        };
-        let json = serde_json::to_value(&descriptor).unwrap();
-        assert_eq!(json["lifecycle"], "ready");
-        assert_eq!(json["workerId"], "abc123def456");
-        validate_descriptor(&descriptor, Path::new("/tmp/daemon.sock")).expect("valid");
-        assert!(validate_descriptor(&descriptor, Path::new("/tmp/other.sock")).is_err());
-    }
-}

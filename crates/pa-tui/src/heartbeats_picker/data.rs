@@ -43,7 +43,7 @@ impl HeartbeatJob {
                 .is_some_and(|active| !active.is_empty() && self.active_session_id == active)
     }
 
-    /// Whether an agent created this job (TS source label test).
+    /// Whether an agent created this job (TS source label check).
     fn is_user_created(&self) -> bool {
         self.source.as_deref() == Some("heartbeat")
     }

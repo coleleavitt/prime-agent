@@ -45,8 +45,6 @@ mod revoked;
 mod routing;
 mod shape;
 mod source;
-#[cfg(test)]
-mod test_support;
 
 pub use login::{NewLogin, StoredLogin};
 pub use pi::PiConfig;

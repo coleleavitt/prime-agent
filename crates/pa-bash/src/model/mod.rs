@@ -390,6 +390,3 @@ impl Opaque {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

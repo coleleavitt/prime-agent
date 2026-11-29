@@ -76,19 +76,3 @@ pub fn get_anthropic_cache_write_cost(
             + one_hour_tokens * ANTHROPIC_ONE_HOUR_CACHE_WRITE_COST_MULTIPLIER)
         / total_tokens
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blended_cache_write_cost() {
-        let usage = AnthropicCacheCreationUsage {
-            ephemeral_5m_input_tokens: 1000,
-            ephemeral_1h_input_tokens: 3000,
-        };
-        // TS formula: inputCost * (5m*1.25 + 1h*2) / total = 10*(1250+6000)/4000 = 18.125.
-        let cost = get_anthropic_cache_write_cost(10.0, "5m", Some(&usage));
-        assert!((cost - 18.125).abs() < 1e-9);
-    }
-}

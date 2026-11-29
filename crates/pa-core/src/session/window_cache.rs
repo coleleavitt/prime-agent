@@ -84,14 +84,6 @@ pub(super) struct Snapshot {
     pub stats: WindowStats,
     pub first_user: Option<serde_json::Value>,
     pub goal: Option<crate::goals::GoalState>,
-    /// Whether the active branch already carries an
-    /// [`crate::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE`] row: the
-    /// subscription warning's once-per-session-lifecycle gate, hydrated
-    /// from the walk like `goal`. Older sidecars deserialize this as
-    /// `false` (the conservative default: the warning shows again rather
-    /// than being suppressed by a cache that predates the flag).
-    #[serde(default)]
-    pub anthropic_warning_shown: bool,
     /// The newest `plan_mode_change` row on the active branch (version 8;
     /// an older sidecar re-walks, so a pre-window change is never missed).
     #[serde(default)]
@@ -135,13 +127,6 @@ pub(super) fn load(path: &Path, file: &File, stats: &mut WindowReadStats) -> Opt
         .ok()?
         .insert(path.to_owned(), snapshot.clone());
     Some(snapshot)
-}
-/// Drop the in-process snapshot so a test exercises the on-disk sidecar.
-#[cfg(test)]
-pub(super) fn evict_live_snapshot(path: &Path) {
-    if let Ok(mut snapshots) = live_snapshots().lock() {
-        snapshots.remove(path);
-    }
 }
 
 pub(super) fn save(path: &Path, snapshot: &Snapshot) -> io::Result<()> {

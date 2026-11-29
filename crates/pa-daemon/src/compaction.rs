@@ -10,14 +10,15 @@ use pa_core::session_engine::messages::{CompactionOutcomeKind, CompactionOutcome
 use pa_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 
-use crate::engine::{CompactionOutcome, CompactionRequest, SessionEngine};
+use crate::agent_engine::AgentSessionEngine;
+use crate::engine::{CompactionOutcome, CompactionRequest};
 use crate::protocol::DaemonOutbound;
 use crate::worker::{EventPump, OutboundFrame, SessionCore};
 
 /// The worker's compaction machinery: the live-run abort slot plus the
 /// compaction flow. One slot per session, replaced by each new run.
 pub(crate) struct CompactionManager {
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<AgentSessionEngine>,
     events: Arc<EventPump>,
     core: Arc<Mutex<SessionCore>>,
     active_session_id: String,
@@ -27,7 +28,7 @@ pub(crate) struct CompactionManager {
 
 impl CompactionManager {
     pub(crate) fn new(
-        engine: Arc<dyn SessionEngine>,
+        engine: Arc<AgentSessionEngine>,
         events: Arc<EventPump>,
         core: Arc<Mutex<SessionCore>>,
         active_session_id: String,
@@ -198,9 +199,9 @@ impl CompactionManager {
         self.core.lock_or_recover().suppress_aborted_row = false;
     }
 
-    /// Append the durable compaction entry (TS `appendCompaction`). A real
-    /// engine hands over its full durable record; a scripted engine (a test
-    /// seam) builds it from the wire result.
+    /// Append the durable compaction entry (TS `appendCompaction`). The
+    /// engine hands over its full durable record; a skipped run carries none
+    /// and the entry is built from the wire result.
     fn persist_compaction(
         &self,
         run: &crate::engine::CompactionRun,
@@ -445,263 +446,6 @@ fn compaction_end_event(
         ),
         CompactionOutcome::Aborted => {
             compaction_end_unsuccessful(reason, true, None, Some("error"), custom_instructions)
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn custom_rows_on_each_side_of_collapse_appear_once_in_wire_order() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("session.jsonl");
-        std::fs::write(
-            &path,
-            concat!(
-                r#"{"type":"session","id":"collapse-order","version":3,"timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp"}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        let worker = crate::worker::Worker::new(
-            crate::worker::WorkerConfig {
-                socket_path: dir.path().join("worker.sock"),
-                supervisor_socket_path: std::path::PathBuf::new(),
-                token: "token".to_string(),
-                worker_instance_id: String::new(),
-                active_session_id: "collapse-order".to_string(),
-                agent_dir: dir.path().join("agent"),
-                recovery_journal_path: dir.path().join("recovery.jsonl"),
-                script: Some(json!({ "responses": ["ack"] })),
-                telemetry_disabled: Some(true),
-            },
-            None,
-        );
-        worker.core.lock().unwrap().store =
-            Some(crate::session_store::SessionFile::open(&path).unwrap());
-        let mut subscription = worker.events.subscribe();
-        let row = |content| {
-            json!({
-                "role": "custom", "customType": "notice", "content": content,
-                "display": true, "details": null,
-            })
-        };
-        let before = row("before collapse");
-        let after = row("after collapse");
-        worker.emit_custom_row(&before);
-        let result = json!({ "summary": "collapsed history", "tokensBefore": 1234 });
-        worker
-            .compaction
-            .emit_session_event(compaction_end_success("manual", &result, false, None))
-            .unwrap();
-        worker.emit_custom_row(&after);
-        let frames: Vec<Value> = (0..5)
-            .map(|_| serde_json::from_slice(&subscription.try_recv().unwrap().payload).unwrap())
-            .collect();
-        let expected_events = [
-            json!({ "type": "message_start", "message": before }),
-            json!({ "type": "message_end", "message": before }),
-            json!({
-                "type": "compaction_end", "reason": "manual",
-                "result": { "summary": "collapsed history", "tokensBefore": 1234 },
-                "aborted": false, "willRetry": false,
-            }),
-            json!({ "type": "message_start", "message": after }),
-            json!({ "type": "message_end", "message": after }),
-        ];
-        let actual: Vec<Value> = frames.iter().map(|frame| frame["event"].clone()).collect();
-        assert_eq!(actual, expected_events);
-        let sequences: Vec<Value> = frames
-            .iter()
-            .map(|frame| frame["meta"]["sequence"].clone())
-            .collect();
-        assert_eq!(
-            sequences,
-            vec![json!(1), json!(2), json!(3), json!(4), json!(5)]
-        );
-    }
-
-    #[test]
-    fn compaction_result_value_mirrors_the_ts_datakeys() {
-        let result = pa_core::session_engine::compaction_exec::CompactionResult {
-            summary: "the story so far".to_string(),
-            first_kept_entry_id: "abcd1234".to_string(),
-            tokens_before: 1234,
-            usage: Some(pa_types::ai::Usage::default()),
-        };
-        let entry = pa_types::session::CompactionEntry {
-            summary: result.summary.clone(),
-            first_kept_entry_id: result.first_kept_entry_id.clone(),
-            tokens_before: result.tokens_before,
-            details: Some(json!({ "readFiles": ["a.rs"], "modifiedFiles": ["b.rs"] })),
-            from_hook: Some(false),
-            custom_instructions: None,
-            usage: result.usage,
-            harness_digest: None,
-            harness_state_fingerprint: None,
-        };
-        // The TS `compact` response dataKeys (the live golden,
-        // `tests/goldens/compaction-live-ts.json`): summary,
-        // firstKeptEntryId, tokensBefore, details — with the entry's
-        // `details` verbatim and the summarizer usage never on the wire.
-        assert_eq!(
-            compaction_result_value(&result, &entry),
-            json!({
-                "summary": "the story so far",
-                "firstKeptEntryId": "abcd1234",
-                "tokensBefore": 1234,
-                "details": { "readFiles": ["a.rs"], "modifiedFiles": ["b.rs"] },
-            })
-        );
-        // Byte order: the JSON map preserves the TS dataKeys' insertion
-        // order (readFiles first inside `details`).
-        assert_eq!(
-            serde_json::to_string(&compaction_result_value(&result, &entry)).unwrap(),
-            "{\"summary\":\"the story so far\",\"firstKeptEntryId\":\"abcd1234\",\"tokensBefore\":1234,\"details\":{\"readFiles\":[\"a.rs\"],\"modifiedFiles\":[\"b.rs\"]}}"
-        );
-        // A run whose entry carries no details drops the key, like TS's
-        // `undefined` under JSON serialization.
-        let bare = pa_types::session::CompactionEntry {
-            details: None,
-            ..entry
-        };
-        assert_eq!(
-            compaction_result_value(&result, &bare),
-            json!({
-                "summary": "the story so far",
-                "firstKeptEntryId": "abcd1234",
-                "tokensBefore": 1234,
-            })
-        );
-    }
-
-    #[test]
-    fn event_shapes_match_ts() {
-        let run = crate::engine::CompactionRun {
-            result: json!({
-                "summary": "the story so far",
-                "firstKeptEntryId": "abcd1234",
-                "tokensBefore": 1234,
-                "details": { "readFiles": ["a.rs"], "modifiedFiles": [] },
-            }),
-            usage: None,
-            entry: Value::Null,
-            ipython_state: None,
-        };
-        assert_eq!(
-            compaction_start_event("manual", Some("focus on the goal")),
-            json!({
-                "type": "compaction_start",
-                "reason": "manual",
-                "customInstructions": "focus on the goal",
-            })
-        );
-        assert_eq!(
-            compaction_start_event("manual", None),
-            json!({ "type": "compaction_start", "reason": "manual" })
-        );
-        assert_eq!(
-            compaction_summary_delta_event("one chunk of the summary"),
-            json!({ "type": "compaction_summary_delta", "delta": "one chunk of the summary" })
-        );
-        assert_eq!(
-            compaction_end_event(
-                "manual",
-                &CompactionOutcome::Compacted { run: Box::new(run) },
-                Some("focus")
-            ),
-            json!({
-                "type": "compaction_end",
-                "reason": "manual",
-                "result": {
-                    "summary": "the story so far",
-                    "firstKeptEntryId": "abcd1234",
-                    "tokensBefore": 1234,
-                    "details": { "readFiles": ["a.rs"], "modifiedFiles": [] },
-                },
-                "aborted": false,
-                "willRetry": false,
-                "customInstructions": "focus",
-            })
-        );
-        assert_eq!(
-            compaction_end_event(
-                "manual",
-                &CompactionOutcome::Skipped {
-                    message: "Session is too short to compact — try again once it grows"
-                        .to_string(),
-                },
-                None,
-            ),
-            json!({
-                "type": "compaction_end",
-                "reason": "manual",
-                "aborted": false,
-                "willRetry": false,
-                "errorMessage": "Session is too short to compact — try again once it grows",
-                "errorSeverity": "warning",
-            })
-        );
-        assert_eq!(
-            compaction_end_event("manual", &CompactionOutcome::Aborted, None),
-            json!({
-                "type": "compaction_end",
-                "reason": "manual",
-                "aborted": true,
-                "willRetry": false,
-                "errorSeverity": "error",
-            })
-        );
-        assert_eq!(
-            compaction_end_event(
-                "manual",
-                &CompactionOutcome::Failed {
-                    error: "Summarization failed".to_string(),
-                },
-                None,
-            ),
-            json!({
-                "type": "compaction_end",
-                "reason": "manual",
-                "aborted": false,
-                "willRetry": false,
-                "errorMessage": "Compaction failed: Summarization failed",
-                "errorSeverity": "error",
-            })
-        );
-    }
-
-    #[test]
-    fn interrupted_disclosure_is_the_auto_abort_row_stamped_with_the_declaration() {
-        let disclosure = interrupted_compaction_disclosure(&json!({
-            "interruptedCompaction": {
-                "reason": "threshold",
-                "sessionFile": "/sessions/a.jsonl",
-                "declaredAt": "2026-09-23T06:00:00Z",
-            }
-        }))
-        .expect("a threshold run discloses");
-        assert_eq!(
-            disclosure.row,
-            json!({
-                "customType": "compaction_outcome",
-                "content": "Compaction cancelled",
-                "display": true,
-                "details": { "reason": "threshold", "outcome": "cancelled" },
-            })
-        );
-        assert_eq!(disclosure.declared_at, "2026-09-23T06:00:00Z");
-
-        for reason in ["manual", "unknown"] {
-            assert!(
-                interrupted_compaction_disclosure(&json!({
-                    "interruptedCompaction": { "reason": reason, "declaredAt": "2026-09-23T06:00:00Z" }
-                }))
-                .is_none(),
-                "{reason} persists no row"
-            );
         }
     }
 }

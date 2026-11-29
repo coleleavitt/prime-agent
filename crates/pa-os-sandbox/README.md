@@ -91,13 +91,3 @@ it; nothing else does.
 Writes no files and emits no telemetry (`pa-core` reports the mode on
 `agent started`).
 
-## Tests
-
-- Unit: wire names, project tightening, writable-root resolution, the
-  Linux assessment per ABI, the seccomp program, and the Seatbelt profile
-  and launcher arguments (on every platform).
-- `tests/linux_enforcement.rs`: real enforcement on the running kernel
-  (writes outside the workspace fail with EACCES, read-only refuses
-  workspace writes, network off refuses TCP and UDP to a local listener,
-  grandchildren inherit the restriction). Skips with a message where
-  Landlock is unavailable.

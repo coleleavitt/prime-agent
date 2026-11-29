@@ -6,8 +6,7 @@
 //! 2^64 - 2^11 (the largest double `u64` holds) has no typed home and
 //! fails the typed parse with [`TYPED_U64_DOMAIN_EXPECTED`] — the TS side
 //! keeps it as a plain number. The value is never saturated or wrapped;
-//! the corpus records the TS side accepting these (`divergentParses`) and
-//! the golden test pins this exact rejection.
+//! the corpus records the TS side accepting these (`divergentParses`).
 
 use serde::Deserialize;
 use serde_json::Number;

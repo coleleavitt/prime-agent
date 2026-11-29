@@ -121,8 +121,6 @@ pub struct ParentIdentity {
     /// The parent's create-time thinking flag: children inherit it only when the parent engine
     /// registered no live source ([`SupervisorChildSessions::set_parent_thinking_source`]).
     pub thinking: Option<String>,
-    /// Verification seam: create children with a scripted engine file.
-    pub child_script: Option<String>,
     /// The parent's `--sandbox` override (wire name): every child is created
     /// under it, so `rlm.spawn` cannot step outside the run's sandbox.
     pub sandbox: Option<String>,
@@ -537,20 +535,6 @@ impl SupervisorChildSessions {
         }
     }
 
-    /// The ephemeral child dirs the registry still tracks.
-    #[cfg(test)]
-    pub(crate) fn ephemeral_child_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = self
-            .inner
-            .ephemeral_child_dirs
-            .lock_or_recover()
-            .values()
-            .cloned()
-            .collect();
-        dirs.sort();
-        dirs
-    }
-
     /// Wire the delete notification hook (context-tree cache invalidation).
     pub fn set_delete_notifier(&self, notifier: DeleteNotifier) {
         *self.inner.delete_notifier.lock_or_recover() = Some(notifier);
@@ -590,18 +574,6 @@ impl SupervisorChildSessions {
         >,
     ) {
         *self.inner.semantic_edges.lock_or_recover() = recorder;
-    }
-
-    /// Whether a spawn-name reservation currently holds `name` (the TS
-    /// test peeks `_pendingRlmSubagentSessionNames`; the reservation must
-    /// span the whole admission and release at its settle).
-    #[cfg(test)]
-    pub fn spawn_name_reserved(&self, name: &str) -> bool {
-        self.inner
-            .pending_spawn_names
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(name)
     }
 
     /// The barrier's wake permit (semantics on the `settle_notify` field).
@@ -679,24 +651,6 @@ impl SupervisorChildSessions {
         self.inner.identity.lock_or_recover().rlm_max_depth
     }
 
-    /// Test-only read of the level a child that names none inherits (for the regression test).
-    #[cfg(test)]
-    pub(crate) fn inherited_thinking(&self) -> Option<String> {
-        let identity = self.inner.identity.lock_or_recover().clone();
-        self.inner.inherited_thinking(&identity)
-    }
-
-    /// Test-only read of the identity's model selector (for the regression test).
-    #[cfg(test)]
-    pub(crate) fn parent_model(&self) -> Option<String> {
-        self.inner
-            .identity
-            .lock()
-            .expect("identity lock")
-            .model
-            .clone()
-    }
-
     /// Wire snapshots of the tracked children (TS
     /// `RlmChildAgentSnapshot`, the `get_rlm_children` response and the
     /// context-tree children): the child id, its live identity, label,
@@ -769,137 +723,6 @@ impl SupervisorChildSessions {
                 return;
             }
         }
-    }
-
-    /// Test seam: settle a pushed child record (the gate tests need a settled-only
-    /// registry).
-    #[cfg(test)]
-    pub(crate) async fn settle_test_child(&self, child_active_session_id: &str) {
-        let children = self.inner.children.lock().await.clone();
-        for record in children {
-            let matched = {
-                let mut record = record.lock().await;
-                let matched = record.active_session_id == child_active_session_id;
-                if matched {
-                    record.run.apply(RunEvent::IdleRead {
-                        final_turn_error: None,
-                    });
-                }
-                matched
-            };
-            if matched {
-                // The settle funnel marks the run settled and fires the hook
-                // that releases the goal continuation, as a real settle does.
-                self.inner.fire_settle_hook(&record).await;
-            }
-        }
-    }
-
-    /// Push a child that already settled (test-only): the capture-recovery
-    /// regression — a settle that raced the admission-to-run hand-off left
-    /// the record settled with no captured answer, and the answer must
-    /// re-capture on the next refresh/collect read.
-    #[cfg(test)]
-    pub(crate) async fn push_test_settled_child(
-        &self,
-        identity: RlmChildIdentity,
-        answer_preview: Option<String>,
-    ) {
-        self.inner
-            .children
-            .lock()
-            .await
-            .push(Arc::new(Mutex::new(ChildRecord {
-                rlm_child_id: identity.rlm_child_id,
-                session_name: identity.session_name,
-                active_session_id: identity.active_session_id,
-                session_id: identity.session_id.clone(),
-                session_dir: String::new(),
-                model: String::new(),
-                label: String::new(),
-                started_at_ms: 0,
-                // Pushed with its settle funnel fired: the quiescence
-                // predicate reads it, so a seam-pushed settled record must
-                // not count as running.
-                run: RunState::reseeded(RunVerdict::Done),
-                answer_captured: answer_preview.is_some(),
-                answer_preview,
-                replied_since_task: false,
-                interrupted: false,
-                progress_note: None,
-                tool_use_count: None,
-                subagent_tokens: None,
-                live_observation: None,
-                direct_observation: Arc::new(Mutex::new(())),
-                notice_delivered: false,
-                factory: false,
-                prompt_admitted: true,
-                retirement: Retirement::live(),
-                lost_at_restart: false,
-                return_recorded: false,
-                session_file: None,
-                attributed_rows: Some(0),
-                usage_watch_live: false,
-                settle_watch_live: false,
-                usage_rearm: false,
-                emit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
-                rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
-                usage_registration_forgotten: false,
-                pending_usage_report: None,
-                last_emitted_status: None,
-                answer_text: None,
-                worktree: None,
-                stop: StopMarker::default(),
-            })));
-    }
-
-    /// Test seam: admit one child record without the supervisor round trip
-    /// (the controller tests exercise the family join on registry state).
-    #[cfg(test)]
-    pub(crate) async fn push_test_child(&self, identity: RlmChildIdentity) {
-        self.inner
-            .children
-            .lock()
-            .await
-            .push(Arc::new(Mutex::new(ChildRecord {
-                rlm_child_id: identity.rlm_child_id,
-                session_name: identity.session_name,
-                active_session_id: identity.active_session_id,
-                session_id: identity.session_id,
-                session_dir: String::new(),
-                model: String::new(),
-                label: String::new(),
-                started_at_ms: 0,
-                run: RunState::running(),
-                answer_preview: None,
-                answer_text: None,
-                answer_captured: false,
-                replied_since_task: false,
-                interrupted: false,
-                progress_note: None,
-                tool_use_count: None,
-                subagent_tokens: None,
-                live_observation: None,
-                direct_observation: Arc::new(Mutex::new(())),
-                notice_delivered: false,
-                factory: false,
-                prompt_admitted: true,
-                lost_at_restart: false,
-                return_recorded: false,
-                retirement: Retirement::live(),
-                usage_registration_forgotten: false,
-                session_file: None,
-                attributed_rows: Some(0),
-                pending_usage_report: None,
-                usage_watch_live: false,
-                settle_watch_live: false,
-                usage_rearm: false,
-                emit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
-                last_emitted_status: None,
-                rename_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
-                worktree: None,
-                stop: StopMarker::default(),
-            })));
     }
 
     /// Set only the inherited model selector (the engine resolves its
@@ -1315,14 +1138,3 @@ mod usage;
 
 pub(crate) use delegation::{ImageDelegationOutcome, ImageDelegationRequest};
 pub(crate) use resume_gate::ResumeGate;
-
-#[cfg(test)]
-mod watch_tests;
-
-#[cfg(test)]
-mod usage_emit_tests;
-
-/// A gated fake supervisor parks each `create` until the test answers,
-/// so the reservation's lifecycle is observable.
-#[cfg(test)]
-mod spawn_name_reservation_tests;

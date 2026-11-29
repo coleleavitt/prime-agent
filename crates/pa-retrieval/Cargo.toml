@@ -27,9 +27,5 @@ tracing = { workspace = true }
 flyrag = { git = "https://github.com/coleleavitt/flyrag.git", rev = "8043738cb22d4ab2b0c29e2678790418c5a5a387", features = ["serde"] }
 kenyon = { git = "https://github.com/coleleavitt/kenyon.git", rev = "e1dc0c2b05e586da237d5718f231405aac9dc2e5", features = ["serde"] }
 
-[dev-dependencies]
-pa-agent = { path = "../pa-agent" }
-tempfile = "3"
-
 [lints]
 workspace = true

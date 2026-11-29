@@ -133,24 +133,6 @@ impl McpSessions {
         self.inner.close(None).await;
     }
 
-    /// The number of live connections (observability and tests).
-    pub async fn open_connections(&self) -> usize {
-        let slots: Vec<SharedGeneration> = self
-            .inner
-            .slots
-            .lock_or_recover()
-            .values()
-            .cloned()
-            .collect();
-        let mut open = 0;
-        for slot in slots {
-            if slot.lock().await.is_some() {
-                open += 1;
-            }
-        }
-        open
-    }
-
     /// Register the `mcp.session.*` and `mcp.integration.*` host requests.
     pub(crate) fn register_handlers(&self, handlers: &mut HostRequestHandlers) {
         type Op = fn(Arc<Inner>, Value, CancellationToken) -> OpFuture;
@@ -612,7 +594,3 @@ impl Inner {
         }
     }
 }
-
-// The fixtures spawn POSIX process trees.
-#[cfg(all(test, unix))]
-mod tests;

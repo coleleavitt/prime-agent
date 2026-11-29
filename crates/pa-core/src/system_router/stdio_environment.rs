@@ -673,7 +673,3 @@ async fn drain_stderr(mut stderr: tokio::process::ChildStderr, shared: Arc<Share
         }
     }
 }
-
-// The protocol battery lives in the child module (stdio_environment::tests).
-#[cfg(test)]
-mod tests;

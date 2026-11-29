@@ -353,8 +353,7 @@ pub(crate) fn draw_fullscreen(
     Ok(())
 }
 
-/// Render one frame as plain text (the headless structural dump the tmux verifier and diff
-/// tests use). ANSI styling and OSC zone markers are stripped.
+/// Render one frame as plain text (the headless structural dump the tmux verifier uses). ANSI styling and OSC zone markers are stripped.
 pub fn render_frame_text(view: &mut AgentView, width: u16, height: u16) -> Vec<String> {
     let frame = view.render_frame(width as usize, height as usize);
     frame.iter().map(plain_row).collect()

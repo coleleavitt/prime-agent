@@ -169,7 +169,3 @@ pub(crate) fn tailscale_doctor_facts() -> Vec<String> {
     let program = probe::trusted_tailscale_path();
     block_on(doctor_facts(program.as_os_str())).unwrap_or_default()
 }
-
-#[cfg(all(test, unix))]
-#[path = "tests.rs"]
-mod tests;

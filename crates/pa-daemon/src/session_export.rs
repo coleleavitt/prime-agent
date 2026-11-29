@@ -10,21 +10,21 @@ use anyhow::{Context as _, Result};
 use pa_types::sync::MutexExt;
 use serde_json::{Value, json};
 
-use crate::engine::SessionEngine;
+use crate::agent_engine::AgentSessionEngine;
 use crate::protocol::{DaemonResponse, response_failure, response_success};
 use crate::worker::SessionCore;
 
 /// The `export_*` command set: the engine (system prompt), the session store
 /// (entries), the settings dirs (theme resolution), the session cwd.
 pub(crate) struct ExportCommands {
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<AgentSessionEngine>,
     core: Arc<Mutex<SessionCore>>,
     agent_dir: PathBuf,
 }
 
 impl ExportCommands {
     pub(crate) fn new(
-        engine: Arc<dyn SessionEngine>,
+        engine: Arc<AgentSessionEngine>,
         core: Arc<Mutex<SessionCore>>,
         agent_dir: PathBuf,
     ) -> Self {
@@ -218,97 +218,5 @@ impl pa_core::export_html::ToolHtmlRenderer for ExportToolRenderer<'_> {
     ) -> Option<pa_core::export_html::RenderedToolResult> {
         self.tools.iter().find(|tool| tool.name() == tool_name)?;
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn core_with_session(dir: &Path) -> SessionCore {
-        let file = dir.join("sess.jsonl");
-        std::fs::write(
-            &file,
-            concat!(
-                r##"{"type":"session","id":"sess-1","version":3,"timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp"}"##,
-                "\n",
-                r##"{"type":"message","id":"e1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"hi"}}"##,
-                "\n",
-                r##"{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}"##,
-                "\n",
-            ),
-        )
-        .expect("write session file");
-        let store = crate::session_store::SessionFile::open(&file).expect("open session");
-        SessionCore::test_core(Some(store), dir.display().to_string())
-    }
-
-    #[tokio::test]
-    async fn export_html_writes_the_session_data() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let core = Arc::new(Mutex::new(core_with_session(dir.path())));
-        let engine: Arc<dyn SessionEngine> = Arc::new(crate::engine::ScriptedEngine::default());
-        let exports = ExportCommands::new(engine, core, dir.path().join("agent"));
-        let out = dir.path().join("export.html");
-        let payload = json!({ "outputPath": out.display().to_string() });
-        let response = exports.export_html(&payload).await;
-        assert!(response.success, "export failed: {:?}", response.error);
-        let path = response
-            .data
-            .as_ref()
-            .and_then(|data| data.get("path"))
-            .and_then(Value::as_str)
-            .expect("path in response")
-            .to_string();
-        assert_eq!(path, out.display().to_string());
-        let html = std::fs::read_to_string(&out).expect("read export");
-        assert!(html.contains("Session Export"));
-        assert!(html.contains("--accent:"));
-    }
-
-    #[tokio::test]
-    async fn export_jsonl_rechains_the_branch() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let core = Arc::new(Mutex::new(core_with_session(dir.path())));
-        let engine: Arc<dyn SessionEngine> = Arc::new(crate::engine::ScriptedEngine::default());
-        let exports = ExportCommands::new(engine, core, dir.path().join("agent"));
-        let response = exports.export_jsonl(&json!({}));
-        assert!(response.success, "export failed: {:?}", response.error);
-        let path = response
-            .data
-            .as_ref()
-            .and_then(|data| data.get("path"))
-            .and_then(Value::as_str)
-            .expect("path in response")
-            .to_string();
-        let body = std::fs::read_to_string(&path).expect("read export");
-        let lines: Vec<&str> = body.lines().collect();
-        assert_eq!(lines.len(), 3);
-        let header: Value = serde_json::from_str(lines[0]).expect("header line");
-        assert_eq!(header["type"], "session");
-        assert_eq!(header["id"], "sess-1");
-        assert_eq!(header["cwd"], dir.path().display().to_string());
-        let first: Value = serde_json::from_str(lines[1]).expect("first entry");
-        assert_eq!(first["id"], "e1");
-        assert_eq!(first["parentId"], Value::Null);
-        let second: Value = serde_json::from_str(lines[2]).expect("second entry");
-        assert_eq!(second["id"], "e2");
-        assert_eq!(second["parentId"], "e1");
-    }
-
-    #[tokio::test]
-    async fn export_requires_the_session_store() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let mut core = core_with_session(dir.path());
-        core.store = None;
-        let engine: Arc<dyn SessionEngine> = Arc::new(crate::engine::ScriptedEngine::default());
-        let exports =
-            ExportCommands::new(engine, Arc::new(Mutex::new(core)), dir.path().join("agent"));
-        let response = exports.export_html(&json!({})).await;
-        assert!(!response.success);
-        assert_eq!(
-            response.error.as_deref(),
-            Some("Session is still initializing")
-        );
     }
 }

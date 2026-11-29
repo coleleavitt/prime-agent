@@ -79,7 +79,7 @@ pub const SHIP_LOOK_EVENT: &str = "ship_look";
 pub const SHIP_ENDED_EVENT: &str = "ship_ended";
 pub const SHIP_MERGE_REFUSED_EVENT: &str = "ship_merge_refused";
 
-/// The `ship` settings (Claude Code's constants, settable for tests).
+/// The `ship` settings (Claude Code's constants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShipSettings {
     pub enabled: bool,
@@ -142,35 +142,6 @@ impl ShipSettings {
     }
 }
 
-/// Reads a session's settings.
-pub type SettingsReader = Arc<dyn Fn(&SessionFeatureContext) -> ShipSettings + Send + Sync>;
-/// The clock, in Unix milliseconds.
-pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-/// What the feature reads from its process (injected in tests).
-#[derive(Clone)]
-pub struct ShipOptions {
-    pub settings: SettingsReader,
-    pub clock: Clock,
-    /// The user's home (shell start-up files, git and gh settings).
-    pub home: Option<PathBuf>,
-    /// The `PATH` the commands resolve through.
-    pub path_var: Option<OsString>,
-}
-
-impl Default for ShipOptions {
-    fn default() -> Self {
-        Self {
-            settings: Arc::new(|context: &SessionFeatureContext| {
-                ShipSettings::load(&context.cwd, &context.agent_dir)
-            }),
-            clock: Arc::new(|| u64::try_from(pa_agent::now_ms()).unwrap_or_default()),
-            home: std::env::var_os("HOME").map(PathBuf::from),
-            path_var: std::env::var_os("PATH"),
-        }
-    }
-}
-
 /// One session's ship state.
 #[derive(Default)]
 struct SessionState {
@@ -182,7 +153,6 @@ struct SessionState {
 /// The state every session's handlers share.
 struct Shared {
     sessions: Mutex<HashMap<String, SessionState>>,
-    options: ShipOptions,
 }
 
 /// The feature.
@@ -201,19 +171,17 @@ impl ShipFeature {
     /// The production feature.
     #[must_use]
     pub fn new() -> Self {
-        Self::with(ShipOptions::default())
-    }
-
-    /// A feature over injected options (tests, embedders).
-    #[must_use]
-    pub fn with(options: ShipOptions) -> Self {
         Self {
             shared: Arc::new(Shared {
                 sessions: Mutex::new(HashMap::new()),
-                options,
             }),
         }
     }
+}
+
+/// The clock, in Unix milliseconds.
+fn now_ms() -> u64 {
+    u64::try_from(pa_agent::now_ms()).unwrap_or_default()
 }
 
 fn track(telemetry: Option<&FeatureTelemetry>, event: &str, fields: &[(&str, Value)]) {
@@ -355,11 +323,11 @@ impl Shared {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn pins(&self, cwd: &Path) -> Pins {
+    fn pins(cwd: &Path) -> Pins {
         Pins::record(&PinScope {
             cwd,
-            home: self.options.home.as_deref(),
-            path_var: self.options.path_var.as_deref(),
+            home: std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+            path_var: std::env::var_os("PATH").as_deref(),
         })
     }
 
@@ -385,11 +353,11 @@ impl Shared {
     }
 
     /// End `watch` with `reason`: the event, the record, the status line.
-    fn end(&self, context: &SessionFeatureContext, watch: &mut Watch, reason: EndReason) {
+    fn end(context: &SessionFeatureContext, watch: &mut Watch, reason: EndReason) {
         if !watch.end(reason) {
             return;
         }
-        let now = (self.options.clock)();
+        let now = now_ms();
         track(
             context.telemetry.as_ref(),
             SHIP_ENDED_EVENT,
@@ -430,10 +398,13 @@ impl Shared {
                 ("opened", Value::from(flag("opened"))),
             ]
         };
-        let settings = (self.options.settings)(context);
-        if let Some((reason, message)) =
-            start_refusal(context, settings, self.options.path_var.as_ref(), &binding)
-        {
+        let settings = ShipSettings::load(&context.cwd, &context.agent_dir);
+        if let Some((reason, message)) = start_refusal(
+            context,
+            settings,
+            std::env::var_os("PATH").as_ref(),
+            &binding,
+        ) {
             let kind = if reviews { "review_only" } else { "no_watch" };
             track(
                 context.telemetry.as_ref(),
@@ -442,12 +413,12 @@ impl Shared {
             );
             return Ok(json!({ "started": false, "reason": reason, "message": message }));
         }
-        let now = (self.options.clock)();
-        let pins = self.pins(&context.cwd);
+        let now = now_ms();
+        let pins = Self::pins(&context.cwd);
         let mut sessions = self.sessions();
         let state = sessions.entry(context.session_id.clone()).or_default();
         if let Some(mut old) = state.watch.take() {
-            self.end(context, &mut old, EndReason::NewStart);
+            Self::end(context, &mut old, EndReason::NewStart);
         }
         let mut watch = Watch::new(binding.clone(), reviews, pins, now);
         // A new watch's background look counts from nothing.
@@ -483,9 +454,9 @@ impl Shared {
             .get("pr")
             .and_then(Value::as_u64)
             .ok_or_else(|| anyhow::anyhow!("ship.pass needs the pull request number (pr)"))?;
-        let settings = (self.options.settings)(context);
-        let now = (self.options.clock)();
-        let pins_now = self.pins(&context.cwd);
+        let settings = ShipSettings::load(&context.cwd, &context.agent_dir);
+        let now = now_ms();
+        let pins_now = Self::pins(&context.cwd);
         let mut report = PassReport::from_payload(data);
         report.background_looks = looks_path(context)
             .as_deref()
@@ -530,7 +501,7 @@ impl Shared {
             ],
         );
         if let Some(reason) = look.ended {
-            self.end(context, watch, reason);
+            Self::end(context, watch, reason);
             let prompt = prompts::ended_prompt(&watch.binding, reason, settings.max_days);
             state.watch = None;
             return Ok(json!({ "active": false, "reason": reason.as_str(), "prompt": prompt }));
@@ -564,7 +535,7 @@ impl Shared {
             return json!({ "stopped": false, "message": "No watch is on in this session." });
         };
         let pr = watch.binding.pr;
-        self.end(context, &mut watch, reason);
+        Self::end(context, &mut watch, reason);
         json!({
             "stopped": true,
             "pr": pr,
@@ -605,7 +576,7 @@ impl Shared {
             return;
         };
         if data.get("stop").and_then(Value::as_bool) == Some(true) {
-            self.end(context, watch, EndReason::ModelStop);
+            Self::end(context, watch, EndReason::ModelStop);
             return;
         }
         let first_line = data
@@ -617,7 +588,7 @@ impl Shared {
         if first_line == watch.binding.wake_line() {
             watch.wakeup_armed = true;
         } else {
-            self.end(context, watch, EndReason::ChainEnded);
+            Self::end(context, watch, EndReason::ChainEnded);
         }
     }
 
@@ -647,7 +618,7 @@ impl Shared {
             }
             ChainEnd::LoopCommand => EndReason::ChainEnded,
         };
-        self.end(context, watch, reason);
+        Self::end(context, watch, reason);
     }
 
     /// The run ended: a pass that armed no wake-up ends the watch.
@@ -660,7 +631,7 @@ impl Shared {
             return;
         };
         if watch.on() && watch.pass_in_run && !watch.wakeup_armed {
-            self.end(context, watch, EndReason::NoWakeup);
+            Self::end(context, watch, EndReason::NoWakeup);
         }
         watch.pass_in_run = false;
     }
@@ -794,7 +765,7 @@ impl Shared {
                 .map(|watch| watch.binding.clone());
             if let Some(binding) = binding
                 && let Some(refusal) =
-                    fence::base_refusal(cwd, &binding, target, self.options.path_var.as_deref())
+                    fence::base_refusal(cwd, &binding, target, std::env::var_os("PATH").as_deref())
                         .await
             {
                 return Self::refuse_merge(context, kind, refusal.reason, refusal.message);
@@ -974,7 +945,7 @@ impl SessionFeature for ShipFeature {
         {
             // The record stays `watching`: a resume tells the model the
             // watch was left behind.
-            let now = (self.shared.options.clock)();
+            let now = now_ms();
             watch.ended = Some(EndReason::NewConversation);
             track(
                 context.telemetry.as_ref(),
@@ -996,6 +967,3 @@ impl SessionFeature for ShipFeature {
         vec!["ship", "steward"]
     }
 }
-
-#[cfg(test)]
-mod tests;

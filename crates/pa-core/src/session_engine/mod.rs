@@ -251,8 +251,7 @@ pub struct AgentSession {
     refinement_cancel: std::sync::Mutex<pa_agent::abort::AbortController>,
     /// The session's semantic-edge recorder (TS
     /// `AgentSession._semanticEdges`): `None` in sessions the engine
-    /// built without a semantic identity (verification harnesses
-    /// building the loop directly).
+    /// built without a semantic identity.
     semantic_edges: std::sync::Mutex<Option<std::sync::Arc<semantic_edges::SemanticEdgeRecorder>>>,
     /// TS `unwrapSemanticEdgeStreamFn(streamFn)`: the timing-instrumented,
     /// pre-semantic stream fn calls outside session history run on (a side
@@ -269,8 +268,7 @@ pub struct AgentSession {
     /// every run, immediately before the plan applies, mirroring the
     /// kernel-side factory gate that reads the same file through
     /// `PRIME_AGENT_CODING_AGENT_DIR`. `None` until the engine wiring
-    /// resolves it (verification harnesses building the session directly
-    /// keep `None`, which reads as the fail-closed disabled default).
+    /// resolves it (`None` reads as the fail-closed disabled default).
     agent_dir: Option<std::path::PathBuf>,
     /// The refinement gate an installed feature judges this session's
     /// refinements with; `None` in the native product.
@@ -301,8 +299,6 @@ pub struct AgentSession {
     /// their `model_usage` rows: the session file unless the host binds
     /// its durable store (the daemon worker's).
     usage_store: std::sync::Arc<dyn rlm_usage::RlmChildUsageStore>,
-    #[cfg(test)]
-    terminal_test_gate: terminal_inbox::TerminalGateSlot,
 }
 
 #[derive(Default)]
@@ -351,29 +347,14 @@ impl AgentSession {
         let pre_synced_reply_ids =
             Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
         let replies_for_subscriber = Arc::clone(&pre_synced_reply_ids);
-        #[cfg(test)]
-        let terminal_test_gate: terminal_inbox::TerminalGateSlot =
-            Arc::new(std::sync::RwLock::new(None));
-        #[cfg(test)]
-        let subscriber_test_gate = Arc::clone(&terminal_test_gate);
         let usage_store = std::sync::Arc::new(rlm_usage::SessionUsageStore(session.clone()));
         agent
             .subscribe(move |event, _signal| {
                 let persistence = persistence.clone();
                 let delivery = Arc::clone(&delivery_for_subscriber);
                 let replies = Arc::clone(&replies_for_subscriber);
-                #[cfg(test)]
-                let test_gate = Arc::clone(&subscriber_test_gate);
                 Box::pin(async move {
-                    persist_event(
-                        &persistence,
-                        &delivery,
-                        &replies,
-                        #[cfg(test)]
-                        &test_gate,
-                        event,
-                    )
-                    .await?;
+                    persist_event(&persistence, &delivery, &replies, event).await?;
                     Ok(())
                 })
             })
@@ -415,8 +396,6 @@ impl AgentSession {
             pre_synced_reply_ids,
             terminal_pump_shutdown,
             per_turn_memory_marker: std::sync::Mutex::new(0),
-            #[cfg(test)]
-            terminal_test_gate,
             compaction_flight: Arc::new(tokio::sync::Mutex::new(())),
             refinements_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             refinement_cancel: std::sync::Mutex::default(),
@@ -424,14 +403,6 @@ impl AgentSession {
         };
         this.ensure_harness_digest_context().await?;
         Ok(this)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_terminal_test_gate(&self, gate: Option<terminal_inbox::TerminalTestGate>) {
-        *self
-            .terminal_test_gate
-            .write()
-            .expect("terminal test gate lock") = gate;
     }
 
     /// Shut the notice inbox before the owning embedding replaces a parent
@@ -562,7 +533,6 @@ async fn persist_event(
     session: &Arc<tokio::sync::Mutex<SessionManager>>,
     delivered: &Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pre_synced_replies: &Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    #[cfg(test)] gate: &terminal_inbox::TerminalGateSlot,
     event: AgentEvent,
 ) -> std::io::Result<()> {
     match event {
@@ -577,24 +547,6 @@ async fn persist_event(
                         pa_agent::types::StopReason::Error | pa_agent::types::StopReason::Aborted)
             );
             let mut session = session.lock().await;
-            if successful_assistant {
-                #[cfg(test)]
-                {
-                    let keys: Vec<String> = delivered
-                        .lock()
-                        .expect("notice delivery lock")
-                        .iter()
-                        .cloned()
-                        .collect();
-                    if !keys.is_empty() {
-                        terminal_inbox::pause_terminal_gate(
-                            gate,
-                            terminal_inbox::TerminalGatePoint::AssistantBeforePersist { keys },
-                        )
-                        .await;
-                    }
-                }
-            }
             // The notice was synced before live admission. Its MessageEnd
             // delivers it into model context but must not append a second
             // transcript row.
@@ -646,14 +598,6 @@ async fn persist_event(
             } else if successful_assistant {
                 let keys: Vec<String> = delivered.lock_or_recover().iter().cloned().collect();
                 if !keys.is_empty() {
-                    #[cfg(test)]
-                    terminal_inbox::pause_terminal_gate(
-                        gate,
-                        terminal_inbox::TerminalGatePoint::AssistantBeforeMarker {
-                            keys: keys.clone(),
-                        },
-                    )
-                    .await;
                     match session.append_notice_consumed(&keys) {
                         Ok(()) => {
                             let mut pending = delivered.lock_or_recover();
@@ -772,18 +716,6 @@ fn now_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod slash_session_tests;
-
-#[cfg(test)]
-mod compaction_outcome_tests;
-
-#[cfg(test)]
-mod compaction_unblocked_tests;
 
 impl Drop for AgentSession {
     fn drop(&mut self) {

@@ -113,7 +113,7 @@ From the 2026-11-13 corpus of turns where the user typed `continue`:
    anchor of an existing strong signal), and the data-block / remaining-work
    shapes (autonomous leaf, consistent with its "any stall" contract). Leave the
    genuinely ambiguous shapes (user-imperative, branch-choice) to the model leaf.
-   Tests over the corpus tails. Contained to `pa-guards`.
+   Contained to `pa-guards`.
 2. **One spine, pluggable leaf.** Lift the shared spine into
    `ContinuationPolicy::decide`; make the signal a `ContinuationSignal` trait;
    the current stall-text becomes `HeuristicSignal`. The spine lives where it can

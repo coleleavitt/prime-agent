@@ -34,31 +34,21 @@ pub const SOURCE_ID: &str = "claude-code";
 pub const SOURCE_LABEL: &str = "Claude Code";
 
 /// Claude Code's projects directory: `$CLAUDE_CONFIG_DIR/projects`, else
-/// `~/.claude/projects`. A test process may never resolve the real one.
+/// `~/.claude/projects`.
 #[must_use]
 pub fn projects_root() -> Option<PathBuf> {
-    let root = pa_core::skills::claude_commands::user_claude_dir()?.join("projects");
-    pa_types::platform::test_isolation::guard_state_path("Claude Code transcripts", &root);
-    Some(root)
+    Some(pa_core::skills::claude_commands::user_claude_dir()?.join("projects"))
 }
 
 /// Install the Claude Code session source (once, before any listing).
 pub fn install() {
-    pa_core::session::external_sessions::install(Arc::new(ClaudeCodeSessions::default()));
+    pa_core::session::external_sessions::install(Arc::new(ClaudeCodeSessions));
 }
 
-/// The Claude Code session source; `root` overrides the projects directory
-/// (tests), `None` resolves it at each call.
+/// The Claude Code session source; it resolves the projects directory at each
+/// call.
 #[derive(Debug, Clone, Default)]
-pub struct ClaudeCodeSessions {
-    pub root: Option<PathBuf>,
-}
-
-impl ClaudeCodeSessions {
-    fn root(&self) -> Option<PathBuf> {
-        self.root.clone().or_else(projects_root)
-    }
-}
+pub struct ClaudeCodeSessions;
 
 fn row(summary: SessionSummary) -> ExternalSessionRow {
     ExternalSessionRow {
@@ -244,7 +234,7 @@ impl ExternalSessionSource for ClaudeCodeSessions {
     }
 
     fn list(&self, scope: &ExternalScope) -> Vec<ExternalSessionRow> {
-        let Some(root) = self.root() else {
+        let Some(root) = projects_root() else {
             return Vec::new();
         };
         let rows = match scope {
@@ -255,15 +245,14 @@ impl ExternalSessionSource for ClaudeCodeSessions {
     }
 
     fn find(&self, selector: &str, cwd: &Path) -> ExternalMatch {
-        match self.root() {
+        match projects_root() {
             Some(root) => find(&root, selector, cwd),
             None => ExternalMatch::None,
         }
     }
 
     fn import(&self, id: &str, session_dir: &Path) -> Result<ImportedSession, String> {
-        let root = self
-            .root()
+        let root = projects_root()
             .ok_or_else(|| "Claude Code's projects directory is unknown".to_string())?;
         if !looks_like_id(id) || id.len() != 36 {
             return Err(format!("Not a Claude Code session id: {id}"));

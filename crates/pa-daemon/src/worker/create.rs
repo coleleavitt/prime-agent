@@ -9,7 +9,6 @@ use super::{
     EngineModelSelection,
     Result,
     RlmSessionIdentity,
-    SessionEngine,
     SessionFile,
     VecDeque,
     Worker,
@@ -20,7 +19,7 @@ use super::{
     restore_queue_snapshot,
     session_file_name,
 };
-use crate::agent_engine::CreateSessionResources;
+use crate::agent_engine::{AgentSessionEngine, CreateSessionResources};
 use crate::protocol::DaemonResponse;
 
 impl Worker {
@@ -34,21 +33,6 @@ impl Worker {
         let mut running = self.create_background.lock_or_recover();
         running.retain(|handle| !handle.is_finished());
         running.push(handle);
-    }
-
-    /// Retire this worker in-process (a test's simulated restart): abort the create's
-    /// fire-and-forget tasks, the context-tree refreshes and the turn runner, and close the
-    /// recovery journal. A real retire ends the worker's process and every writer with it; the
-    /// worker here stays referenced by its own tasks, so dropping it stops none of them, and
-    /// a turn it ran after the test removed its dir would recreate `recovery.jsonl` there.
-    #[cfg(all(test, unix))] // its callers, the cloud-inbox restart tests, are unix-only
-    pub(crate) fn retire(&self) {
-        for handle in self.create_background.lock_or_recover().drain(..) {
-            handle.abort();
-        }
-        self.context_tree.abort_refreshes();
-        self.turn_runner.abort();
-        drop(self.recovery.lock_or_recover().take());
     }
 
     pub(super) async fn handle_create(&self, payload: &Value) -> DaemonResponse {
@@ -192,7 +176,6 @@ impl Worker {
             runtime,
             factory_child,
             thinking,
-            child_script,
             ..
         } = placement;
         // The core lock stays inside this block: everything after it may await,
@@ -224,9 +207,7 @@ impl Worker {
             core.turn_completed = false;
             // A fresh session starts live: the previous close ends with
             // the new session.
-            if let Some(agent_engine) = &self.agent_engine {
-                agent_engine.clear_session_closed();
-            }
+            self.engine.clear_session_closed();
             core.auto_compaction_enabled = settings.get_compaction_enabled();
             core.service_tier = configured_tier;
             core.active_service_tier = clamped_tier;
@@ -253,7 +234,6 @@ impl Worker {
             core.rlm_child_id = runtime.rlm_child_id;
             core.parent_active_session_id = runtime.parent_active_session_id;
             core.parent_session_id = runtime.parent_session_id;
-            core.child_script.clone_from(&child_script);
             (self.summary_locked(&core, inputs), rlm_depth)
         };
         // A worker reload over a crashed predecessor's session file: a
@@ -270,14 +250,13 @@ impl Worker {
             .set_queue_modes(Some(steering_mode), Some(follow_up_mode));
         // Seed the engine's RLM identity: recursion depth and bound, the session's
         // persistence ids, the children's default thinking level.
-        if let Err(error) = self.engine.configure_rlm_identity(RlmSessionIdentity {
+        if let Err(error) = self.engine.configure_rlm_identity(&RlmSessionIdentity {
             rlm_depth,
             rlm_max_depth,
             cwd: Some(summary.cwd.clone()),
             session_id: Some(summary.session_id.clone()),
             session_file: summary.session_file.clone(),
             thinking,
-            child_script,
             semantic_spawn: runtime.semantic_spawn,
             factory_child,
         }) {
@@ -306,15 +285,13 @@ impl Worker {
         }
         // Deliberate divergence from TS's eager create build: the response stays
         // model-independent; a build failure surfaces on the first demand seam.
-        if let Some(agent_engine) = &self.agent_engine {
-            let engine = std::sync::Arc::clone(agent_engine);
-            self.spawn_create_background(async move {
-                let Ok(model) = engine.resolve_model() else {
-                    return;
-                };
-                let _ = engine.ensure_core_session_async(&model).await;
-            });
-        }
+        let engine = std::sync::Arc::clone(&self.engine);
+        self.spawn_create_background(async move {
+            let Ok(model) = engine.resolve_model() else {
+                return;
+            };
+            let _ = engine.ensure_core_session_async(&model).await;
+        });
         // Bind the schedule catalog onto the session (artifact partition,
         // job rebind, scheduler start) — TS `rebindCronJobsToState`.
         if let Err(error) = self.bind_scheduled_jobs().await {
@@ -356,9 +333,7 @@ impl Worker {
     /// The agent engine adopts a create's resources; a new create re-resolves the sandbox
     /// against its own override.
     async fn adopt_create_resources(&self, resources: CreateSessionResources) {
-        let Some(agent_engine) = &self.agent_engine else {
-            return;
-        };
+        let agent_engine = &self.engine;
         *agent_engine.sandbox.write_or_recover() = crate::agent_engine::SandboxSlot::Unresolved;
         if let Some(autonomous) = &resources.autonomous {
             let defaults = pa_core::autonomous::settings_default_limits(
@@ -675,11 +650,7 @@ impl Worker {
     /// otherwise keep its last row), and child updates reach the clients as
     /// `rlm_child_update` frames.
     fn wire_child_notifiers(&self) {
-        let Some(children) = self
-            .agent_engine
-            .as_ref()
-            .and_then(|agent_engine| agent_engine.children.as_ref())
-        else {
+        let Some(children) = self.engine.children.as_ref() else {
             return;
         };
         let cache = std::sync::Arc::clone(&self.context_tree);
@@ -858,9 +829,6 @@ struct CreatePlacement {
     runtime: SubagentRuntime,
     factory_child: bool,
     thinking: Option<String>,
-    /// Verification seam (TS children inherit the parent's `sessionConfig`): a scripted
-    /// parent passes its children's engine file down; product creates carry `None`.
-    child_script: Option<String>,
 }
 
 impl CreatePlacement {
@@ -888,7 +856,6 @@ impl CreatePlacement {
                 .get("runtimeMetadata")
                 .is_some_and(|metadata| metadata.get("factory").is_some()),
             thinking: text("thinking"),
-            child_script: text("childScript"),
         })
     }
 }
@@ -1036,7 +1003,7 @@ enum FreshPrefixPlan {
 
 fn append_creation_prefix(
     store: &mut SessionFile,
-    engine: &dyn SessionEngine,
+    engine: &AgentSessionEngine,
     agent_dir: &std::path::Path,
     cwd: &str,
     fresh: bool,
@@ -1063,7 +1030,3 @@ fn append_creation_prefix(
         );
     }
 }
-
-#[cfg(test)]
-#[path = "create_collapse_tests.rs"]
-mod create_collapse_tests;

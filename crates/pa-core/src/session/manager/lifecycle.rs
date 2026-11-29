@@ -1,8 +1,6 @@
 //! The lifecycle concern: the constructors, the open/fork/new/materialize/
 //! adopt arm, and the fork's branch-copy helpers.
 
-#[cfg(test)]
-use super::repair::repair_jsonl_damage;
 use super::{
     AgentMessage,
     CURRENT_SESSION_VERSION,
@@ -172,8 +170,6 @@ impl SessionManager {
             admitted_user_rows: std::collections::VecDeque::new(),
             persist_listeners: Vec::new(),
             write_poison: None,
-            #[cfg(test)]
-            notice_append_fault: false,
             billed_row_sink: None,
         };
         match session_file {
@@ -317,42 +313,6 @@ impl SessionManager {
         Ok(forked)
     }
 
-    /// Open only the compacted active window off the async executor; use
-    /// `active_context` until `ensure_full_history` completes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the windowed session store cannot be opened.
-    #[cfg(test)]
-    pub async fn open_windowed(
-        cwd: &Path,
-        session_dir: &Path,
-        session_file: &Path,
-    ) -> anyhow::Result<Self> {
-        let cwd = cwd.to_owned();
-        let session_dir = session_dir.to_owned();
-        let path = session_file.to_owned();
-        tokio::task::spawn_blocking(move || {
-            repair_jsonl_damage(&path);
-            let Some(window) = super::window::WindowedSessionStore::open(&path)? else {
-                return Ok(Self::open(&cwd, &session_dir, &path));
-            };
-            let mut manager = Self::in_memory(&cwd);
-            manager.session_id = match window.entries().first() {
-                Some(FileEntry::Header { header }) => header.id.clone(),
-                _ => unreachable!("window validates header"),
-            };
-            manager.session_dir = session_dir;
-            manager.session_file = Some(path);
-            manager.persist = true;
-            manager.session_dir_backed = true;
-            // The production adoption path: the test constructor rides the
-            // same detach semantics the daemon's engine uses.
-            manager.adopt_window(window);
-            Ok(manager)
-        })
-        .await?
-    }
     /// Adopt a verified read-only window into an externally persisted
     /// manager: rows go straight to disk, never deferred behind the
     /// bootstrap rule.

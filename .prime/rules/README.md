@@ -38,12 +38,6 @@ Baselined counts are distinct sites on the tree the baselines were written again
 | `pa-lock-unwrap-outside-tests` | `locks.yaml` | refuse | `.lock()/.read()/.write()` + `unwrap`/`expect` outside tests | 118 |
 | `pa-std-guard-across-await` | `locks.yaml` | refuse | a sync guard bound by `let` in async code, with a later statement that awaits | 5 |
 | `pa-spawn-without-text-busy-retry` | `process.yaml` | warn | `Command::new(<computed path>)` in a function that never calls `*_retrying_text_busy` | 49 |
-| `pa-test-env-mutation-without-lock` | `tests-isolation.yaml` | refuse | `env::set_var`/`remove_var` in a test that takes no env lock | 115 |
-| `pa-test-proc-self-fd-number` | `tests-isolation.yaml` | refuse | a test reading `/proc/self/fd/<n>` | 3 |
-| `pa-test-git-without-isolation` | `tests-isolation.yaml` | refuse | `Command::new("git")` in a function that neither uses the fixture helper nor scrubs `GIT_DIR` | 10 |
-| `pa-test-global-count-assertion` | `tests-isolation.yaml` | refuse | `assert_eq!(live_*_count(), N)` / `registry().len()` in a test | 32 |
-| `pa-test-spawn-without-state-isolation` | `tests-isolation.yaml` | refuse | `Command::new(..)` in a function naming `CARGO_BIN_EXE_*` that never uses `TestState` | 14 |
-| `pa-test-engine-on-resolved-agent-dir` | `tests-isolation.yaml` | refuse | a test's `agent_dir:` field set from `agent_dir()` / `get_agent_dir()` / `home_dir()` | 0 |
 | `pa-unvalidated-name-path-join` | `paths.yaml` | warn | `dir.join(name)` / `dir.join(format!("{id}.jsonl"))` with no validator in the function | 91 |
 | `pa-float-parse-js-parity` | `floats.yaml` | warn | `parse::<f64>()`, `f64::from_str`, `from_str::<f64>` outside tests | 18 |
 
@@ -93,80 +87,6 @@ Still open: the toolforge gate and ravo runner spawn the kernel venv python. The
 rest spawn the running binary (`current_exe`, already executing), a binary
 probed once before (safe after one successful exec), user tools (shell, editor,
 browser, clipboard), or PATH tools.
-
-### `pa-test-env-mutation-without-lock`
-
-Tests in one binary share one process environment. Two locks that guard the same
-variable do not serialize each other, and neither does a test that takes no lock.
-`impl` blocks are skipped (guard types' `apply`/`drop`: the constructor holds the
-lock). Confirmed races found with this rule:
-`revival_gate`'s two tests remove `PRIME_AGENT_INTERNAL_SESSION_LEASES` while
-`lease::lease_conflicts_and_releases` relies on it, and `provider_login`'s tests
-remove `PRIME_AGENT_TRACES_API_KEY` while `client_traces` sets it under a private
-lock. `config::expands_tilde` sets `HOME` and never restores it. Most of the
-remaining hits are single-test integration binaries (no concurrency), the
-idempotent `remove_var("TMUX")` in the `pa-tui` headless tests, or variables
-nothing else in the binary reads.
-
-### `pa-test-proc-self-fd-number`
-
-The fd table is process-wide: once an fd closes, another test thread can reuse
-its number at once. The only hit is `socket.rs`'s `fd_target`, which already
-compares the link target (the fix in 95e7d1439), so it is the safe form.
-
-### `pa-test-git-without-isolation`
-
-Git exports `GIT_DIR`, `GIT_WORK_TREE` and their siblings to hooks and `git rebase --exec`
-commands. Tests gated that way inherited the outer repository's selection, and their fixture
-git (`current_dir(tempdir)` changes nothing) re-initialized the real `.git` as bare, wrote a
-`[user]` section into its config, and created a branch and commits in it. Test fixtures build
-repositories through `pa_core::git_env::{fixture_git, run_fixture_git}` (pa-core unit tests:
-`test_support::run_git`; pa-bash: `test_support::{git, run_git}`); product code that acts on a
-directory it owns scrubs with `pa_core::git_env::scrub_repository_selection`. The rule does not
-require `is-test` (fixture helpers are plain functions), so it sets `tests: true`.
-
-The one remaining hit honours the selection on purpose: `session/manager/git.rs`
-`capture_git_context` describes the repository the user's own `git` would use (TS
-`captureGitContext` parity; a dotfiles setup exports `GIT_DIR`/`GIT_WORK_TREE`). The same holds
-for the bash tool and the pa-bash guard probes, which run in the guarded command's environment
-(they spawn through a shell, so the rule does not see them). The regression tests
-`pa_core::git_env::tests::git_tests_leave_an_inherited_repository_untouched` and
-`pa_bash::test_support::tests::guard_tests_leave_an_inherited_repository_untouched` re-run the
-git-running tests under an exported `GIT_DIR` and require the sentinel repository byte-identical.
-
-### `pa-test-global-count-assertion`
-
-A test asserting an exact count on a process-wide registry races the other tests
-in the binary (the `live_kernels` fix in 4f08bda73). No sites are left. The rule
-guards against the pattern coming back.
-
-### `pa-test-spawn-without-state-isolation`
-
-A spawned workspace binary resolves its agent dir, `auth.json`, the shared
-Anthropic account store (`~/.anthropic-accounts`), Claude Code's credentials
-and the kernel venv from the environment the test inherited. A `cargo test`
-started from a prime-agent session inherits the session's
-`PRIME_AGENT_CODING_AGENT_DIR` (the kernel exports it): on 2026-10-08, 32
-spawned binaries that set `HOME` but not the agent dir traced into the real
-`~/.prime/agent/logs/agent.jsonl`, read the real `auth.json` and flushed the
-real global harness ledger. `pa_types::platform::test_isolation::TestState`
-points every one of those paths under the test's temp dir and scrubs the
-inherited redirects (`PRIME_AGENT_*`, `PI_*`, `RLM_*`, `OPENCODE_*`,
-`ANTHROPIC_ACCOUNTS_*`, `CLAUDE_CONFIG_DIR`); apply it right after
-`Command::new`, before the test's own `.env(..)`. The binaries' startup guard
-(`test_isolation::refuse_real_state`) and the agent-dir resolvers refuse a
-real-state path in any test process (`PA_TEST_ISOLATED`, `CARGO_BIN_EXE_*` in
-the environment, or a `deps/<name>-<hash>` harness), judged against the passwd
-home rather than `$HOME`; the rule keeps new spawn sites isolated rather than
-merely refused. Functions naming `PROTECTED_HOME_ENV` are the guard's own tests,
-which leak on purpose against a sentinel home.
-
-### `pa-test-engine-on-resolved-agent-dir`
-
-Every in-process engine in the tests takes an explicit temp agent dir. A test
-that passes the environment-resolved one instead (`agent_dir()`, `home_dir()`)
-works on the real `~/.prime/agent` under the real `HOME`; the resolvers panic
-there in test processes. No sites; the rule guards the pattern.
 
 ### `pa-unvalidated-name-path-join`
 

@@ -192,7 +192,7 @@ extracts them to a content-addressed directory; the live source checkout is neve
 (`crates/pa-core/src/embedded_bundle.rs`). Each runtime identity gets its own venv under `kernel-venvs/<key>/`
 (`crates/pa-core/src/kernel/bootstrap/venv/store.rs`), so switching binaries does not rebuild one shared venv;
 `kernel-venv` is a link to the most recently booted one. The ready handshake refuses a runtime that speaks another
-protocol, and the runtime-ready probe (`RUNTIME_READY_CHECK`) is pinned to `REPL_PROTOCOL_VERSION` by a test.
+protocol, and the runtime-ready probe (`RUNTIME_READY_CHECK`) must equal `REPL_PROTOCOL_VERSION`.
 `PRIME_AGENT_RUNTIME_SOURCE` and `PI_PACKAGE_DIR` stay explicit overrides.
 
 ### The OS sandbox (opt-in)

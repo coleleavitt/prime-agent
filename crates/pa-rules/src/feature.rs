@@ -595,7 +595,6 @@ fn absolute(cwd: &Path, path: &str) -> PathBuf {
 /// The committed content of `path` (`None` when it is not tracked).
 fn committed_blob(cwd: &Path, path: &Path) -> Option<String> {
     let relative = path.strip_prefix(cwd).ok()?;
-    // pa: allow-rule pa-test-git-without-isolation -- reads the session's own repository, as the user's git would
     let output = std::process::Command::new("git")
         .args(["show", &format!("HEAD:{}", relative.display())])
         .current_dir(cwd)

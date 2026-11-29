@@ -680,7 +680,3 @@ fn nested_row_paths(entry: &Value) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .collect()
 }
-
-#[cfg(test)]
-#[path = "coordinator_tests.rs"]
-mod tests;

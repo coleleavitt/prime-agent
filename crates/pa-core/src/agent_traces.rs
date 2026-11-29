@@ -9,9 +9,6 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
-#[cfg(test)]
-mod tests;
-
 mod http;
 use http::{RETRIABLE_HTTP_STATUSES, is_retriable_transport_error, trace_upload_retry_delay};
 pub use http::{

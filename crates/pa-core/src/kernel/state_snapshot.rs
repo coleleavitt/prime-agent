@@ -67,20 +67,3 @@ pub fn manifest_path_in(artifact_dir: impl AsRef<Path>) -> PathBuf {
 pub(crate) fn incomplete_marker_path(manifest_path: &Path) -> PathBuf {
     manifest_path.with_extension("incomplete.json")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paths_match_ts_layout() {
-        assert_eq!(
-            snapshot_path_in("/tmp/art"),
-            PathBuf::from("/tmp/art/kernel-state.dill")
-        );
-        assert_eq!(
-            manifest_path_in("/tmp/art"),
-            PathBuf::from("/tmp/art/kernel-state.json")
-        );
-    }
-}

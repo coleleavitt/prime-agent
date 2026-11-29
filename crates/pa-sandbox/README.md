@@ -141,33 +141,3 @@ serde_json (preserve_order), thiserror, tokio, url, uuid. Consumers:
 the cloud-sandbox attach lanes (`pa-daemon` supervisor and, later,
 `pa-core` session-engine delegation).
 
-## Tests
-
-- In-module unit tests: redaction/preview scrubbing, status parsing,
-  base-URL safety, egress entry validation, create validation, create
-  body field order, strict record parsing, multipart shape and
-  filename escaping, gateway credential validation, auth/exec/upload
-  response parsing, proto goldens and strictness, UUID canonicalization,
-  frame decoding across chunk boundaries, code maps and fault
-  classification.
-- `tests/lifecycle.rs`: scripted in-process transport — wire shapes
-  (URLs, headers, `snake_case` create body, `vm: true`, idempotency key
-  reuse across retries, team scoping), status mapping, delete 404
-  tolerance, wait semantics, no-retry on HTTP errors.
-- `tests/transport_loopback.rs`: the real reqwest transport against a
-  scripted loopback HTTP server — header fidelity, 408/409/502
-  mapping, deadline abort, connection failure, bounded response reads.
-- `tests/gateway_loopback.rs`: the real transport against a loopback
-  gateway — the auth wire, the exact exec/upload/download request
-  shapes (multipart bytes, query encoding), 408/409/502 mapping,
-  redirect refusal with a recording redirect target (the token never
-  hops), error-preview redaction, credential validation, the scaled
-  exec deadline.
-- `tests/command_session_loopback.rs`: the real transport against a
-  loopback ConnectRPC server — the exact Start/Connect/SendInput/
-  SendSignal/Update wire (URLs, headers, envelope, hand-built golden
-  proto bytes), the event stream contract (start resolves the pid;
-  data; end; keepalives skipped), end-of-stream error mapping,
-  compressed/oversize frame refusal, 401 token refresh, unary retries
-  with identical bytes, the create-or-attach re-Start, mid-stream
-  Connect reattach, and release (no signal, no reattach).

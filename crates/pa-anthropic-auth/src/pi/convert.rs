@@ -703,7 +703,7 @@ fn apply_thinking(
             json!({ "type": "adaptive", "display": "summarized" }),
         );
     }
-    // pi tests the level's string: "off" is set, and maps like any level
+    // pi checks the level's string: "off" is set, and maps like any level
     // without an entry.
     let Some(reasoning) = source
         .options
@@ -798,6 +798,3 @@ pub(crate) fn build_request(
         reset_billing_header_cch(&js_json_stringify(&order_claude_code_body(body.clone())));
     BuiltRequest { body, body_text }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

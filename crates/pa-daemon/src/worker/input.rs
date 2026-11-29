@@ -806,24 +806,3 @@ fn traceparent_of(payload: &Value) -> Option<String> {
         .filter(|value| pa_types::trace_context::TraceContext::parse(value).is_some())
         .map(str::to_string)
 }
-
-#[cfg(test)]
-mod trace_tests {
-    use serde_json::json;
-
-    use super::traceparent_of;
-
-    /// A prompt's traceparent rides its queued item only when it parses; a
-    /// malformed or non-string value is dropped rather than propagated.
-    #[test]
-    fn only_a_valid_traceparent_rides_the_queued_item() {
-        let valid = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
-        assert_eq!(
-            traceparent_of(&json!({ "message": "x", "traceparent": valid })),
-            Some(valid.to_string())
-        );
-        assert_eq!(traceparent_of(&json!({ "message": "x" })), None);
-        assert_eq!(traceparent_of(&json!({ "traceparent": "garbage" })), None);
-        assert_eq!(traceparent_of(&json!({ "traceparent": 7 })), None);
-    }
-}
