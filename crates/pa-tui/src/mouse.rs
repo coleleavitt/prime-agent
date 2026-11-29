@@ -30,48 +30,6 @@ pub(crate) const BUTTON_RIGHT: u8 = 2;
 /// 3 with the motion bit and no button): the hover affordance's report.
 pub(crate) const BUTTON_NONE: u8 = 3;
 
-const MODIFIER_SHIFT: u32 = 4;
-const MODIFIER_ALT: u32 = 8;
-const MODIFIER_CTRL: u32 = 16;
-const MOTION_BIT: u32 = 32;
-
-/// Whether `sequence` is a mouse report (SGR `ESC [ <` or legacy X10 `ESC [ M`): both are terminal
-/// noise downstream, so callers consume them even when tracking is disabled.
-pub(crate) fn is_mouse_sequence(sequence: &str) -> bool {
-    sequence.starts_with("\x1b[<") || sequence.starts_with("\x1b[M")
-}
-
-/// Decode an SGR mouse report; `None` for anything that is not a complete
-/// `ESC [ < cb ; cx ; cy (M|m)` sequence.
-pub(crate) fn parse_sgr_mouse_event(sequence: &str) -> Option<MouseEvent> {
-    let rest = sequence.strip_prefix("\x1b[<")?;
-    let final_byte = rest.as_bytes().last()?;
-    if !matches!(final_byte, b'M' | b'm') {
-        return None;
-    }
-    let numbers = rest[..rest.len() - 1].split(';').collect::<Vec<_>>();
-    if numbers.len() != 3 {
-        return None;
-    }
-    let raw = numbers[0].parse::<u32>().ok()?;
-    let x = numbers[1].parse::<u16>().ok()?;
-    let y = numbers[2].parse::<u16>().ok()?;
-    // x/y are one-based in the report; a zero column/row is malformed.
-    if x == 0 || y == 0 {
-        return None;
-    }
-    Some(MouseEvent {
-        button: (raw & !(MODIFIER_SHIFT | MODIFIER_ALT | MODIFIER_CTRL | MOTION_BIT)) as u8,
-        x,
-        y,
-        press: *final_byte == b'M',
-        motion: (raw & MOTION_BIT) != 0,
-        shift: (raw & MODIFIER_SHIFT) != 0,
-        alt: (raw & MODIFIER_ALT) != 0,
-        ctrl: (raw & MODIFIER_CTRL) != 0,
-    })
-}
-
 pub(crate) fn is_wheel_up(event: &MouseEvent) -> bool {
     event.press && event.button == WHEEL_UP
 }

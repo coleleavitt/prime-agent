@@ -198,7 +198,7 @@ pub(crate) fn image_block_rows(image: &PanelImage, block: ImageBlock) -> Vec<Lin
 }
 
 /// Blank the placeholder cells of a row for the plain-text dumps (the
-/// selection copy, the headless frame text): one space per cell.
+/// selection copy): one space per cell.
 pub(crate) fn blank_placeholders(line: &mut Line) {
     use unicode_segmentation::UnicodeSegmentation;
     for span in line.iter_mut() {

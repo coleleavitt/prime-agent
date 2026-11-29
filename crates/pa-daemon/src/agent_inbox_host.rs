@@ -143,7 +143,7 @@ impl AgentSessionEngine {
             "rlm.inbox.list",
             host_handler(move |_payload| {
                 let list = Arc::clone(&list);
-                Box::pin(async move { Ok(list()) })
+                async move { Ok(list()) }
             }),
         );
         let read = Arc::clone(&seams.read);
@@ -151,7 +151,7 @@ impl AgentSessionEngine {
             "rlm.inbox.read",
             host_handler(move |payload| {
                 let read = Arc::clone(&read);
-                Box::pin(async move {
+                async move {
                     let ids = match payload.data.get("ids") {
                         None | Some(Value::Null) => None,
                         Some(Value::Array(ids)) => Some(
@@ -165,7 +165,7 @@ impl AgentSessionEngine {
                         }
                     };
                     read(ids)
-                })
+                }
             }),
         );
         let configure = Arc::clone(&seams.configure);
@@ -173,14 +173,14 @@ impl AgentSessionEngine {
             "rlm.inbox.configure",
             host_handler(move |payload| {
                 let configure = Arc::clone(&configure);
-                Box::pin(async move {
+                async move {
                     let mode = payload
                         .data
                         .get("mode")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
                     configure(mode)
-                })
+                }
             }),
         );
     }
@@ -197,7 +197,7 @@ impl AgentSessionEngine {
             "bash.progress",
             host_handler(move |payload| {
                 let sink = Arc::clone(&progress_sink);
-                Box::pin(async move {
+                async move {
                     let data = &payload.data;
                     let command = data
                         .get("command")
@@ -223,7 +223,7 @@ impl AgentSessionEngine {
                         );
                     }
                     Ok(json!({ "status": "ok" }))
-                })
+                }
             }),
         );
         self.register_agent_watch_handlers(handlers, &sink);
@@ -248,7 +248,7 @@ impl AgentSessionEngine {
             host_handler(move |payload| {
                 let engine = Arc::clone(&agent_weak);
                 let sink = Arc::clone(&agent_sink);
-                Box::pin(async move {
+                async move {
                     let Some(engine) = engine.upgrade() else {
                         anyhow::bail!("watch registration failed: session is closing");
                     };
@@ -294,7 +294,7 @@ impl AgentSessionEngine {
                         "childName": child_name,
                         "messages": initial.message_count,
                     }))
-                })
+                }
             }),
         );
         let list_weak = Arc::clone(&weak);
@@ -302,7 +302,7 @@ impl AgentSessionEngine {
             "rlm.watch.agent_list",
             host_handler(move |_payload| {
                 let engine = Arc::clone(&list_weak);
-                Box::pin(async move {
+                async move {
                     let Some(engine) = engine.upgrade() else {
                         anyhow::bail!("watch listing failed: session is closing");
                     };
@@ -316,7 +316,7 @@ impl AgentSessionEngine {
                             .collect::<Vec<_>>()
                     };
                     Ok(json!({ "watches": watches }))
-                })
+                }
             }),
         );
         let cancel_weak = Arc::clone(&weak);
@@ -324,7 +324,7 @@ impl AgentSessionEngine {
             "rlm.watch.agent_cancel",
             host_handler(move |payload| {
                 let engine = Arc::clone(&cancel_weak);
-                Box::pin(async move {
+                async move {
                     let Some(engine) = engine.upgrade() else {
                         anyhow::bail!("watch cancel failed: session is closing");
                     };
@@ -338,7 +338,7 @@ impl AgentSessionEngine {
                     }
                     let cancelled = engine.watch_host_state().registry.cancel(id);
                     Ok(json!({ "cancelled": cancelled }))
-                })
+                }
             }),
         );
     }

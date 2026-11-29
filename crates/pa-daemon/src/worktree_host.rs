@@ -99,14 +99,14 @@ impl AgentSessionEngine {
             "worktree.enter",
             host_handler(move |payload| {
                 let context = enter_context.clone();
-                Box::pin(async move { context.enter(&payload.data).await })
+                async move { context.enter(&payload.data).await }
             }),
         );
         handlers.register(
             "worktree.exit",
             host_handler(move |payload| {
                 let context = context.clone();
-                Box::pin(async move { context.exit(&payload.data).await })
+                async move { context.exit(&payload.data).await }
             }),
         );
     }

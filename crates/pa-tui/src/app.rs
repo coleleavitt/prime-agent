@@ -20,8 +20,6 @@ pub struct AppOptions {
     pub theme: String,
     /// Replay delay per entry while streaming history (ms). 0 = instant load.
     pub replay_delay_ms: u64,
-    /// Auto-exit after this many ms of runtime (headless verification).
-    pub auto_exit_ms: Option<u64>,
     /// Panic after the first paint (the exit-restore verifier's panic-path driver: a real unwind
     /// on the live surface must still leave the terminal whole).
     pub panic_after_frame: bool,
@@ -32,7 +30,6 @@ impl Default for AppOptions {
         Self {
             theme: "prime".to_string(),
             replay_delay_ms: 0,
-            auto_exit_ms: None,
             panic_after_frame: false,
         }
     }
@@ -98,7 +95,6 @@ fn run_app_surface(
     let theme = load_theme(&options.theme);
     let mut view = AgentView::new(theme);
     let mut running = true;
-    let start = std::time::Instant::now();
     let mut stream_ended = false;
 
     loop {
@@ -147,11 +143,6 @@ fn run_app_surface(
         view.editor.materialize_autocomplete();
         let _ = view.editor.take_events();
 
-        if let Some(ms) = options.auto_exit_ms
-            && start.elapsed() >= Duration::from_millis(ms)
-        {
-            running = false;
-        }
         if !running && stream_ended {
             break;
         }

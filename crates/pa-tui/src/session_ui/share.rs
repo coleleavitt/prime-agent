@@ -340,12 +340,6 @@ impl SessionUi {
         self.dirty = true;
     }
 
-    /// Whether a `/traces upload-all` sweep is in flight (the run loop
-    /// must not end before its outcome row lands).
-    pub(crate) fn traces_upload_pending(&self) -> bool {
-        self.trace_upload.is_some()
-    }
-
     /// One upload-all note (the run loop folds it in): the live counter rewrites the status row in
     /// place; the settled run reports the summary (or the cancel row).
     pub(crate) fn apply_traces_upload_note(
@@ -438,11 +432,8 @@ impl SessionUi {
             self.error_row("No agent messages to copy yet.", view);
             return Ok(());
         };
-        match crate::clipboard::copy_to_clipboard_as(
-            &text,
-            crate::clipboard::CopyFormat::Markdown,
-            &mut self.osc_sink,
-        ) {
+        match crate::clipboard::copy_to_clipboard_as(&text, crate::clipboard::CopyFormat::Markdown)
+        {
             Ok(crate::clipboard::CopyOutcome::Confirmed) => {
                 self.toast("Copied last agent message to clipboard", view);
             }
@@ -590,12 +581,6 @@ impl SessionUi {
         view.share_loader = Some(ShareLoader::new());
         self.dirty = true;
         Ok(())
-    }
-
-    /// Whether a `/share` upload is in flight (the run loop must not end
-    /// before its outcome row lands).
-    pub(crate) fn share_pending(&self) -> bool {
-        self.share.is_some()
     }
 
     /// A `/share` upload settled: drop the loader, clean the temp file, and surface the share URL,

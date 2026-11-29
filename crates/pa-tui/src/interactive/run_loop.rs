@@ -1,14 +1,12 @@
-//! The interactive run loop's per-iteration jobs over its state: the queued input batch with the
-//! headless barriers, the input dispatch, the headless exit gate, the frame-wake inventory, and
+//! The interactive run loop's per-iteration jobs over its state: the queued input batch, the
+//! input dispatch, the frame-wake inventory, and
 //! the spinner and frame gate. The surface loop in `run.rs` owns the receivers its select
 //! borrows and calls these in order.
 
 use super::{
     AgentView,
-    DaemonClient,
     DaemonClientEvent,
     Duration,
-    HeadlessSettle,
     Instant,
     Renderer,
     Result,
@@ -20,10 +18,6 @@ use super::{
     spawn_session_reader,
 };
 use crate::suspend::SuspendTerminal;
-
-/// Headless-only bound on the exit gate after [`UiInput::HeadlessDone`]: a settle member that never
-/// drains would otherwise park the run forever; green settles take milliseconds.
-const HEADLESS_SETTLE_TIMEOUT_MS: u64 = 60_000;
 
 pub(super) const MIN_RENDER_INTERVAL: Duration = Duration::from_millis(16);
 /// The spinner's wall-clock cadence, not the render rate.
@@ -54,70 +48,6 @@ pub(super) async fn sleep_until_armed(at: Option<impl Into<tokio::time::Instant>
     }
 }
 
-/// The `SubmitAndSettle` barrier's daemon round trip: submit the message
-/// as a `prompt_and_wait`, then read the session's event sequence through
-/// `get_rlm_children` — the one read-only command that reports it. Both
-/// requests are bounded by `timeout_ms`.
-async fn settled_sequence(
-    client: &DaemonClient,
-    active_session_id: String,
-    message: String,
-    timeout_ms: u64,
-) -> anyhow::Result<u64> {
-    let input = pa_types::daemon::PromptInput {
-        content: None,
-        images: None,
-        streaming_behavior: Some(pa_types::daemon::StreamingBehavior::Steer),
-        queue_if_busy: Some(true),
-        expand_prompt_templates: None,
-        source: None,
-        agent_message_id: None,
-        custom_message: None,
-        queue_key: None,
-        prefix_messages: None,
-        admission_id: None,
-        rlm_notice_nonce: None,
-    };
-    let waited = client
-        .request_with_timeout(
-            pa_types::daemon::DaemonCommand::PromptAndWait {
-                id: None,
-                active_session_id: active_session_id.clone(),
-                message,
-                input,
-                rest: serde_json::Map::default(),
-            },
-            timeout_ms,
-        )
-        .await?;
-    anyhow::ensure!(waited.success, "prompt_and_wait failed: {:?}", waited.error);
-    let children = client
-        .request_with_timeout(
-            pa_types::daemon::DaemonCommand::GetRlmChildren {
-                id: None,
-                active_session_id,
-                rest: serde_json::Map::default(),
-            },
-            timeout_ms,
-        )
-        .await?;
-    children
-        .data
-        .as_ref()
-        .and_then(|data| data.get("eventSequence"))
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| anyhow::anyhow!("get_rlm_children carried no eventSequence"))
-}
-
-/// Which condition a headless render barrier waits for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NeedleWait {
-    /// `WaitRender`: a frame rendered after arming contains the needle.
-    Shown,
-    /// `WaitGone`: the newest frame no longer contains it.
-    Gone,
-}
-
 /// How a drained input batch ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchEnd {
@@ -143,22 +73,12 @@ pub(super) struct RunLoop {
     /// The inputs waiting for dispatch; the opening phase's typed-ahead rides in first.
     pub(super) pending: VecDeque<UiInput>,
     pub(super) running: bool,
-    /// The headless plan completed (the pane's onboarding drive marks it too).
-    pub(super) headless_done: bool,
-    /// The UI input channel closed (see [`super::run::next_ui_input`]). The opening phase
-    /// reads the same channel: a close it already saw carries over, or the loop's first select
-    /// would discover it, park the arm, and never wake for the typed-ahead steps still queued.
-    pub(super) ui_closed: bool,
-    /// The settle bound's deadline (see [`HEADLESS_SETTLE_TIMEOUT_MS`]).
-    headless_settle_deadline: Option<Instant>,
-    headless_settle_pending: bool,
     pub(super) last_bash_refresh: Instant,
     pub(super) last_factory_refresh: Instant,
     /// The enhanced-key modes settle once (kitty answer or fallback) and report one adoption
-    /// event; headless runs hold pipes and never probe.
+    /// event.
     enhanced_keys_pending: bool,
-    /// The hyperlink capability is env-based, settles at run start; terminal runs report it
-    /// once.
+    /// The hyperlink capability is env-based, settles at run start; the run reports it once.
     hyperlinks_pending: bool,
     /// State changes coalesce into at most one frame per `MIN_RENDER_INTERVAL`;
     /// `render_deadline` is armed while a dirty frame waits out the interval.
@@ -171,50 +91,23 @@ pub(super) struct RunLoop {
     last_pulse_phase: usize,
     /// Whether the Ctrl+C exit hint painted a frame that the expiry must clear.
     hint_painted: bool,
-    wait_idle_deadline: Option<Instant>,
-    /// The headless `SubmitAndSettle` barrier's target and deadline.
-    settle_target: Option<(u64, Instant)>,
-    /// The headless render barrier's armed state: its deadline, and the
-    /// frames captured at arming (the `WaitRender` condition scans only
-    /// frames rendered after the barrier became the queue's head, so a
-    /// needle that already scrolled out of an older frame still satisfies
-    /// it; `WaitGone` checks only the newest frame).
-    wait_render_deadline: Option<Instant>,
-    wait_render_baseline: usize,
-    /// The frame count a holding render barrier last checked: a frame painted after it wakes the
-    /// loop for the re-check (see the frame-wake inventory).
-    wait_render_checked: usize,
 }
 
 impl RunLoop {
-    pub(super) fn new(
-        terminal: bool,
-        pending: VecDeque<UiInput>,
-        ui_closed: bool,
-        headless_done: bool,
-    ) -> Self {
+    pub(super) fn new(pending: VecDeque<UiInput>) -> Self {
         Self {
             pending,
             running: true,
-            headless_done,
-            ui_closed,
-            headless_settle_deadline: None,
-            headless_settle_pending: false,
             last_bash_refresh: Instant::now(),
             last_factory_refresh: Instant::now(),
-            enhanced_keys_pending: terminal,
-            hyperlinks_pending: terminal,
+            enhanced_keys_pending: true,
+            hyperlinks_pending: true,
             last_render_at: None,
             render_deadline: None,
             quiet_tick_deadline: None,
             anim_started: None,
             last_pulse_phase: usize::MAX,
             hint_painted: false,
-            wait_idle_deadline: None,
-            settle_target: None,
-            wait_render_deadline: None,
-            wait_render_baseline: 0,
-            wait_render_checked: 0,
         }
     }
 
@@ -258,224 +151,21 @@ impl RunLoop {
     }
 
     /// Drain the whole queued input batch in this one iteration (TS dispatches every event of a
-    /// stdin chunk): a burst applies as one batch instead of one render pass per event. The
-    /// headless barriers hold at the queue head until their condition (or deadline) releases
-    /// them.
+    /// stdin chunk): a burst applies as one batch instead of one render pass per event.
     pub(super) async fn drain_inputs(
         &mut self,
         session: &mut SessionUi,
         view: &mut AgentView,
         renderer: &mut Renderer,
     ) -> Result<BatchEnd> {
-        let mut inputs_pending = !self.pending.is_empty();
-        // Whether this iteration applied a headless plan step (its frame paints pre-select).
-        let mut step_applied = false;
-        while inputs_pending {
-            inputs_pending = match self.pending.front() {
-                Some(UiInput::WaitIdle { timeout_ms }) => {
-                    let timeout_ms = *timeout_ms;
-                    self.wait_idle_barrier(timeout_ms, session, view)
-                }
-                Some(UiInput::SubmitAndSettle { text, timeout_ms }) => {
-                    let (text, timeout_ms) = (text.clone(), *timeout_ms);
-                    self.settle_barrier(text, timeout_ms, session, view).await
-                }
-                Some(UiInput::WaitRender { needle, timeout_ms }) => {
-                    let (needle, timeout_ms) = (needle.clone(), *timeout_ms);
-                    self.render_barrier(
-                        &needle,
-                        timeout_ms,
-                        NeedleWait::Shown,
-                        session,
-                        view,
-                        renderer,
-                    )
-                }
-                Some(UiInput::WaitGone { needle, timeout_ms }) => {
-                    let (needle, timeout_ms) = (needle.clone(), *timeout_ms);
-                    self.render_barrier(
-                        &needle,
-                        timeout_ms,
-                        NeedleWait::Gone,
-                        session,
-                        view,
-                        renderer,
-                    )
-                }
-                // Timing markers observe the previous frame without dirtying the view or
-                // adding a select/render iteration to the measured input sequence. The render
-                // count rides along: the frame capture dedupes on plain text, so restyle-only
-                // renders need a separate witness.
-                Some(UiInput::Timestamp(sender)) => {
-                    sender.send((Instant::now(), renderer.headless_renders()))?;
-                    self.pending.pop_front();
-                    true
-                }
-                Some(_) => {
-                    let input = self
-                        .pending
-                        .pop_front()
-                        .expect("the queue head was checked");
-                    step_applied = true;
-                    match self.apply_step(input, session, view, renderer).await? {
-                        StepEnd::More => true,
-                        StepEnd::BatchDone => false,
-                        StepEnd::LeaveRun => return Ok(BatchEnd::LeaveRun),
-                    }
-                }
-                // Without this arm the drain loop would spin on the empty queue — the select
-                // below would never run again, starving every render and input after the first
-                // batch.
-                None => false,
-            };
-        }
-        // A headless step paints its frame before the select can fold anything else in: a
-        // transient state the step mounted (the `/share` loader while `gh` runs) would otherwise
-        // be replaced unpainted when its outcome arm wins the select's race against the frame.
-        if step_applied && session.dirty && !renderer.is_terminal() {
-            renderer.render_headless(session, view);
-            self.last_pulse_phase = view.pulse_frame;
-            self.render_deadline = None;
+        while let Some(input) = self.pending.pop_front() {
+            match self.apply_step(input, session, view, renderer).await? {
+                StepEnd::More => {}
+                StepEnd::BatchDone => break,
+                StepEnd::LeaveRun => return Ok(BatchEnd::LeaveRun),
+            }
         }
         Ok(BatchEnd::Drained)
-    }
-
-    /// The `WaitIdle` barrier: a parked follow-up/steering message keeps the barrier waiting
-    /// until the session delivers it, and so does a picked-up prompt whose turn is still
-    /// preparing (the "Starting" row: between the previous turn's end and this turn's start,
-    /// the turn is inactive and the lanes are empty); a submit whose round trip is still armed
-    /// holds the barrier too (the async submit resolves off the render path). Returns whether
-    /// the batch continues.
-    fn wait_idle_barrier(
-        &mut self,
-        timeout_ms: u64,
-        session: &mut SessionUi,
-        view: &mut AgentView,
-    ) -> bool {
-        let busy = session.turn_active
-            || !view.queued.is_empty()
-            || view.queued.starting.is_some()
-            || session.prompt_submits_in_flight() > 0;
-        if !busy {
-            self.wait_idle_deadline = None;
-            self.pending.pop_front();
-            return true;
-        }
-        match self.wait_idle_deadline {
-            None => {
-                self.wait_idle_deadline = Some(Instant::now() + Duration::from_millis(timeout_ms));
-            }
-            Some(deadline) if Instant::now() > deadline => {
-                self.wait_idle_deadline = None;
-                self.pending.pop_front();
-                session.note("timed out waiting for the turn to finish", view);
-            }
-            Some(_) => {}
-        }
-        false
-    }
-
-    /// The `SubmitAndSettle` barrier. The supervisor races its response and event queues in one
-    /// select, so the response arriving proves nothing: hold until this run has processed the
-    /// settled sequence. Returns whether the batch continues.
-    async fn settle_barrier(
-        &mut self,
-        text: String,
-        timeout_ms: u64,
-        session: &mut SessionUi,
-        view: &mut AgentView,
-    ) -> bool {
-        let Some((settled, deadline)) = self.settle_target else {
-            match settled_sequence(
-                &session.client,
-                session.active_session_id.clone(),
-                text,
-                timeout_ms,
-            )
-            .await
-            {
-                Ok(settled) => {
-                    self.settle_target =
-                        Some((settled, Instant::now() + Duration::from_millis(timeout_ms)));
-                }
-                Err(error) => {
-                    session.note(&format!("settle barrier failed: {error:#}"), view);
-                    self.pending.pop_front();
-                }
-            }
-            return true;
-        };
-        if session.last_event_sequence >= settled {
-            self.settle_target = None;
-            self.pending.pop_front();
-            return true;
-        }
-        if Instant::now() > deadline {
-            session.note("timed out waiting for the turn to settle", view);
-            self.settle_target = None;
-            self.pending.pop_front();
-            return true;
-        }
-        false
-    }
-
-    /// The render barrier: `WaitRender` holds until a frame rendered after arming contains the
-    /// needle; `WaitGone` holds until the newest frame cleared it (the baseline is recorded at
-    /// arming). The timeout note never embeds the needle: quoting it would make a timed-out wait
-    /// satisfy the very condition that failed. Returns whether the batch continues.
-    fn render_barrier(
-        &mut self,
-        needle: &str,
-        timeout_ms: u64,
-        wait: NeedleWait,
-        session: &mut SessionUi,
-        view: &mut AgentView,
-        renderer: &Renderer,
-    ) -> bool {
-        let shown = wait == NeedleWait::Shown;
-        let frames = renderer.headless_frames();
-        let Some(deadline) = self.wait_render_deadline else {
-            let current_state_ok = frames.is_some_and(|frames| {
-                frames
-                    .last()
-                    .is_some_and(|frame| frame.contains(needle) == shown)
-            });
-            if current_state_ok {
-                self.pending.pop_front();
-                return true;
-            }
-            self.wait_render_baseline = frames.map_or(0, <[String]>::len);
-            self.wait_render_checked = self.wait_render_baseline;
-            self.wait_render_deadline = Some(Instant::now() + Duration::from_millis(timeout_ms));
-            return false;
-        };
-        let satisfied = frames.is_some_and(|frames| match wait {
-            NeedleWait::Shown => frames
-                .get(self.wait_render_baseline..)
-                .unwrap_or_default()
-                .iter()
-                .any(|frame| frame.contains(needle)),
-            NeedleWait::Gone => !frames.last().is_some_and(|frame| frame.contains(needle)),
-        });
-        if satisfied {
-            self.wait_render_deadline = None;
-            self.pending.pop_front();
-            return true;
-        }
-        if Instant::now() > deadline {
-            self.wait_render_deadline = None;
-            self.pending.pop_front();
-            session.note(
-                match wait {
-                    NeedleWait::Shown => "timed out waiting for the headless render condition",
-                    NeedleWait::Gone => "timed out waiting for the headless render to clear",
-                },
-                view,
-            );
-            return true;
-        }
-        self.wait_render_checked = frames.map_or(0, <[String]>::len);
-        false
     }
 
     /// Apply one input, paint it, and decide whether the batch goes on.
@@ -494,17 +184,14 @@ impl RunLoop {
         // Paint the handled input in this iteration: the select below can otherwise wait out its
         // 50ms tick before the next draw, felt as keystroke-to-render lag. A handoff paints
         // nothing: the next surface owns the pane.
-        if let Some(terminal) = renderer
-            .is_terminal_mut()
-            .filter(|_| !chunk_end || session.dirty)
-        {
+        if !chunk_end || session.dirty {
             if !session.open_agents_view && session.pending_selection.is_none() {
                 // The inline paint must reflect tray state the handled key just armed (the
                 // Ctrl+C exit hint): the refresh below the select only reaches the frame
                 // gate, and the inline paint clears `dirty` — an idle terminal would
                 // otherwise never show the armed hint.
                 view.chrome.tray_override = session.tray_override(view);
-                crate::app::draw(terminal, view)?;
+                crate::app::draw(renderer.terminal_mut(), view)?;
                 // The 16ms gate measures its interval from this frame.
                 self.last_render_at = Some(Instant::now());
                 self.last_pulse_phase = view.pulse_frame;
@@ -521,23 +208,15 @@ impl RunLoop {
         // teardown below must run this iteration, not after the select's 50ms idle tick
         // parks the loop — that park reads as switch latency. A HANDOFF takes the leave now
         // (its next surface owns the pane). A non-handoff exit keeps the tail pass: its
-        // frame gate paints the final chat frame the exit's main-screen flush shows;
-        // headless keeps the tail pass so captured frames stay identical.
-        if renderer.is_terminal() && session.exit_requested {
+        // frame gate paints the final chat frame the exit's main-screen flush shows.
+        if session.exit_requested {
             session.exit_reason = "session_request";
             if session.open_agents_view || session.pending_selection.is_some() {
                 return Ok(StepEnd::LeaveRun);
             }
             return Ok(StepEnd::BatchDone);
         }
-        // Headless input keeps the one-step-per-iteration order the plans were written
-        // against: every step renders before the next applies (the captured frame sequence
-        // IS the verifier evidence). The terminal path keeps the full batch drain.
-        if renderer.is_terminal() {
-            Ok(StepEnd::More)
-        } else {
-            Ok(StepEnd::BatchDone)
-        }
+        Ok(StepEnd::More)
     }
 
     /// Dispatch one input to the session.
@@ -565,37 +244,11 @@ impl RunLoop {
             UiInput::Mouse(event) => {
                 session.handle_mouse(event, view);
             }
-            // The headless plan's pause step or the end of a terminal write: the queued
-            // keystroke batch ahead of this barrier is fully handled, so the parked
-            // suggestions materialize now (into this input's inline paint on a terminal).
-            UiInput::SettleIdle | UiInput::InputChunkEnd => {
+            // The end of a terminal write: the queued keystroke batch ahead of it is fully
+            // handled, so the parked suggestions materialize now (into this input's inline
+            // paint).
+            UiInput::InputChunkEnd => {
                 session.materialize_editor_autocomplete(view);
-            }
-            UiInput::Submit(text) => {
-                session.stop_selection_auto_scroll();
-                let dispatched = session
-                    .submit_prompt(&text, crate::session_ui::SubmitBehavior::Steer, view)
-                    .await;
-                if let Err(error) = dispatched {
-                    // A rejected submission surfaces the `⚠ Error` row and keeps the client
-                    // mounted with the draft restored.
-                    session.error_row(&format!("{error:#}"), view);
-                    view.editor.set_text(&text);
-                    session.dirty = true;
-                }
-                if session.pending_traces_login() {
-                    session.run_traces_login(view);
-                }
-            }
-            UiInput::Timestamp(_) => unreachable!("timing marker handled above"),
-            UiInput::HeadlessDone => self.headless_done = true,
-            UiInput::WaitRender { .. } | UiInput::WaitGone { .. } => {
-                unreachable!("render barrier handled above")
-            }
-            UiInput::ScrollTop => {
-                session.stop_selection_auto_scroll();
-                view.scroll_to_top();
-                session.window.request_head();
             }
             UiInput::Resize => {
                 session.stop_selection_auto_scroll();
@@ -605,9 +258,6 @@ impl RunLoop {
                 // A font-size change resizes the cells, not just the grid (and a
                 // tmux layout change can move the pane).
                 crate::terminal_image::terminal_resized();
-            }
-            UiInput::WaitIdle { .. } | UiInput::SubmitAndSettle { .. } => {
-                unreachable!("barrier handled above")
             }
         }
         Ok(())
@@ -640,7 +290,7 @@ impl RunLoop {
         if session.pending_traces_login() {
             session.run_traces_login(view);
         }
-        if session.take_suspend_request() && renderer.is_terminal_mut().is_some() {
+        if session.take_suspend_request() {
             suspend_to_shell(session, view, renderer);
         }
         if let Some(command) = session.take_external_editor_request() {
@@ -654,50 +304,12 @@ impl RunLoop {
         Ok(())
     }
 
-    /// The headless exit gate: the plan completed, and the run ends once every settle member
-    /// drains (an in-flight `/share` upload or inline auth flow holds the run open like an
-    /// active turn; a live terminal never ends the run on its own). The members are snapshotted
-    /// so the bound can name what stuck. Returns whether the run ends.
-    pub(super) fn headless_settled(
-        &mut self,
-        session: &SessionUi,
-        view: &AgentView,
-    ) -> Result<bool> {
-        if !self.headless_done {
-            return Ok(false);
-        }
-        let settle = HeadlessSettle::snapshot(
-            session,
-            view,
-            self.pending.len(),
-            self.wait_idle_deadline.is_some(),
-        );
-        if settle.settled() {
-            return Ok(true);
-        }
-        // The settle bound: the gate's wait is the harness's only unbounded one, so a member
-        // that never drains fails the run with its name instead of wedging the headless run
-        // forever.
-        self.headless_settle_pending = true;
-        let deadline = self
-            .headless_settle_deadline
-            .get_or_insert(Instant::now() + Duration::from_millis(HEADLESS_SETTLE_TIMEOUT_MS));
-        if Instant::now() >= *deadline {
-            anyhow::bail!(
-                "the headless run's settle did not complete within {}ms of the plan's completion: {}",
-                HEADLESS_SETTLE_TIMEOUT_MS,
-                settle.blockers().join("; ")
-            );
-        }
-        Ok(false)
-    }
-
     /// The frame-wake inventory: every pending-work state whose observation needs a loop
     /// iteration arms the frame deadline here, pre-select, so a dirty frame (the open's first
     /// paint; a keystroke's toast or hint) never parks behind a select with no other wake. The
-    /// headless barriers' deadlines and the hint/toast expiry arm HERE, not after the frame
-    /// gate; the quiet tick arms while parked work waits for typing to pause.
-    pub(super) fn arm_wakes(&mut self, session: &SessionUi, view: &AgentView, renderer: &Renderer) {
+    /// hint/toast expiry arms HERE, not after the frame gate; the quiet tick arms while parked
+    /// work waits for typing to pause.
+    pub(super) fn arm_wakes(&mut self, session: &SessionUi, view: &AgentView) {
         // An exit key must not wait out the select: the loop condition consumes
         // `running`/`exit_requested` at the NEXT wake, and the input batch's bare `break` only
         // leaves the batch. The frame arm is the one that can wake now, so a pending exit takes
@@ -709,35 +321,9 @@ impl RunLoop {
         {
             self.render_deadline = Some(Instant::now());
         }
-        // Headless plan steps apply one per iteration, and once the driver's channel closed its
-        // arm parks (see [`super::run::next_ui_input`]), so the queue wakes its own next
-        // iteration: a runnable head step wakes the loop now, and a holding render barrier as
-        // soon as a frame painted after its last check. The state barriers (`WaitIdle`,
-        // `SubmitAndSettle`) wake on the session events that release them, plus their own
-        // deadlines below. An open channel keeps its own pacing: the driver's next send is the
-        // wake.
-        if self.ui_closed && !renderer.is_terminal() {
-            let wake_now = match self.pending.front() {
-                None | Some(UiInput::WaitIdle { .. } | UiInput::SubmitAndSettle { .. }) => false,
-                Some(UiInput::WaitRender { .. } | UiInput::WaitGone { .. }) => {
-                    renderer.headless_frames().map_or(0, <[String]>::len)
-                        != self.wait_render_checked
-                }
-                Some(_) => true,
-            };
-            if wake_now {
-                self.render_deadline = Some(Instant::now());
-            }
-        }
-        let barrier_deadlines = [
-            self.wait_idle_deadline,
-            self.wait_render_deadline,
-            self.settle_target.map(|(_, deadline)| deadline),
-        ];
-        for deadline in barrier_deadlines
+        for deadline in session
+            .ctrl_c_hint_expiry()
             .into_iter()
-            .flatten()
-            .chain(session.ctrl_c_hint_expiry())
             .chain(view.toasts.next_expiry())
         {
             self.wake_at(deadline);
@@ -751,18 +337,10 @@ impl RunLoop {
         if let Some(started) = self.anim_started {
             self.wake_at(next_spinner_deadline(started, Instant::now()));
         }
-        // A settle waiting out a member is pending work like the
-        // autocomplete park: the gate runs at the loop top, so its
-        // re-check (and the settle bound's expiry) needs this arm's
-        // wake — a fully quiet select would otherwise park the
-        // settle forever, and the bound itself fires only on an
-        // iteration. Terminal runs never arm it (`headless_done`
-        // exists only on the headless harness). The window anchors at the first iteration that
-        // sees pending work: another arm's wake must not restart it, or a streaming reply
-        // starves the parked request.
-        let quiet_work = view.editor.has_pending_autocomplete()
-            || session.selection_auto_scroll_armed()
-            || (self.headless_done && self.headless_settle_pending);
+        // The quiet window anchors at the first iteration that sees pending work: another
+        // arm's wake must not restart it, or a streaming reply starves the parked request.
+        let quiet_work =
+            view.editor.has_pending_autocomplete() || session.selection_auto_scroll_armed();
         self.quiet_tick_deadline = if quiet_work {
             self.quiet_tick_deadline
                 .or_else(|| Some(Instant::now() + QUIET_TICK_INTERVAL))
@@ -851,19 +429,6 @@ impl RunLoop {
             }
             return Ok(());
         }
-        let Some(terminal) = renderer.is_terminal_mut() else {
-            // Headless capture keeps the per-change frame sequence
-            // the verifiers assert on: no wall-clock interval applies.
-            // The paint bookkeeping matches the terminal's: a paint
-            // satisfied the armed deadline, and the pre-select
-            // inventory re-arms every wake still pending, so the
-            // harness runs the terminal's wake path.
-            renderer.render_headless(session, view);
-            session.dirty = false;
-            self.last_pulse_phase = view.pulse_frame;
-            self.render_deadline = None;
-            return Ok(());
-        };
         if let Some(last) = self
             .last_render_at
             .filter(|at| at.elapsed() < MIN_RENDER_INTERVAL)
@@ -871,7 +436,7 @@ impl RunLoop {
             self.render_deadline = Some(last + MIN_RENDER_INTERVAL);
             return Ok(());
         }
-        crate::app::draw(terminal, view)?;
+        crate::app::draw(renderer.terminal_mut(), view)?;
         session.dirty = false;
         self.last_render_at = Some(Instant::now());
         self.last_pulse_phase = view.pulse_frame;
@@ -968,8 +533,7 @@ pub(super) async fn fold_session_events(
 
 /// Hand the terminal to the shell and stop the process group; execution continues here once the
 /// user foregrounds the process, where the cycle re-applies raw mode, the alt screen, and SGR
-/// mouse tracking. Headless runs keep no terminal renderer, so the request is observed and
-/// dropped.
+/// mouse tracking.
 fn suspend_to_shell(session: &mut SessionUi, view: &mut AgentView, renderer: &mut Renderer) {
     match crate::suspend::suspend_cycle(
         &mut crate::suspend::ProcessSignals,
@@ -987,20 +551,14 @@ fn suspend_to_shell(session: &mut SessionUi, view: &mut AgentView, renderer: &mu
 }
 
 /// Hand the terminal to the configured editor, then resume. The input reader would steal the
-/// editor's keys, so it stops (flag + join) and respawns after the resume. Headless runs own no
-/// reader and skip the handoff.
+/// editor's keys, so it stops (flag + join) and respawns after the resume.
 async fn edit_in_external_editor(
     command: &str,
     session: &mut SessionUi,
     view: &mut AgentView,
     renderer: &mut Renderer,
 ) {
-    let (ui_tx, exit_guard) = match &*renderer {
-        Renderer::Terminal {
-            ui_tx, exit_guard, ..
-        } => (ui_tx.clone(), exit_guard.clone()),
-        Renderer::Headless { .. } => return,
-    };
+    let (ui_tx, exit_guard) = (renderer.ui_tx.clone(), renderer.exit_guard.clone());
     crate::input::stop_reader();
     // The suspend path's SIGINT shield: the handoff restores cooked mode (ISIG), and a
     // cooked-mode editor wrapper (`code --wait`, `subl -w`) turns Ctrl+C into SIGINT for the

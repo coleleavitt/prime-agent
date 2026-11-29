@@ -415,18 +415,18 @@ pub fn register_agent_message_host_handlers<C: AgentMessageController + 'static>
     handlers.register(
         "agent_message.list_agents",
         host_handler(|_payload| {
-            Box::pin(async {
+            async {
                 Err(anyhow::anyhow!(
                     "agent_message.list_agents was removed; the family roster now lives in agent_observe.list_agents(). Restart the Python kernel to load the current skills, then call await agent_observe.list_agents()."
                 ))
-            })
+            }
         }),
     );
     handlers.register(
         "agent_message.send",
         host_handler(move |payload| {
             let controller = controller.clone();
-            Box::pin(async move {
+            async move {
                 let data = payload.data;
                 // A kernel still running the pre-removal skill sends a
                 // positional `target` (upstream #2150): name the removal and
@@ -536,7 +536,7 @@ pub fn register_agent_message_host_handlers<C: AgentMessageController + 'static>
                     })
                     .await?;
                 Ok(receipt_value(&receipt))
-            })
+            }
         }),
     );
 }

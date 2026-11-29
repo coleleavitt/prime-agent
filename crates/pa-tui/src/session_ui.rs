@@ -288,7 +288,6 @@ pub(crate) struct SessionUi {
     /// frames land on nothing (a new assistant message re-arms a reused id).
     aborted_tools: std::collections::HashSet<String>,
     pub(crate) last_assistant_text: Option<String>,
-    pub(crate) osc_sink: crate::clipboard::OscSink,
     pending_confirm: Option<PendingConfirm>,
     traces: Option<crate::traces::TracesCommandsHandle>,
     provider_auth: Option<crate::provider_auth::ProviderAuthCommandsHandle>,
@@ -429,8 +428,7 @@ pub(crate) struct SessionUi {
     /// Monotonic submit generation: every submit bumps it, and a failed
     /// one's draft-restore right dies under any newer submit.
     input_submission_generation: u64,
-    /// Armed prompt round trips (one per spawned request): the headless
-    /// idle and exit gates treat an in-flight submit as busy.
+    /// Armed prompt round trips (one per spawned request).
     prompt_in_flight: usize,
     /// A compaction settled: the tray's context usage refreshes.
     pub(crate) compaction_settled: bool,
@@ -491,14 +489,8 @@ pub(crate) struct SessionUi {
     suspend_adoption_emitted: bool,
     selection_auto_scroll: Option<SelectionAutoScroll>,
     selection_adoption_emitted: bool,
-    /// Texts copied out by finished selections this run (headless runs
-    /// have no terminal to write OSC 52 to; the verifier reads these).
-    pub(crate) copies: Vec<String>,
     pub(crate) pressed_hyperlink: Option<String>,
     pub(crate) left_mouse_dragged: bool,
-    /// Links opened by clicks this run (headless runs have no terminal to
-    /// hand a browser to; the verifier reads these).
-    pub(crate) opened_urls: Vec<String>,
     /// The click target under the last plain left press: the release fires it
     /// when it lands on the same row without a drag between.
     pub(crate) pressed_click: Option<PressedClick>,
@@ -852,17 +844,9 @@ impl SessionUi {
                 .collect(),
         ))
     }
-
-    pub(crate) fn prompt_submits_in_flight(&self) -> usize {
-        self.prompt_in_flight
-    }
 }
 
 impl SessionUi {
-    pub(crate) fn reload_pending(&self) -> bool {
-        self.reload.is_some()
-    }
-
     /// The settled external-editor round trip: a saved text replaces the editor draft; a non-zero
     /// exit keeps it (TS is silent); an IO/spawn failure surfaces the error row TS swallows.
     pub(crate) fn apply_external_editor_outcome(

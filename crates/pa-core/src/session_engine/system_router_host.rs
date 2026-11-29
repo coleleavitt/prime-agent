@@ -69,7 +69,7 @@ pub fn register_system_router_handlers(
         "system_router.run",
         host_handler(move |payload| {
             let config = Arc::clone(&config);
-            Box::pin(async move { handle_system_router_run(&config, &payload.data).await })
+            async move { handle_system_router_run(&config, &payload.data).await }
         }),
     );
 }

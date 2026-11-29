@@ -516,9 +516,14 @@ impl Editor {
     }
 
     fn push_undo_snapshot(&mut self) {
+        const MAX_UNDO_SNAPSHOTS: usize = 100;
         // A new edit invalidates the redo history (standard editor semantics; the TS product has no
         // redo).
         self.redo_stack.clear();
+        // Each snapshot copies the stored paste bodies, so the history is bounded.
+        if self.undo_stack.len() >= MAX_UNDO_SNAPSHOTS {
+            self.undo_stack.remove(0);
+        }
         self.undo_stack.push(self.current_snapshot());
     }
 

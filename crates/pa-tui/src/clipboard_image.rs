@@ -325,15 +325,6 @@ if (!types.containsObject($.NSPasteboardTypePNG)) {{
 /// Wayland tries `wl-paste` then `xclip`; WSL additionally falls through to PowerShell;
 /// X11 uses `xclip`; macOS reads through osascript. Termux exposes no clipboard image path.
 pub async fn read_clipboard_image() -> ClipboardOutcome {
-    // Verification seam (never set by the product): a harness without a display server
-    // cannot drive the real clipboard readers, so a fixture file stands in for the
-    // clipboard and travels the exact paste path from there.
-    if let Some(path) = std::env::var_os("PRIME_AGENT_TEST_CLIPBOARD_IMAGE") {
-        return match std::fs::read(path) {
-            Ok(bytes) => clipboard_image_from_bytes(&bytes),
-            Err(_) => ClipboardOutcome::None,
-        };
-    }
     if std::env::var_os("TERMUX_VERSION").is_some() {
         return ClipboardOutcome::None;
     }

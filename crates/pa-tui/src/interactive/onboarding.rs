@@ -6,7 +6,6 @@ use super::{
     Duration,
     ExitGuard,
     Future,
-    Instant,
     KeybindingsManager,
     Pin,
     Renderer,
@@ -120,23 +119,6 @@ pub(super) struct PaneDrive<'a> {
     pub(super) exit_guard: &'a ExitGuard,
     pub(super) keybindings: KeybindingsManager,
     pub(super) auth_panel_rx: &'a mut mpsc::UnboundedReceiver<crate::auth_panel::AuthPanelRequest>,
-    /// The run loop's headless-plan-completed flag: the pane marks it when the plan's
-    /// `HeadlessDone` lands while it owns the input channel, so the run loop's idle gate still ends
-    /// the run.
-    pub(super) headless_done: &'a mut bool,
-}
-
-/// The pane drive's render barrier (the run loop's barrier contract): condition steps hold the
-/// queued input batch behind them until a frame rendered after arming satisfies the condition.
-enum PaneBarrier {
-    /// `WaitRender`: a frame rendered at or after the baseline contains the needle.
-    Render {
-        needle: String,
-        baseline: usize,
-        deadline: Instant,
-    },
-    /// `WaitGone`: the newest frame no longer contains the needle.
-    Gone { needle: String, deadline: Instant },
 }
 
 /// Draw the mounted onboarding screen and drive it until a key decides, the exit keys quit,
@@ -147,57 +129,23 @@ async fn drive_onboarding_pane(
     drive: &mut PaneDrive<'_>,
     mut screen: crate::onboarding::OnboardingScreen,
     mut flow: Option<OnboardingFlowTask>,
-    osc_sink: &mut crate::clipboard::OscSink,
 ) -> Result<(crate::onboarding::OnboardingScreen, PaneOutcome)> {
-    let mut barrier: Option<PaneBarrier> = None;
     loop {
-        if let Some(armed) = barrier.take() {
-            let satisfied = drive
-                .renderer
-                .headless_frames()
-                .is_some_and(|frames| match &armed {
-                    PaneBarrier::Render {
-                        needle, baseline, ..
-                    } => frames
-                        .get(*baseline..)
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|frame| frame.contains(needle.as_str())),
-                    PaneBarrier::Gone { needle, .. } => !frames
-                        .last()
-                        .is_some_and(|frame| frame.contains(needle.as_str())),
-                });
-            let expired = match &armed {
-                PaneBarrier::Render { deadline, .. } | PaneBarrier::Gone { deadline, .. } => {
-                    Instant::now() > *deadline
-                }
-            };
-            if !satisfied && !expired {
-                barrier = Some(armed);
-            }
-        }
         view.onboarding = Some(screen);
-        match drive.renderer {
-            Renderer::Terminal { .. } => {
-                if let Some(renderer) = drive.renderer.is_terminal_mut()
-                    && let Err(error) = crate::app::draw(renderer, view)
-                {
-                    // A failed frame ends the pane: end a still-running login flow with it
-                    // (the cooperative cancel reaches the blocking login body, so no path
-                    // leaves a detached flow writing credentials).
-                    if let Some(task) = flow.take() {
-                        task.end().await;
-                    }
-                    return Err(error);
-                }
+        if let Err(error) = crate::app::draw(drive.renderer.terminal_mut(), view) {
+            // A failed frame ends the pane: end a still-running login flow with it
+            // (the cooperative cancel reaches the blocking login body, so no path
+            // leaves a detached flow writing credentials).
+            if let Some(task) = flow.take() {
+                task.end().await;
             }
-            Renderer::Headless { .. } => drive.renderer.render_headless_pane(view),
+            return Err(error);
         }
         let Some(mut pane) = view.onboarding.take() else {
             unreachable!("the pane mounts at the top of every iteration");
         };
         tokio::select! {
-            maybe_input = drive.ui_rx.recv(), if barrier.is_none() => {
+            maybe_input = drive.ui_rx.recv() => {
                 // Without this arm the always-ready `recv()` spins the redraw loop hot.
                 let Some(input) = maybe_input else {
                     // The cooperative cancel reaches the blocking login body.
@@ -215,7 +163,7 @@ async fn drive_onboarding_pane(
                     // Every key that reaches the pane is handled (the force-quit guard counts
                     // the Ctrl+C presses).
                     drive.exit_guard.note_key_handled(&key_id);
-                    if let Some(decision) = pane.handle_key(&key_id, &drive.keybindings, osc_sink) {
+                    if let Some(decision) = pane.handle_key(&key_id, &drive.keybindings) {
                         // A decision tears the pane down mid-drive: end a still-running login flow.
                         if let Some(task) = flow.take() {
                             task.end().await;
@@ -226,54 +174,7 @@ async fn drive_onboarding_pane(
                 UiInput::Paste(text) => {
                     pane.handle_paste(&text);
                 }
-                // The headless plan completed while the pane owned the channel: mark the run loop's
-                // flag (the pane keeps driving until the channel closes or a decision ends it).
-                UiInput::HeadlessDone => *drive.headless_done = true,
-                UiInput::Timestamp(_) => {
-                    if let Some(task) = flow.take() {
-                        task.end().await;
-                    }
-                    anyhow::bail!("headless timing markers require an attached session");
-                }
-                // The plan's render barriers (pane-scoped): a condition that already holds pops
-                // immediately; a pending one arms and holds the input batch behind it until a later
-                // frame satisfies it or the deadline pops (the timeout proceeds silently — the
-                // harness's assertion then reports the actual frame). The steps only ever come from
-                // the headless harness; a terminal pane consumes them as no-ops.
-                UiInput::WaitRender { needle, timeout_ms } => {
-                    let holds_now = drive.renderer.headless_frames().is_some_and(|frames| {
-                        frames.last().is_some_and(|frame| frame.contains(needle.as_str()))
-                    });
-                    if !holds_now
-                        && let Some(frames) = drive.renderer.headless_frames() {
-                            barrier = Some(PaneBarrier::Render {
-                                needle,
-                                baseline: frames.len(),
-                                deadline: Instant::now()
-                                    + Duration::from_millis(timeout_ms),
-                            });
-                        }
-                }
-                UiInput::WaitGone { needle, timeout_ms } => {
-                    let holds_now = drive.renderer.headless_frames().is_some_and(|frames| {
-                        !frames.last().is_some_and(|frame| frame.contains(needle.as_str()))
-                    });
-                    if !holds_now {
-                        barrier = Some(PaneBarrier::Gone {
-                            needle,
-                            deadline: Instant::now()
-                                + Duration::from_millis(timeout_ms),
-                        });
-                    }
-                }
-                UiInput::Submit(_)
-                | UiInput::SubmitAndSettle { .. }
-                | UiInput::SettleIdle
-                | UiInput::InputChunkEnd
-                | UiInput::Mouse(_)
-                | UiInput::WaitIdle { .. }
-                | UiInput::ScrollTop
-                | UiInput::Resize => {}
+                UiInput::InputChunkEnd | UiInput::Mouse(_) | UiInput::Resize => {}
                 }
             }
             maybe_request = drive.auth_panel_rx.recv() => {
@@ -340,8 +241,7 @@ async fn run_onboarding_flow(
         }
         // The model-ready branch: the immediate splash mounts the trace question alone.
         let screen = crate::onboarding::OnboardingScreen::new();
-        let (_screen, outcome) =
-            drive_onboarding_pane(view, &mut *drive, screen, None, &mut session.osc_sink).await?;
+        let (_screen, outcome) = drive_onboarding_pane(view, &mut *drive, screen, None).await?;
         match outcome {
             PaneOutcome::InputClosed => return Ok(false),
             PaneOutcome::Decision(crate::onboarding::OnboardingDecision::Exit) => return Ok(true),
@@ -372,8 +272,7 @@ async fn run_onboarding_flow(
     // on disk, so users who arrive with credentials still reach the same account, provider and
     // trace questions. A flow that aborts leaves the marker unset — the next launch retries.
     let screen = crate::onboarding::OnboardingScreen::welcome();
-    let (mut screen, outcome) =
-        drive_onboarding_pane(view, &mut *drive, screen, None, &mut session.osc_sink).await?;
+    let (mut screen, outcome) = drive_onboarding_pane(view, &mut *drive, screen, None).await?;
     // The welcome binds one key: Enter starts the flow (cancel is deliberately unbound).
     match outcome {
         PaneOutcome::InputClosed => return Ok(false),
@@ -423,14 +322,8 @@ async fn run_onboarding_flow(
         },
         prime_cancel,
     );
-    let (mut screen, outcome) = drive_onboarding_pane(
-        view,
-        &mut *drive,
-        screen,
-        Some(prime_flow),
-        &mut session.osc_sink,
-    )
-    .await?;
+    let (mut screen, outcome) =
+        drive_onboarding_pane(view, &mut *drive, screen, Some(prime_flow)).await?;
     let login = match outcome {
         PaneOutcome::InputClosed => return Ok(false),
         PaneOutcome::Decision(crate::onboarding::OnboardingDecision::Exit) => return Ok(true),
@@ -511,7 +404,7 @@ async fn run_onboarding_flow(
             crate::onboarding_flow::ProviderPicker::new(options, prime_default),
         ));
         let (picked_screen, outcome) =
-            drive_onboarding_pane(view, &mut *drive, screen, None, &mut session.osc_sink).await?;
+            drive_onboarding_pane(view, &mut *drive, screen, None).await?;
         screen = picked_screen;
         let pick = match outcome {
             PaneOutcome::InputClosed => return Ok(false),
@@ -572,14 +465,8 @@ async fn run_onboarding_flow(
                 },
                 prompt_cancel,
             );
-            let (prompted_screen, outcome) = drive_onboarding_pane(
-                view,
-                &mut *drive,
-                screen,
-                Some(prompt_flow),
-                &mut session.osc_sink,
-            )
-            .await?;
+            let (prompted_screen, outcome) =
+                drive_onboarding_pane(view, &mut *drive, screen, Some(prompt_flow)).await?;
             screen = prompted_screen;
             match outcome {
                 PaneOutcome::InputClosed => return Ok(false),
@@ -621,14 +508,8 @@ async fn run_onboarding_flow(
                 async move { service_auth.0.login_on_panel(&row, panel).await },
                 service_cancel,
             );
-            let (login_screen, outcome) = drive_onboarding_pane(
-                view,
-                &mut *drive,
-                screen,
-                Some(provider_login),
-                &mut session.osc_sink,
-            )
-            .await?;
+            let (login_screen, outcome) =
+                drive_onboarding_pane(view, &mut *drive, screen, Some(provider_login)).await?;
             screen = login_screen;
             match outcome {
                 PaneOutcome::InputClosed => return Ok(false),
@@ -664,8 +545,7 @@ async fn run_onboarding_flow(
                 crate::onboarding::trace_question_config(),
             ),
         ));
-        let (_screen, outcome) =
-            drive_onboarding_pane(view, &mut *drive, screen, None, &mut session.osc_sink).await?;
+        let (_screen, outcome) = drive_onboarding_pane(view, &mut *drive, screen, None).await?;
         match outcome {
             PaneOutcome::InputClosed => return Ok(false),
             PaneOutcome::Decision(crate::onboarding::OnboardingDecision::Exit) => return Ok(true),

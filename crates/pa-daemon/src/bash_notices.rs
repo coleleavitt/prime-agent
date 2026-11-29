@@ -42,10 +42,10 @@ impl AgentSessionEngine {
             "monitor.event",
             host_handler(move |payload| {
                 let sink = sink.clone();
-                Box::pin(async move {
+                async move {
                     sink(validate_monitor_event(&payload.data)?);
                     Ok(serde_json::json!({}))
-                })
+                }
             }),
         );
     }
@@ -66,7 +66,7 @@ impl AgentSessionEngine {
             "cell.completed",
             host_handler(move |payload| {
                 let sink = sink.clone();
-                Box::pin(async move {
+                async move {
                     let completion = validate_cell_completed(&payload.data)?;
                     sink(
                         pa_core::session_engine::messages::create_background_cell_message(
@@ -75,7 +75,7 @@ impl AgentSessionEngine {
                         ),
                     );
                     Ok(serde_json::json!({}))
-                })
+                }
             }),
         );
     }

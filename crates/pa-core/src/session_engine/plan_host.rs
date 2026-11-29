@@ -201,7 +201,7 @@ pub(crate) fn register_host_handlers(
             host_handler(move |_payload| {
                 let bridge = Arc::clone(&bridge);
                 let session_id = session_id.clone();
-                Box::pin(async move {
+                async move {
                     if rlm_depth > 0 {
                         anyhow::bail!("{SUBAGENT_MESSAGE}");
                     }
@@ -212,7 +212,7 @@ pub(crate) fn register_host_handlers(
                         timeout,
                     )
                     .await
-                })
+                }
             }),
         );
     }
@@ -222,7 +222,7 @@ pub(crate) fn register_host_handlers(
             let bridge = Arc::clone(&bridge);
             let session_id = session_id.clone();
             let plan_file = plan_file.clone();
-            Box::pin(async move {
+            async move {
                 if rlm_depth > 0 {
                     anyhow::bail!("{SUBAGENT_MESSAGE}");
                 }
@@ -240,7 +240,7 @@ pub(crate) fn register_host_handlers(
                     timeout,
                 )
                 .await
-            })
+            }
         }),
     );
 }

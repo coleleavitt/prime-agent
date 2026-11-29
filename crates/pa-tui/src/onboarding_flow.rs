@@ -376,19 +376,17 @@ impl OnboardingPanel {
         }
     }
 
-    /// One key (`None` keeps the pane waiting); `osc_sink` carries the login
-    /// dialog's URL-copy OSC 52 fallback.
+    /// One key (`None` keeps the pane waiting).
     pub(crate) fn handle_key(
         &mut self,
         key: &str,
         kb: &KeybindingsManager,
-        osc_sink: &mut crate::clipboard::OscSink,
     ) -> Option<OnboardingDecision> {
         match self {
             // The dialog consumes every key itself; the flow behind it settles
             // through its own future.
             OnboardingPanel::Auth { panel, .. } => {
-                panel.handle_key(key, kb, osc_sink);
+                panel.handle_key(key, kb);
                 None
             }
             OnboardingPanel::Providers(picker) => {

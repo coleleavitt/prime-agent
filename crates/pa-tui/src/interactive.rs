@@ -1,8 +1,6 @@
 //! Interactive agent session over the daemon: attach to a live session, send prompts, render
 //! streamed assistant output, and switch sessions. The session loop keeps running in the daemon
-//! worker, so closing the UI detaches instead of stopping the session. Two UI sources drive the
-//! same loop: a crossterm terminal and a headless plan (the verifier seam: the identical path
-//! without a TTY).
+//! worker, so closing the UI detaches instead of stopping the session.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -24,13 +22,8 @@ mod onboarding;
 
 use onboarding::{PaneDrive, run_onboarding_phase};
 
-mod headless;
-
-use headless::HeadlessSettle;
-
 mod render;
 
-pub use headless::{HeadlessPlan, HeadlessStep, UiMode};
 pub use onboarding::{ModelReadiness, OnboardingSink, OnboardingTask};
 pub(crate) use render::write_flush_rows;
 use render::{
@@ -540,7 +533,7 @@ impl InteractiveOptions {
     }
 }
 
-/// Result of an interactive run: session identity plus, in headless mode, the rendered frames.
+/// Result of an interactive run: session identity plus the hand-off requests for the next view.
 #[derive(Debug, Clone, Default)]
 pub struct InteractiveOutcome {
     pub active_session_id: String,
@@ -549,10 +542,6 @@ pub struct InteractiveOutcome {
     /// after the terminal is restored.
     pub resume_hint: Option<String>,
     pub last_assistant_text: Option<String>,
-    pub frames: Vec<String>,
-    /// OSC 52 clipboard sequences emitted during the run (headless capture only; terminal
-    /// runs write them to stdout directly).
-    pub clipboard_emissions: Vec<String>,
     /// `/resume` requested the agents view next (return-to-session flow).
     pub return_to_agents_view: bool,
     /// The subagent summary line opened the agents view scoped to this session's subtree;
@@ -569,12 +558,6 @@ pub struct InteractiveOutcome {
     /// Where leaving the requested session returns (see [`SelectionOrigin`]); `None` returns to
     /// the agents view.
     pub selection_origin: Option<SelectionOrigin>,
-    /// Texts copied out by finished mouse selections (headless runs have no terminal for
-    /// OSC 52; the verifiers read these).
-    pub copies: Vec<String>,
-    /// Links opened by mouse clicks (headless runs have no terminal to hand a browser to;
-    /// the verifiers read these).
-    pub opened_urls: Vec<String>,
     /// A startup attach failed on a session that is truly gone: the run hands off to the
     /// agents view and this notice seeds the view's status line.
     pub agents_view_notice: Option<String>,
@@ -596,36 +579,13 @@ pub struct InteractiveOutcome {
     pub turn_active_at_exit: bool,
 }
 
-/// Inputs consumed by the UI loop. Terminal keys arrive one event at a time; headless steps
-/// arrive as whole submissions.
+/// Inputs consumed by the UI loop: terminal keys arrive one event at a time.
 enum UiInput {
     Key(KeyEvent),
     Paste(String),
     /// A decoded mouse report (wheel turns; other reports are consumed at the source).
     Mouse(crate::mouse::MouseEvent),
-    Submit(String),
-    /// The headless `SubmitAndSettle` step (see [`HeadlessStep`]).
-    SubmitAndSettle {
-        text: String,
-        timeout_ms: u64,
-    },
-    /// One materialized input-idle tick (the headless `SettleIdle` step).
-    SettleIdle,
     /// The end of one terminal write ([`crate::input::ReaderInput::ChunkEnd`]).
     InputChunkEnd,
-    WaitIdle {
-        timeout_ms: u64,
-    },
-    WaitRender {
-        needle: String,
-        timeout_ms: u64,
-    },
-    WaitGone {
-        needle: String,
-        timeout_ms: u64,
-    },
-    ScrollTop,
-    Timestamp(std::sync::mpsc::Sender<(Instant, usize)>),
     Resize,
-    HeadlessDone,
 }

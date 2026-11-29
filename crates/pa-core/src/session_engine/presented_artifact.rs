@@ -431,7 +431,7 @@ pub fn register_artifact_present_handler(
         host_handler(move |payload| {
             let presented = Arc::clone(&presented);
             let context = Arc::clone(&context);
-            Box::pin(async move {
+            async move {
                 let request = parse_present_request(&payload.data)?;
                 let Some(artifact_dir) = context.artifact_dir.clone() else {
                     anyhow::bail!("artifact.present requires a session directory to capture into");
@@ -467,7 +467,7 @@ pub fn register_artifact_present_handler(
                     counters.note_adoption(super::telemetry::SessionAdoption::ArtifactPresented);
                 }
                 Ok(captured.receipt)
-            })
+            }
         }),
     );
 }

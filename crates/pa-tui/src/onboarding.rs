@@ -167,13 +167,11 @@ impl OnboardingScreen {
         self.frame = self.frame.wrapping_add(1);
     }
 
-    /// Handle one key id. `None` keeps the pane waiting. `osc_sink` carries a
-    /// copy's OSC 52 fallback (the login dialog's URL copy).
+    /// Handle one key id. `None` keeps the pane waiting.
     pub(crate) fn handle_key(
         &mut self,
         key: &KeyId,
         kb: &KeybindingsManager,
-        osc_sink: &mut crate::clipboard::OscSink,
     ) -> Option<OnboardingDecision> {
         // Onboarding owns the pane before the editor exists, so its panels answer the exit keys
         // themselves.
@@ -181,7 +179,7 @@ impl OnboardingScreen {
             return Some(OnboardingDecision::Exit);
         }
         if let Some(panel) = self.panel.as_mut() {
-            return panel.handle_key(key, kb, osc_sink);
+            return panel.handle_key(key, kb);
         }
         // The welcome screen binds one key: Enter starts the flow (cancel is
         // deliberately unbound — signing in is the only way forward).

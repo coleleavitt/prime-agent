@@ -123,7 +123,7 @@ pub(crate) fn register_host_handlers(
             let driver = Arc::clone(&driver);
             let session = Arc::clone(&session);
             let session_id = session_id.clone();
-            Box::pin(async move {
+            async move {
                 if !enabled {
                     anyhow::bail!(
                         "goal proposals are off: the user enables them with the experimental.modelProposedGoals setting"
@@ -156,7 +156,7 @@ pub(crate) fn register_host_handlers(
                     );
                 });
                 Ok(json!({ "proposed": true, "condition": condition, "status": "awaiting_approval" }))
-            })
+            }
         }),
     );
 }

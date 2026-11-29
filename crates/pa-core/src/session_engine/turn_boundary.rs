@@ -429,7 +429,7 @@ impl TurnBoundaryRequests {
             host_handler(move |_payload| {
                 let requests = requests.clone();
                 let model_info = model_info.clone();
-                Box::pin(async move {
+                async move {
                     // The bound runtime is authoritative once live; the
                     // registration-time facts cover pre-bind probes and a
                     // dropped session (model.info always answers).
@@ -447,7 +447,7 @@ impl TurnBoundaryRequests {
                             pa_types::ai::ModelInput::Image => "image",
                         }).collect::<Vec<&str>>(),
                     }))
-                })
+                }
             }),
         );
     }
@@ -464,7 +464,7 @@ impl TurnBoundaryRequests {
             "compact.status",
             host_handler(move |_payload| {
                 let requests = requests.clone();
-                Box::pin(async move {
+                async move {
                     let Some(requests) = requests.upgrade() else {
                         return Err(anyhow::anyhow!(
                             "the session ended before the request could be served"
@@ -492,7 +492,7 @@ impl TurnBoundaryRequests {
                         "percent": percent,
                         "scheduled": scheduled,
                     }))
-                })
+                }
             }),
         );
         let requests = Arc::downgrade(self);
@@ -500,7 +500,7 @@ impl TurnBoundaryRequests {
             "compact.run",
             host_handler(move |payload| {
                 let requests = requests.clone();
-                Box::pin(async move {
+                async move {
                     let Some(requests) = requests.upgrade() else {
                         return Err(anyhow::anyhow!("the session ended before the request could be served"));
                     };
@@ -536,7 +536,7 @@ impl TurnBoundaryRequests {
                         "scheduled": true,
                         "note": "Compaction runs when the current turn ends; you resume automatically afterwards. Continue working normally.",
                     }))
-                })
+                }
             }),
         );
     }
@@ -549,7 +549,7 @@ impl TurnBoundaryRequests {
             "refine.status",
             host_handler(move |_payload| {
                 let requests = requests.clone();
-                Box::pin(async move {
+                async move {
                     let Some(requests) = requests.upgrade() else {
                         return Err(anyhow::anyhow!(
                             "the session ended before the request could be served"
@@ -567,7 +567,7 @@ impl TurnBoundaryRequests {
                         "in_flight": in_flight,
                         "preview_ids": requests.refine_preview_ids(),
                     }))
-                })
+                }
             }),
         );
         let requests = Arc::downgrade(self);
@@ -575,7 +575,7 @@ impl TurnBoundaryRequests {
             "refine.run",
             host_handler(move |payload| {
                 let requests = requests.clone();
-                Box::pin(async move {
+                async move {
                     let Some(requests) = requests.upgrade() else {
                         return Err(anyhow::anyhow!("the session ended before the request could be served"));
                     };
@@ -673,7 +673,7 @@ impl TurnBoundaryRequests {
                         "scheduled": true,
                         "note": "Refinement runs when the current turn ends; applied edits are appended to your context as a refinement notice and you resume automatically. Continue working normally.",
                     }))
-                })
+                }
             }),
         );
         let requests = Arc::downgrade(self);
@@ -681,7 +681,7 @@ impl TurnBoundaryRequests {
             "refine.preview",
             host_handler(move |payload| {
                 let requests = requests.clone();
-                Box::pin(async move {
+                async move {
                     let Some(requests) = requests.upgrade() else {
                         return Err(anyhow::anyhow!(
                             "the session ended before the request could be served"
@@ -737,7 +737,7 @@ impl TurnBoundaryRequests {
                         counters.note_adoption(super::telemetry::SessionAdoption::RefinePreview);
                     }
                     Ok(reply)
-                })
+                }
             }),
         );
     }

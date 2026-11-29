@@ -16,7 +16,6 @@ use pa_tui::interactive::{
     ModelSelection,
     SelectionOrigin,
     SessionSelection,
-    UiMode,
 };
 
 use crate::config;
@@ -228,11 +227,7 @@ pub(super) fn flush_startup_telemetry(
 /// machines: boxing them keeps this loop's own future small, so a caller on a small stack does not
 /// overflow.
 async fn run_direct_session(mut base: InteractiveOptions) -> Result<DirectExit> {
-    let mut outcome = Box::pin(pa_tui::interactive::run_interactive(
-        base.clone(),
-        UiMode::Terminal,
-    ))
-    .await?;
+    let mut outcome = Box::pin(pa_tui::interactive::run_interactive(base.clone())).await?;
     // The run consumed the CLI message: no later run replays it.
     base.initial_message = None;
     let mut ran_with = base.clone();
@@ -244,11 +239,7 @@ async fn run_direct_session(mut base: InteractiveOptions) -> Result<DirectExit> 
                 ResumeLaunch::Open(selection) => {
                     origin = request_origin(&ran_with, &mut outcome);
                     let next = requested_options(&base, selection, &outcome);
-                    outcome = Box::pin(pa_tui::interactive::run_interactive(
-                        next.clone(),
-                        UiMode::Terminal,
-                    ))
-                    .await?;
+                    outcome = Box::pin(pa_tui::interactive::run_interactive(next.clone())).await?;
                     ran_with = next;
                     continue;
                 }
@@ -268,7 +259,6 @@ async fn run_direct_session(mut base: InteractiveOptions) -> Result<DirectExit> 
         if let Some((requester, page)) = take_origin_return(&mut origin, &outcome) {
             outcome = Box::pin(pa_tui::interactive::run_interactive_origin_open(
                 requester.clone(),
-                UiMode::Terminal,
                 page,
             ))
             .await?;
@@ -488,12 +478,8 @@ async fn run_agents_view_flow(
                 ViewOpening::Browse => None,
             },
         };
-        let view_run = pa_tui::agents_view::run_agents_view(
-            view_options,
-            pa_tui::agents_view::AgentsViewUiMode::Terminal,
-            roster_link.take(),
-        )
-        .await?;
+        let view_run =
+            pa_tui::agents_view::run_agents_view(view_options, roster_link.take()).await?;
         let mut view = view_run.outcome;
         let actions_report = {
             let telemetry = base.telemetry.clone();
@@ -542,7 +528,6 @@ async fn run_agents_view_flow(
         }
         let mut outcome = pa_tui::interactive::run_interactive_agents_view_open(
             session_options.clone(),
-            UiMode::Terminal,
             view.panel,
         )
         .await?;
@@ -568,7 +553,6 @@ async fn run_agents_view_flow(
             if let Some((requester, page)) = take_origin_return(&mut origin, &outcome) {
                 outcome = Box::pin(pa_tui::interactive::run_interactive_origin_open(
                     requester.clone(),
-                    UiMode::Terminal,
                     page,
                 ))
                 .await?;
@@ -597,11 +581,8 @@ async fn run_agents_view_flow(
                     ResumeLaunch::Open(selection) => {
                         origin = request_origin(&ran_with, &mut outcome);
                         let next = requested_options(&base, selection, &outcome);
-                        outcome = Box::pin(pa_tui::interactive::run_interactive(
-                            next.clone(),
-                            UiMode::Terminal,
-                        ))
-                        .await?;
+                        outcome =
+                            Box::pin(pa_tui::interactive::run_interactive(next.clone())).await?;
                         ran_with = next;
                         continue;
                     }

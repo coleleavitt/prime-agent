@@ -603,13 +603,13 @@ pub(crate) fn register_host_handlers(
         ASK_USER_REQUEST,
         host_handler(move |payload| {
             let session_id = session_id.clone();
-            Box::pin(async move {
+            async move {
                 if rlm_depth > 0 {
                     anyhow::bail!("{SUBAGENT_MESSAGE}");
                 }
                 let questions = parse_questions(&payload.data)?;
                 ask(&session_id, &questions, timeout).await
-            })
+            }
         }),
     );
 }

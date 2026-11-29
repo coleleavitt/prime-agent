@@ -353,7 +353,7 @@ pub fn register_host_handlers(handlers: &mut HostRequestHandlers, context: UserM
         "user_message.send",
         host_handler(move |payload| {
             let context = Arc::clone(&context);
-            Box::pin(async move {
+            async move {
                 if !context.state.is_on() {
                     anyhow::bail!(NOT_IN_BRIEF_MODE);
                 }
@@ -374,7 +374,7 @@ pub fn register_host_handlers(handlers: &mut HostRequestHandlers, context: UserM
                 }
                 context.state.note_sent();
                 Ok(json!({ "delivered": true, "attachments": count }))
-            })
+            }
         }),
     );
 }

@@ -7,13 +7,12 @@
 //! The open's own result (success or the daemon-refusal handoffs in [`open_failure`]) is
 //! unchanged; only the WAIT moved off the input path.
 //!
-//! ORDERING (the contract the headless plans pin): the editor always holds a PREFIX of the
+//! ORDERING: the editor always holds a PREFIX of the
 //! user's input stream. The first input that must queue (a submit, an overlay key, a mouse
 //! report) parks the echo path for the rest of the phase — every later input queues behind it,
 //! so a typed `H` can never land in the editor ahead of a queued `ctrl+home` the user pressed
 //! first.
 
-use super::run::next_ui_input;
 use super::run_loop::{MIN_RENDER_INTERVAL, sleep_until_armed};
 use super::{
     AgentView,
@@ -58,11 +57,8 @@ pub(super) struct OpeningPhase {
     /// pre-restore would silently consume the restore (the draft stays stashed while the
     /// typed-ahead sits in its place). A reopen's typed-ahead queues instead and dispatches
     /// through the editor AFTER the fold's restore — base ordering exactly. A NEW session owns
-    /// no stash, so its launches keep the echo path (headless new-session plans included: no
-    /// stash exists to protect).
+    /// no stash, so its launches keep the echo path.
     echoing: bool,
-    /// The UI input channel closed during the phase (it carries over to the run loop).
-    pub(super) input_closed: bool,
     last_render_at: Option<Instant>,
     render_deadline: Option<Instant>,
     dirty: bool,
@@ -76,8 +72,8 @@ pub(super) struct OpeningPhase {
     /// clear rides the first draw's single flush, which carries the complete frame — no splash
     /// flash, no panel appearing late over a half-open view. The same predicate names the
     /// surface this phase may repaint: a NEW chat's chrome already mounted (its echo frames
-    /// paint at the frame scheduler's cadence), while a held surface and headless capture runs
-    /// never paint during the open — the first draw stays the open's content frame.
+    /// paint at the frame scheduler's cadence), while a held surface
+    /// never paints during the open — the first draw stays the open's content frame.
     pub(super) paints: bool,
     /// A first-run onboarding task owns the pane BEFORE the chat surface: its phase consumes
     /// `ui_rx` itself once the open lands (it needs the session, so it cannot run during the
@@ -89,7 +85,7 @@ pub(super) struct OpeningPhase {
 }
 
 impl OpeningPhase {
-    pub(super) fn new(options: &InteractiveOptions, headless: bool) -> Self {
+    pub(super) fn new(options: &InteractiveOptions) -> Self {
         let new_session = matches!(
             &options.session,
             SessionSelection::New | SessionSelection::NewChild { .. }
@@ -97,11 +93,10 @@ impl OpeningPhase {
         Self {
             pending: VecDeque::new(),
             echoing: new_session,
-            input_closed: false,
             last_render_at: None,
             render_deadline: None,
             dirty: false,
-            paints: !headless && new_session,
+            paints: new_session,
             serves_input: options.onboarding.is_none(),
         }
     }
@@ -123,22 +118,17 @@ impl OpeningPhase {
                         Err(anyhow::anyhow!("the session open task failed: {join_error}"))
                     }))));
                 }
-                // A closed reader parks the arm instead of hot-spinning on the instantly-ready
-                // closed channel while the open task still runs.
-                maybe_input = next_ui_input(ui_rx, &mut self.input_closed), if self.serves_input => {
-                    if let Some(input) = maybe_input
-                        && self.on_input(input, view) {
-                            return Ok(OpeningEnd::Exited);
-                        }
+                Some(input) = ui_rx.recv(), if self.serves_input => {
+                    if self.on_input(input, view) {
+                        return Ok(OpeningEnd::Exited);
+                    }
                     self.paint_echo(view, renderer)?;
                 }
                 // The coalesced echo frame's deadline (armed only while a dirty frame waits out
                 // the render interval).
                 () = sleep_until_armed(self.render_deadline), if self.render_deadline.is_some() => {
                     self.render_deadline = None;
-                    if let Some(terminal) = renderer.is_terminal_mut() {
-                        crate::app::draw(terminal, view)?;
-                    }
+                    crate::app::draw(renderer.terminal_mut(), view)?;
                     self.last_render_at = Some(Instant::now());
                     self.dirty = false;
                 }
@@ -212,7 +202,7 @@ impl OpeningPhase {
             // A write boundary carries no input: the echo continues, and queued
             // typed-ahead materializes on the run loop's tick after the open.
             UiInput::InputChunkEnd => {}
-            other => self.queue(other),
+            UiInput::Mouse(event) => self.queue(UiInput::Mouse(event)),
         }
         false
     }
@@ -237,9 +227,7 @@ impl OpeningPhase {
             self.render_deadline = Some(at + MIN_RENDER_INTERVAL);
             return Ok(());
         }
-        if let Some(terminal) = renderer.is_terminal_mut() {
-            crate::app::draw(terminal, view)?;
-        }
+        crate::app::draw(renderer.terminal_mut(), view)?;
         self.last_render_at = Some(now);
         self.dirty = false;
         self.render_deadline = None;
@@ -299,20 +287,17 @@ pub(super) fn open_failure(
     };
     let Some((notice, query)) = handoff else {
         // The surface is already up: hand the terminal back before the CLI reports the failure.
-        if renderer.is_terminal() {
-            exit_guard.arm_for_exit();
-        }
+        exit_guard.arm_for_exit();
         renderer.finish(view, false);
         return Err(error);
     };
     // The handoff keeps the process alive: disarm the double-Ctrl+C watchdog.
     exit_guard.cancel();
-    let frames = renderer.finish(view, true);
+    renderer.finish(view, true);
     Ok(InteractiveOutcome {
         return_to_agents_view: true,
         agents_view_notice: Some(notice),
         agents_view_query: query,
-        frames,
         ..Default::default()
     })
 }

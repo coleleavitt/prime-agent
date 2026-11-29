@@ -9,27 +9,11 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 mod wayland;
 
-/// The OSC 52 payload channel: stdout in the terminal, a captured buffer in
-/// headless verification runs.
-pub(crate) enum OscSink {
-    Stdout,
-    Buffer(Vec<u8>),
-}
-
-impl OscSink {
-    fn write_sequence(&mut self, sequence: &str) -> std::io::Result<()> {
-        match self {
-            OscSink::Stdout => {
-                let mut out = std::io::stdout();
-                out.write_all(sequence.as_bytes())?;
-                out.flush()
-            }
-            OscSink::Buffer(buffer) => {
-                buffer.extend_from_slice(sequence.as_bytes());
-                Ok(())
-            }
-        }
-    }
+/// Write one OSC 52 sequence to the terminal.
+fn write_osc_sequence(sequence: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout();
+    out.write_all(sequence.as_bytes())?;
+    out.flush()
 }
 
 /// tmux with `external` or `off` discards application-origin OSC 52.
@@ -362,8 +346,8 @@ pub(crate) enum CopyFormat {
     Markdown,
 }
 
-pub(crate) fn copy_to_clipboard(text: &str, sink: &mut OscSink) -> Result<CopyOutcome, String> {
-    copy_with_env(text, CopyFormat::Plain, sink, &Env::process())
+pub(crate) fn copy_to_clipboard(text: &str) -> Result<CopyOutcome, String> {
+    copy_with_env(text, CopyFormat::Plain, &Env::process())
 }
 
 /// [`copy_to_clipboard`] for a payload of a known `format`: a Markdown reply also offers
@@ -378,12 +362,8 @@ pub(crate) fn copy_to_clipboard(text: &str, sink: &mut OscSink) -> Result<CopyOu
 /// per invocation (a second invocation replaces the selection), so X11, Termux, Windows and
 /// a compositor without data-control keep the plain copy. OSC 52 and tmux forwarding carry
 /// plain text only.
-pub(crate) fn copy_to_clipboard_as(
-    text: &str,
-    format: CopyFormat,
-    sink: &mut OscSink,
-) -> Result<CopyOutcome, String> {
-    copy_with_env(text, format, sink, &Env::process())
+pub(crate) fn copy_to_clipboard_as(text: &str, format: CopyFormat) -> Result<CopyOutcome, String> {
+    copy_with_env(text, format, &Env::process())
 }
 
 /// The `AppleScript` that sets the macOS clipboard to `html` plus `text` as one item: the
@@ -422,12 +402,7 @@ fn tmux_clipboard_blocked(carriable: bool, blocks: impl FnOnce() -> bool) -> Opt
     (carriable && blocks()).then(|| TMUX_CLIPBOARD_BLOCKED.to_string())
 }
 
-fn copy_with_env(
-    text: &str,
-    format: CopyFormat,
-    sink: &mut OscSink,
-    env: &Env,
-) -> Result<CopyOutcome, String> {
+fn copy_with_env(text: &str, format: CopyFormat, env: &Env) -> Result<CopyOutcome, String> {
     let remote = is_remote_session(env);
     // The cap gate is a length check, not the encoding: the local
     // helpers below take the raw payload, and only an OSC 52 write
@@ -435,7 +410,7 @@ fn copy_with_env(
     let carriable = crate::osc52::carries(text);
     // Remote tools target the wrong machine and can stall the input loop
     // before terminal forwarding. Keep them for payloads too large for OSC 52.
-    let copied = if matches!(sink, OscSink::Buffer(_)) || (remote && carriable) {
+    let copied = if remote && carriable {
         false
     } else {
         match std::env::consts::OS {
@@ -450,7 +425,7 @@ fn copy_with_env(
     if copied {
         return helper_outcome(remote);
     }
-    if matches!(sink, OscSink::Stdout) && std::env::var_os("TMUX").is_some() {
+    if std::env::var_os("TMUX").is_some() {
         // The containing tmux originates this copy even with its default
         // `set-clipboard external`; raw application OSC 52 is rejected there.
         if carriable && copy_via_tmux(text) {
@@ -461,7 +436,7 @@ fn copy_with_env(
         }
     }
     if let Some(sequence) = crate::osc52::sequence(text) {
-        sink.write_sequence(&sequence)
+        write_osc_sequence(&sequence)
             .map_err(|error| format!("Failed to write clipboard request: {error}"))?;
         return Ok(CopyOutcome::Requested);
     }

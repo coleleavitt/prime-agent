@@ -3,7 +3,7 @@
 //! caller supplies flat rows; this module owns filtering, selection, and
 //! the terminal loop, rendered through the shared menu-panel grammar.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{Event, KeyEvent};
@@ -526,18 +526,12 @@ fn raw_key_hint(kb: &KeybindingsManager, key: &str, action: &str) -> Option<Stri
 pub struct ConfigSelectorOptions {
     pub theme: Theme,
     pub keybindings: KeybindingsManager,
-    /// Headless verification seam: leave the loop after this many ms.
-    pub auto_exit_ms: Option<u64>,
 }
 
 impl ConfigSelectorOptions {
     #[must_use]
     pub fn new(theme: Theme, keybindings: KeybindingsManager) -> Self {
-        ConfigSelectorOptions {
-            theme,
-            keybindings,
-            auto_exit_ms: None,
-        }
+        ConfigSelectorOptions { theme, keybindings }
     }
 }
 
@@ -585,7 +579,6 @@ fn run_selector_surface(
     let mut terminal = Terminal::new(crate::hyperlinks::stdout_backend())?;
     let theme = options.theme;
     let kb = options.keybindings;
-    let start = Instant::now();
     loop {
         let size = terminal.size()?;
         let (width, height) = (size.width, size.height);
@@ -621,11 +614,6 @@ fn run_selector_surface(
                 }
                 None => {}
             }
-        }
-        if let Some(ms) = options.auto_exit_ms
-            && start.elapsed() >= Duration::from_millis(ms)
-        {
-            break;
         }
     }
     crate::exit_restore::restore_terminal();

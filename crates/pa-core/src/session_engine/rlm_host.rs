@@ -741,7 +741,7 @@ fn register_find_models(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHost
         "rlm.find_models",
         host_handler(move |payload| {
             let registry = Arc::clone(&registry);
-            Box::pin(async move {
+            async move {
                 let data = &payload.data;
                 let Some(query) = data.get("query").and_then(Value::as_str) else {
                     anyhow::bail!("rlm.find_models query must be a string");
@@ -772,7 +772,7 @@ fn register_find_models(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHost
                     .collect();
                 let matches = find_rlm_model_matches(query, &models, limit as usize);
                 Ok(json!({ "models": matches }))
-            })
+            }
         }),
     );
 }
@@ -785,7 +785,7 @@ fn register_progress_note(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHo
         host_handler(move |payload| {
             let notes = Arc::clone(&notes);
             let note_emit = note_emit.clone();
-            Box::pin(async move {
+            async move {
                 let Some(raw) = payload.data.get("message").and_then(Value::as_str) else {
                     anyhow::bail!("rlm.progress.note message must be a non-empty string");
                 };
@@ -813,7 +813,7 @@ fn register_progress_note(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHo
                         "retry_after_ms": retry_after_ms
                     }),
                 })
-            })
+            }
         }),
     );
 }
@@ -824,7 +824,7 @@ fn register_run(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBridge>)
         "rlm.run",
         host_handler(move |payload| {
             let bridge = Arc::clone(&bridge);
-            Box::pin(async move { bridge.spawn_from_payload(&payload.data).await })
+            async move { bridge.spawn_from_payload(&payload.data).await }
         }),
     );
 }
@@ -1100,7 +1100,7 @@ fn register_create_session(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmH
         "rlm.create_session",
         host_handler(move |payload| {
             let host = Arc::clone(&host);
-            Box::pin(async move {
+            async move {
                 const OPERATION: &str = "rlm.create_session";
                 let data = &payload.data;
                 let Some(prompt) = data.get("prompt").and_then(Value::as_str) else {
@@ -1147,7 +1147,7 @@ fn register_create_session(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmH
                     })
                     .await?;
                 serde_json::to_value(&handle).map_err(anyhow::Error::new)
-            })
+            }
         }),
     );
 }
@@ -1158,10 +1158,10 @@ fn register_list_subagents(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmH
         "rlm.list_subagents",
         host_handler(move |_payload| {
             let host = Arc::clone(&host);
-            Box::pin(async move {
+            async move {
                 let subagents = host.list_subagents().await?;
                 Ok(json!({ "subagents": subagents }))
-            })
+            }
         }),
     );
 }
@@ -1183,11 +1183,11 @@ fn register_interrupt_subagent(handlers: &mut HostRequestHandlers, bridge: &Arc<
         "rlm.interrupt_subagent",
         host_handler(move |payload| {
             let host = Arc::clone(&host);
-            Box::pin(async move {
+            async move {
                 let target = subagent_target(&payload.data, "rlm.interrupt_subagent")?;
                 let result = host.interrupt_subagent(target).await?;
                 serde_json::to_value(&result).map_err(anyhow::Error::new)
-            })
+            }
         }),
     );
 }
@@ -1198,11 +1198,11 @@ fn register_delete_subagent(handlers: &mut HostRequestHandlers, bridge: &Arc<Rlm
         "rlm.delete_subagent",
         host_handler(move |payload| {
             let host = Arc::clone(&host);
-            Box::pin(async move {
+            async move {
                 let target = subagent_target(&payload.data, "rlm.delete_subagent")?;
                 let result = host.delete_subagent(target).await?;
                 serde_json::to_value(&result).map_err(anyhow::Error::new)
-            })
+            }
         }),
     );
 }
@@ -1215,7 +1215,7 @@ fn register_collect(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBrid
         host_handler(move |payload| {
             let host = Arc::clone(&host);
             let nested_memory = bridge.nested_memory.get().cloned();
-            Box::pin(async move {
+            async move {
                 let data = &payload.data;
                 let targets = match data.get("targets") {
                     None | Some(Value::Null) => Vec::new(),
@@ -1265,7 +1265,7 @@ fn register_collect(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBrid
                     }
                 }
                 Ok(json!({ "results": results }))
-            })
+            }
         }),
     );
 }
@@ -1276,7 +1276,7 @@ fn register_rename(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBridg
         "rlm.rename",
         host_handler(move |payload| {
             let host = Arc::clone(&host);
-            Box::pin(async move {
+            async move {
                 const OPERATION: &str = "rlm.rename";
                 let data = &payload.data;
                 // The name follows the spawn rules exactly (TS
@@ -1304,7 +1304,7 @@ fn register_rename(handlers: &mut HostRequestHandlers, bridge: &Arc<RlmHostBridg
                 };
                 let name = host.rename(name, session_id).await?;
                 Ok(json!({ "name": name }))
-            })
+            }
         }),
     );
 }
@@ -1321,12 +1321,12 @@ fn register_session_messages(handlers: &mut HostRequestHandlers, bridge: &Arc<Rl
         "rlm.session.messages",
         host_handler(move |payload| {
             let host = Arc::clone(&host);
-            Box::pin(async move {
+            async move {
                 let request: Request = serde_json::from_value(payload.data.clone())
                     .map_err(|error| anyhow::anyhow!("rlm.session.messages is invalid: {error}"))?;
                 host.session_messages(request.start, request.limit, request.roles)
                     .await
-            })
+            }
         }),
     );
 }

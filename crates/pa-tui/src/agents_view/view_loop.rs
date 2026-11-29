@@ -1,5 +1,5 @@
 //! The view run's loop state: the queued inputs, the background fetches and their re-arm
-//! deadlines, the in-flight action dispatches, and the headless render barrier. The run loop in
+//! deadlines, and the in-flight action dispatches. The run loop in
 //! [`super::run_agents_view_surface`] owns the receivers its select borrows; everything the arms
 //! fold into lives here.
 use std::time::Duration;
@@ -51,8 +51,6 @@ pub(super) struct Deadlines {
     pub(super) activity_fetch: Option<Instant>,
     /// The incident-notice log's next poll.
     pub(super) incident_poll: Instant,
-    /// The armed headless render barrier's timeout.
-    pub(super) wait_render: Option<Instant>,
 }
 
 /// Sleep until `at`; an unarmed deadline never fires.
@@ -88,10 +86,6 @@ pub(super) struct ViewLoop {
     /// In-flight delete/rename dispatches; teardown waits for them so an exit
     /// right after a confirmed action does not drop the request.
     action_dispatches: Vec<tokio::task::JoinHandle<()>>,
-    /// The headless plan's render barrier: an armed hold's deadline, and the frames captured at
-    /// arming (the condition scans only post-arming frames).
-    wait_render_deadline: Option<Instant>,
-    wait_render_baseline: usize,
 }
 
 impl ViewLoop {
@@ -164,8 +158,6 @@ impl ViewLoop {
             incident_poll_at: Instant::now()
                 + Duration::from_millis(crate::incident_notices::INCIDENT_NOTICE_POLL_INTERVAL_MS),
             action_dispatches: Vec::new(),
-            wait_render_deadline: None,
-            wait_render_baseline: 0,
         }
     }
 
@@ -176,64 +168,7 @@ impl ViewLoop {
             shells_fetch: self.shells_fetch_at,
             activity_fetch: self.activity_fetch_at,
             incident_poll: self.incident_poll_at,
-            wait_render: self.wait_render_deadline,
         }
-    }
-
-    /// `WaitRender` holds the queued plan batch until a post-arming frame contains the needle;
-    /// the daemon-driven answers jump the hold (the promotion below), or the catalog's landing
-    /// would wedge the wait on its own condition. Returns whether the barrier holds.
-    pub(super) fn hold_render_barrier(
-        &mut self,
-        mode: &mut AgentsViewMode,
-        renderer: &Renderer,
-        redraw: &mut bool,
-    ) -> bool {
-        if self.wait_render_deadline.is_some()
-            && let Some(index) = self.pending.iter().position(is_daemon_answer)
-        {
-            let input = self.pending.remove(index);
-            self.pending.insert(0, input);
-        }
-        while let Some(UiInput::WaitRender { needle, timeout_ms }) = self.pending.first() {
-            let frames = renderer.headless_frames();
-            let Some(deadline) = self.wait_render_deadline else {
-                if frames.is_some_and(|frames| {
-                    frames
-                        .last()
-                        .is_some_and(|frame| frame.contains(needle.as_str()))
-                }) {
-                    self.pending.remove(0);
-                    continue;
-                }
-                self.wait_render_baseline = frames.map_or(0, <[String]>::len);
-                self.wait_render_deadline =
-                    Some(Instant::now() + Duration::from_millis(*timeout_ms));
-                return true;
-            };
-            let satisfied = frames.is_some_and(|frames| {
-                frames
-                    .get(self.wait_render_baseline..)
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|frame| frame.contains(needle.as_str()))
-            });
-            if satisfied {
-                self.wait_render_deadline = None;
-                self.pending.remove(0);
-                continue;
-            }
-            if Instant::now() <= deadline {
-                return true;
-            }
-            self.wait_render_deadline = None;
-            self.pending.remove(0);
-            // The deadline pops the hold and the plan proceeds; the status note reports the
-            // wait, never the needle — quoting it would satisfy the failed condition.
-            mode.set_status("timed out waiting for the headless render condition");
-            *redraw = true;
-        }
-        false
     }
 
     /// The next queued input, oldest first.
@@ -269,9 +204,7 @@ impl ViewLoop {
             UiInput::Paste(text) => {
                 mode.handle_paste(&text);
             }
-            // `Settled` is the plan's own settle no-op; `WaitRender` never reaches the batch
-            // pop (the pre-pass at the loop head owns it).
-            UiInput::Resize | UiInput::Settled | UiInput::WaitRender { .. } => {}
+            UiInput::Resize => {}
             UiInput::DeleteResult {
                 message,
                 tone,
@@ -392,11 +325,6 @@ impl ViewLoop {
                 self.activity_fetch_at =
                     Some(Instant::now() + crate::interactive::ACTIVITY_POLL_INTERVAL);
             }
-            // The headless plan ended: the run stops here (the
-            // interactive harness's `HeadlessDone` contract). A plan
-            // that ends without an exit key still captures its frames
-            // and returns instead of spinning forever.
-            UiInput::Done => mode.running = false,
         }
         // The bash view's keys and wheel scrolls queue its action: dispatch
         // it after the input has been applied.
@@ -618,13 +546,11 @@ impl ViewLoop {
     ) -> Result<AgentsViewRun> {
         // The view decided to leave. The force-quit deadline arms below,
         // after the stop-or-delete drain settles: a confirmed request
-        // completes before any deadline can cut it down. `renderer.finish`
-        // consumes the renderer, so the terminal check is read first.
+        // completes before any deadline can cut it down.
         let handing_off = mode.opened.is_some();
-        let terminal_exit = matches!(renderer, Renderer::Terminal { .. }) && !handing_off;
         // A selection hands the pane to the chat it opened (TS `result.type !== "exit"`);
         // exiting releases the alternate screen.
-        let frames = renderer.finish(mode.opened.is_some());
+        renderer.finish(handing_off);
         // TS `AgentsViewRosterStore.dispose` fires the roster unsubscribe
         // fire-and-forget ("nobody needs the ack"; the supervisor also drops
         // the subscription with the socket), so no handoff ever waits on it.
@@ -691,7 +617,7 @@ impl ViewLoop {
         }
         // The force-quit deadline arms only after the drain; a selection is a view switch, not an
         // exit, so the deadline covers only the leaves that end this process.
-        if terminal_exit {
+        if !handing_off {
             exit_guard.arm_for_exit();
         }
         // A handoff returns the roster connection for the flow's next view run
@@ -724,7 +650,6 @@ impl ViewLoop {
             link,
             outcome: AgentsViewOutcome {
                 selection: opened.as_ref().map(|row| row.selection.clone()),
-                frames,
                 query: (!mode.query.is_empty()).then(|| mode.query.clone()),
                 scope_popped: mode.scope_popped,
                 scope_dropped: mode.scope_dropped,
@@ -748,30 +673,4 @@ impl ViewLoop {
             },
         })
     }
-}
-
-/// The daemon-driven answers that jump an armed render barrier: the
-/// saved catalog's landing (or its terminal failure), the heartbeat
-/// catalog's landing, and the stop-or-delete dispatch results are the
-/// events the plan's needles wait on — they must never queue behind the
-/// hold they satisfy.
-fn is_daemon_answer(input: &UiInput) -> bool {
-    matches!(
-        input,
-        UiInput::SavedLoaded { .. }
-            | UiInput::SavedFailed { .. }
-            | UiInput::DeleteResult { .. }
-            | UiInput::RenameResult { .. }
-            | UiInput::HeadlineResult { .. }
-            | UiInput::ReplyProgress(_)
-            | UiInput::ReplyResult { .. }
-            | UiInput::KillResult { .. }
-            | UiInput::HeartbeatsLoaded { .. }
-            | UiInput::ExternalLoaded { .. }
-            | UiInput::ImportResult { .. }
-            | UiInput::PersistentShellsLoaded(_)
-            | UiInput::PersistentShellTail { .. }
-            | UiInput::PersistentShellKilled { .. }
-            | UiInput::SessionActivityLoaded(_)
-    )
 }

@@ -51,14 +51,14 @@ impl AgentSessionEngine {
                 host_handler(move |payload| {
                     let send = Arc::clone(&send);
                     let record_send = Arc::clone(&record_send);
-                    Box::pin(async move {
+                    async move {
                         let counted = payload.data.get("message").is_some_and(Value::is_string);
                         let result = send(payload).await;
                         if counted {
                             record_send(result.is_err());
                         }
                         result
-                    })
+                    }
                 }),
             );
         }
@@ -69,14 +69,14 @@ impl AgentSessionEngine {
             host_handler(move |_payload| {
                 let snapshot = Arc::clone(&snapshot);
                 let telemetry = telemetry.lock_or_recover().clone();
-                Box::pin(async move {
+                async move {
                     if let Some(telemetry) = telemetry {
                         telemetry.note_adoption(
                             pa_core::session_engine::telemetry::SessionAdoption::MessagingStatsRead,
                         );
                     }
                     Ok(serde_json::to_value(snapshot())?)
-                })
+                }
             }),
         );
     }

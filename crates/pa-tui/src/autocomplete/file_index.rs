@@ -14,14 +14,17 @@
 //!
 //! Limitations: changes inside symlinked directories whose targets sit outside the
 //! base are not observed (the build-time view stands until a rebuild); `.git/info/exclude`
-//! and global gitignore edits are not observed; Linux spends one inotify watch per
-//! directory and falls back to the walk when the watch limit rejects the base.
+//! and global gitignore edits are not observed. Linux spends one inotify watch per
+//! directory the walk rules admit (never per file, never inside an ignored tree: a
+//! recursive `notify` watch registers every entry below the base, which on a checkout with
+//! worktrees and build output was ~800k watches and half a minute of one core) and falls
+//! back to the walk when the watch limit rejects one.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread;
@@ -92,7 +95,7 @@ enum IndexState {
         /// Sorted, no duplicates: a scope's entries are one contiguous slice. Shared so a
         /// query scans its snapshot with no lock held.
         entries: Arc<Vec<Box<str>>>,
-        _watcher: RecommendedWatcher,
+        _watches: Arc<DirWatches>,
     },
     Disabled,
 }
@@ -161,26 +164,32 @@ impl FileIndex {
             }
             *guard = IndexState::Building;
         }
-        let Some((watcher, events)) = watch(base) else {
+        let Some((watches, events)) = DirWatches::new(base) else {
             self.replace(IndexState::Disabled);
             return false;
         };
+        let watches = Arc::new(watches);
         let canonical_base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
         drop(spawn_applier(
             Arc::downgrade(&self.shared),
+            Arc::downgrade(&watches),
             events,
             base.to_path_buf(),
             canonical_base,
         ));
-        if let Some(entries) = walk_index_entries(base, cap) {
-            self.replace(IndexState::Ready {
-                entries: Arc::new(entries),
-                _watcher: watcher,
-            });
-            true
-        } else {
-            self.replace(IndexState::Disabled);
-            false
+        // The walk adds the watches itself, each just before it lists its directory.
+        match walk_index_entries(base, cap, &watches) {
+            Some(entries) if !watches.failed() => {
+                self.replace(IndexState::Ready {
+                    entries: Arc::new(entries),
+                    _watches: watches,
+                });
+                true
+            }
+            _ => {
+                self.replace(IndexState::Disabled);
+                false
+            }
         }
     }
 
@@ -251,18 +260,74 @@ fn scan<'entries>(
     })
 }
 
-/// The recursive watcher over `base`: its events flow into the returned channel.
-fn watch(base: &Path) -> Option<(RecommendedWatcher, Receiver<notify::Result<Event>>)> {
-    let (tx, events) = mpsc::channel();
-    let mut watcher = notify::recommended_watcher(tx).ok()?;
-    watcher.watch(base, RecursiveMode::Recursive).ok()?;
-    Some((watcher, events))
+/// Whether the platform watches one directory per call. inotify has no recursive watch:
+/// `notify`'s recursive mode registers a watch on every file and directory below the base,
+/// ignored trees included. The other backends watch a tree natively, so they keep the
+/// recursive watch on the base.
+const WATCH_PER_DIRECTORY: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// The index's watcher and what it covers: on Linux one non-recursive watch on each directory
+/// the walk rules admit, elsewhere the platform's recursive watch on the base. Events flow
+/// into the channel [`Self::new`] returns.
+struct DirWatches {
+    watcher: Mutex<RecommendedWatcher>,
+    /// A watch the system refused (the watch limit, say): the index cannot stay current.
+    failed: AtomicBool,
+}
+
+impl DirWatches {
+    fn new(base: &Path) -> Option<(Self, Receiver<notify::Result<Event>>)> {
+        let (tx, events) = mpsc::channel();
+        let mut watcher = notify::recommended_watcher(tx).ok()?;
+        if !WATCH_PER_DIRECTORY {
+            watcher.watch(base, RecursiveMode::Recursive).ok()?;
+        }
+        let watches = Self {
+            watcher: Mutex::new(watcher),
+            failed: AtomicBool::new(false),
+        };
+        Some((watches, events))
+    }
+
+    /// Watch `dir`, a directory the walk rules admit, before the walk lists it: what the
+    /// listing misses arrives as an event, what both see is merged by the sorted entries.
+    fn add(&self, dir: &Path) {
+        if !WATCH_PER_DIRECTORY {
+            return;
+        }
+        let added = self
+            .watcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .watch(dir, RecursiveMode::NonRecursive);
+        match added {
+            Ok(()) => {}
+            // The directory vanished or cannot be read: the walk that found it skips it too.
+            Err(error) if gone_or_unreadable(&error) => {}
+            Err(_) => self.failed.store(true, Ordering::Relaxed),
+        }
+    }
+
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+}
+
+fn gone_or_unreadable(error: &notify::Error) -> bool {
+    match &error.kind {
+        notify::ErrorKind::PathNotFound => true,
+        notify::ErrorKind::Io(io) => matches!(
+            io.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+        ),
+        _ => false,
+    }
 }
 
 /// One full walk under `base` with fd's rules — no result cut, no cancel: a build
 /// completes even when the typing that started it moved on. `None` when the tree holds
 /// more than `cap` entries.
-fn walk_index_entries(base: &Path, cap: usize) -> Option<Vec<Box<str>>> {
+fn walk_index_entries(base: &Path, cap: usize, watches: &DirWatches) -> Option<Vec<Box<str>>> {
     let count = AtomicUsize::new(0);
     let sink = Mutex::new(Vec::new());
     walk_builder(base).build_parallel().run(|| {
@@ -275,6 +340,9 @@ fn walk_index_entries(base: &Path, cap: usize) -> Option<Vec<Box<str>>> {
             let Ok(entry) = entry else {
                 return WalkState::Continue;
             };
+            if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                watches.add(entry.path());
+            }
             let Some(form) = fd_printed_form(&entry, base) else {
                 return WalkState::Continue;
             };
@@ -323,13 +391,14 @@ impl Drop for ThreadEntries<'_> {
 /// when the watcher drops with the provider.
 fn spawn_applier(
     shared: Weak<Shared>,
+    watches: Weak<DirWatches>,
     events: Receiver<notify::Result<Event>>,
     base: PathBuf,
     canonical_base: PathBuf,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         while let Ok(first) = events.recv() {
-            let Some(shared) = shared.upgrade() else {
+            let (Some(shared), Some(watches)) = (shared.upgrade(), watches.upgrade()) else {
                 return;
             };
             let mut batch = vec![first];
@@ -352,7 +421,11 @@ fn spawn_applier(
                 }
             };
             drop(guard);
-            let update = plan_batch(&entries, &batch, &base, &canonical_base);
+            let update = match plan_batch(&entries, &batch, &base, &canonical_base, &watches) {
+                // A directory the system would not watch: the index can no longer stay current.
+                _ if watches.failed() => Update::Disable,
+                update => update,
+            };
             if matches!(update, Update::Unchanged) {
                 continue;
             }
@@ -405,6 +478,7 @@ fn plan_batch(
     batch: &[notify::Result<Event>],
     base: &Path,
     canonical_base: &Path,
+    watches: &DirWatches,
 ) -> Update {
     if batch.iter().any(Result::is_err) {
         return Update::Disable;
@@ -544,7 +618,7 @@ fn plan_batch(
     }
     let mut additions: Vec<Box<str>> = Vec::new();
     for rel in rewalked {
-        if !walk_subtree(base, rel, &mut additions) {
+        if !walk_subtree(base, rel, &mut additions, watches) {
             return Update::Disable;
         }
     }
@@ -577,7 +651,7 @@ fn plan_batch(
             } else {
                 rel.clone()
             }));
-            if is_directory && !walk_subtree(base, &rel, &mut additions) {
+            if is_directory && !walk_subtree(base, &rel, &mut additions, watches) {
                 return Update::Disable;
             }
         }
@@ -600,12 +674,21 @@ fn plan_batch(
 /// Walk the directory `rel`'s subtree with the shared rules into `additions` — `false`
 /// once the additions alone pass [`MAX_INDEX_ENTRIES`]: an over-cap batch disables the
 /// index, like an over-cap build does (the merged total is checked after the walks).
-fn walk_subtree(base: &Path, rel: &str, additions: &mut Vec<Box<str>>) -> bool {
-    for form in walk_builder(&base.join(rel))
-        .build()
-        .filter_map(Result::ok)
-        .filter_map(|entry| fd_printed_form(&entry, base))
-    {
+fn walk_subtree(
+    base: &Path,
+    rel: &str,
+    additions: &mut Vec<Box<str>>,
+    watches: &DirWatches,
+) -> bool {
+    let root = base.join(rel);
+    watches.add(&root);
+    for entry in walk_builder(&root).build().filter_map(Result::ok) {
+        if entry.depth() > 0 && entry.file_type().is_some_and(|kind| kind.is_dir()) {
+            watches.add(entry.path());
+        }
+        let Some(form) = fd_printed_form(&entry, base) else {
+            continue;
+        };
         additions.push(Box::from(form));
         if additions.len() > MAX_INDEX_ENTRIES {
             return false;

@@ -102,14 +102,14 @@ pub fn register_kernel_notice_host_handlers(
         BASH_COMPLETED_REQUEST_TYPE,
         host_handler(move |payload| {
             let completion = completion.clone();
-            Box::pin(async move {
+            async move {
                 let notice = validate_completion(&payload.data)?;
                 // Any closed-session gate is the sink's (the daemon
                 // worker refuses injections after kill/shutdown like TS
                 // `_disposed`; the in-process sinks bind a weak agent).
                 completion(notice);
                 Ok(serde_json::json!({}))
-            })
+            }
         }),
     );
     // The kernel asks before a command that may run git goes on in the
@@ -119,27 +119,27 @@ pub fn register_kernel_notice_host_handlers(
     // nothing more from the host.
     handlers.register(
         BASH_BACKGROUND_REQUEST_TYPE,
-        host_handler(|_payload| Box::pin(async { Ok(serde_json::json!({})) })),
+        host_handler(|_payload| async { Ok(serde_json::json!({})) }),
     );
     handlers.register(
         "bash.consumed",
         host_handler(move |payload| {
             let consumed = consumed.clone();
-            Box::pin(async move {
+            async move {
                 let notice = validate_consumed(&payload.data)?;
                 consumed(notice);
                 Ok(serde_json::json!({}))
-            })
+            }
         }),
     );
     handlers.register(
         "factory.progress",
         host_handler(move |payload| {
             let notice = notice.clone();
-            Box::pin(async move {
+            async move {
                 notice(validate_factory_progress(&payload.data)?);
                 Ok(serde_json::json!({}))
-            })
+            }
         }),
     );
 }

@@ -548,13 +548,8 @@ impl AuthPanel {
     }
 
     /// One key press while the panel owns the frame: the arms answer the mounted input through
-    /// its oneshot; `sink` carries the copy's OSC 52 fallback.
-    pub(crate) fn handle_key(
-        &mut self,
-        key: &str,
-        kb: &KeybindingsManager,
-        sink: &mut crate::clipboard::OscSink,
-    ) {
+    /// its oneshot.
+    pub(crate) fn handle_key(&mut self, key: &str, kb: &KeybindingsManager) {
         // A cancel key on a URL screen (no mounted input) ends the running login (the cancel hint
         // is never a dead key).
         if matches!(self.input, PanelInput::Working) && kb.matches(key, "tui.select.cancel") {
@@ -567,7 +562,7 @@ impl AuthPanel {
             && kb.matches(key, "app.clipboard.copyLoginUrl")
             && !(matches!(self.input, PanelInput::Paste { .. }) && is_printable_key(key))
         {
-            self.copy_auth_url(sink);
+            self.copy_auth_url();
             return;
         }
         let mut answered = false;
@@ -643,12 +638,12 @@ impl AuthPanel {
 
     /// Copy the shown URL and remember the outcome for the actions row. The payload carries
     /// exactly what the row renders, so a provider-supplied URL cannot ride the clipboard channel.
-    fn copy_auth_url(&mut self, sink: &mut crate::clipboard::OscSink) {
+    fn copy_auth_url(&mut self) {
         let Some(url) = self.auth_url.clone() else {
             return;
         };
         let url = scrub_controls(&url).replace('\n', "");
-        self.copy_status = match crate::clipboard::copy_to_clipboard(&url, sink) {
+        self.copy_status = match crate::clipboard::copy_to_clipboard(&url) {
             Ok(crate::clipboard::CopyOutcome::Confirmed) => Some(CopyStatus::Copied),
             Ok(crate::clipboard::CopyOutcome::Requested) => Some(CopyStatus::Requested),
             Err(_) => Some(CopyStatus::Failed),

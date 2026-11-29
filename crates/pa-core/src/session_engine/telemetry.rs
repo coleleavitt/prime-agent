@@ -133,7 +133,7 @@ impl TelemetryWiring {
                 let enabled = telemetry_enabled
                     .as_ref()
                     .is_none_or(|switch| (switch.enabled)());
-                Box::pin(async move {
+                async move {
                     if !enabled {
                         return Ok(serde_json::json!({ "emitted": false }));
                     }
@@ -142,7 +142,7 @@ impl TelemetryWiring {
                         &client,
                         &execution_mode,
                     ))
-                })
+                }
             }),
         );
     }

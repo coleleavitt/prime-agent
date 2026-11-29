@@ -98,7 +98,7 @@ impl SessionRuntime {
             host_handler(move |payload| {
                 let driver = driver.clone();
                 let session = goal_session.clone();
-                Box::pin(async move {
+                async move {
                     let mut driver = driver.lock().await;
                     let mut session = session.lock().await;
                     let response = handle_goal_host_request(
@@ -112,7 +112,7 @@ impl SessionRuntime {
                         &mut session,
                     )?;
                     host_ok(&response)
-                })
+                }
             }),
         );
         let driver = self.goal_driver.clone();
@@ -122,7 +122,7 @@ impl SessionRuntime {
             host_handler(move |payload| {
                 let driver = driver.clone();
                 let session = goal_session.clone();
-                Box::pin(async move {
+                async move {
                     let mut driver = driver.lock().await;
                     let mut session = session.lock().await;
                     let response = handle_goal_host_request(
@@ -132,7 +132,7 @@ impl SessionRuntime {
                         &mut session,
                     )?;
                     host_ok(&response)
-                })
+                }
             }),
         );
         // TS `_completeGoalFromHost` clears the queued goal contexts: a continuation
@@ -153,7 +153,7 @@ impl SessionRuntime {
                     let driver = driver.clone();
                     let session = goal_session.clone();
                     let purge = purge.clone();
-                    Box::pin(async move {
+                    async move {
                         let response = {
                             let mut driver = driver.lock().await;
                             let mut session = session.lock().await;
@@ -168,7 +168,7 @@ impl SessionRuntime {
                             purge();
                         }
                         host_ok(&response)
-                    })
+                    }
                 }),
             );
         }
@@ -204,7 +204,7 @@ impl SessionRuntime {
                         cwd: cwd.clone(),
                     };
                     let mutation_hook = mutation_hook.clone();
-                    Box::pin(async move {
+                    async move {
                         let outcome = handle_rlm_heartbeat_host_request(
                             payload
                                 .data
@@ -224,7 +224,7 @@ impl SessionRuntime {
                             hook(mutation).await;
                         }
                         Ok(outcome.response)
-                    })
+                    }
                 }),
             );
         }

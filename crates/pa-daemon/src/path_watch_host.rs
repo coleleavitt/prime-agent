@@ -53,7 +53,7 @@ impl AgentSessionEngine {
             host_handler(move |payload| {
                 let engine = register_weak.clone();
                 let sink = Arc::clone(&sink);
-                Box::pin(async move {
+                async move {
                     let Some(engine) = engine.upgrade() else {
                         anyhow::bail!("watch registration failed: session is closing");
                     };
@@ -74,7 +74,7 @@ impl AgentSessionEngine {
                         );
                     }
                     Ok(json!({ "watch": watch.host_response() }))
-                })
+                }
             }),
         );
         let list_weak = weak.clone();
@@ -82,7 +82,7 @@ impl AgentSessionEngine {
             "rlm.watch.path_list",
             host_handler(move |_payload| {
                 let engine = list_weak.clone();
-                Box::pin(async move {
+                async move {
                     let Some(engine) = engine.upgrade() else {
                         anyhow::bail!("watch listing failed: session is closing");
                     };
@@ -93,7 +93,7 @@ impl AgentSessionEngine {
                         .map(crate::path_watch::PathWatchInfo::host_response)
                         .collect::<Vec<_>>();
                     Ok(json!({ "watches": watches }))
-                })
+                }
             }),
         );
         let get_weak = weak.clone();
@@ -101,7 +101,7 @@ impl AgentSessionEngine {
             "rlm.watch.path_get",
             host_handler(move |payload| {
                 let engine = get_weak.clone();
-                Box::pin(async move {
+                async move {
                     let Some(engine) = engine.upgrade() else {
                         anyhow::bail!("watch lookup failed: session is closing");
                     };
@@ -110,21 +110,21 @@ impl AgentSessionEngine {
                         anyhow::bail!("Unknown path watch: {id}");
                     };
                     Ok(json!({ "watch": watch.host_response() }))
-                })
+                }
             }),
         );
         handlers.register(
             "rlm.watch.path_cancel",
             host_handler(move |payload| {
                 let engine = weak.clone();
-                Box::pin(async move {
+                async move {
                     let Some(engine) = engine.upgrade() else {
                         anyhow::bail!("watch cancel failed: session is closing");
                     };
                     let id = watch_id("rlm.watch.path_cancel", &payload.data)?;
                     let watch = engine.path_watches.cancel(&id)?;
                     Ok(json!({ "watch": watch.host_response() }))
-                })
+                }
             }),
         );
     }

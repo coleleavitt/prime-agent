@@ -177,7 +177,7 @@ impl AgentSessionEngine {
             "vision.read",
             host_handler(move |payload| {
                 let weak = weak.clone();
-                Box::pin(async move {
+                async move {
                     let request = parse_vision_read(&payload.data)?;
                     let Some(engine) = weak.upgrade() else {
                         anyhow::bail!("the session ended before the image could be read");
@@ -197,7 +197,7 @@ impl AgentSessionEngine {
                     .await
                     .map_err(|error| anyhow::anyhow!("vision.read did not finish: {error}"))?
                     .map_err(anyhow::Error::msg)
-                })
+                }
             }),
         );
     }

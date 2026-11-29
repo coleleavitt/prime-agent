@@ -397,7 +397,7 @@ cargo +rustc-rdr-main deny --all-features --workspace check advisories licenses
 (cd prime-agent-runtime && uv run ruff check src)
 ```
 
-Formatting: HEAD is formatted with the `rustc-master` rustfmt (`rustc-rdr-main`'s rustfmt gives byte-identical output) and the user's
+Formatting: HEAD is formatted with the `rustc-rdr-main` rustfmt and the user's
 `~/.rustfmt.toml` (vertical import lists). Format a touched file through stdin, so its `mod` declarations are not
 followed into untouched files:
 `rustfmt +rustc-rdr-main --edition 2024 --config-path /home/cole/.rustfmt.toml < f > f.tmp && mv f.tmp f`.
@@ -409,9 +409,8 @@ There is no CI: these gates and `make check` (the same gates, assuming a default
 gates, and `make lifecycle-checks` runs the `scripts/check_*.py` real-binary verifiers. Every gate above runs on
 `+rustc-rdr-main`: Cole's personal toolchain (rustc with "relink, don't rebuild" plus a patched cargo; notes in
 `~/RustProjects/forks/cargo-agents/README-personal.md`). A private edit, also in `lib.rs` or one that shifts lines,
-no longer rebuilds the crates that depend on the edited one, and line numbers stay exact. Its clippy and rustfmt
-match `rustc-master` warning for warning. Plain `cargo` in this checkout and its worktrees also selects it
-(a rustup directory override). `rustc-master` remains installed, with the same patched cargo but without RDR.
+no longer rebuilds the crates that depend on the edited one, and line numbers stay exact. Plain `cargo` selects it
+everywhere: it is the rustup default, and `rustc-master` and `nightly` were removed on 2026-11-28.
 
 On this machine every checkout under `forks/` shares one build directory (`forks/.cargo/config.toml`, outside the
 repo: `forks/target`; keep the name `target`: dev-build detection keys on it), so worktrees also share `debug/prime-agent` and the last build wins. Superseded

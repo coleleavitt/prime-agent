@@ -54,7 +54,7 @@ impl AgentSessionEngine {
                 host_handler(move |payload| {
                     let weak = weak.clone();
                     let agent_dir = agent_dir.clone();
-                    Box::pin(async move {
+                    async move {
                         let data = payload.data;
                         let script = data
                             .get("script")
@@ -121,7 +121,7 @@ impl AgentSessionEngine {
                             crate::persistent_shells::watch(watch_dir, id.to_string(), sink);
                         }
                         Ok(spawned)
-                    })
+                    }
                 }),
             );
         }
@@ -133,7 +133,7 @@ impl AgentSessionEngine {
                 host_handler(move |_payload| {
                     let weak = weak.clone();
                     let agent_dir = agent_dir.clone();
-                    Box::pin(async move {
+                    async move {
                         let Some(engine) = weak.upgrade() else {
                             anyhow::bail!("the session ended before its persistent shells listed");
                         };
@@ -155,7 +155,7 @@ impl AgentSessionEngine {
                             anyhow::anyhow!("persistent shell list did not finish: {error}")
                         })?;
                         Ok(json!({ "shells": shells }))
-                    })
+                    }
                 }),
             );
         }
@@ -166,7 +166,7 @@ impl AgentSessionEngine {
                 "persistent_shells.tail",
                 host_handler(move |payload| {
                     let agent_dir = agent_dir.clone();
-                    Box::pin(async move {
+                    async move {
                         let data = payload.data;
                         let id = data
                             .get("id")
@@ -188,7 +188,7 @@ impl AgentSessionEngine {
                         })?
                         .map_err(anyhow::Error::msg)?;
                         Ok(json!({ "output": tail }))
-                    })
+                    }
                 }),
             );
         }
@@ -199,7 +199,7 @@ impl AgentSessionEngine {
                 "persistent_shells.output",
                 host_handler(move |payload| {
                     let agent_dir = agent_dir.clone();
-                    Box::pin(async move {
+                    async move {
                         let data = payload.data;
                         let id = data
                             .get("id")
@@ -217,7 +217,7 @@ impl AgentSessionEngine {
                         })?
                         .map_err(anyhow::Error::msg)?;
                         Ok(json!({ "output": output }))
-                    })
+                    }
                 }),
             );
         }
@@ -226,7 +226,7 @@ impl AgentSessionEngine {
             "persistent_shells.kill",
             host_handler(move |payload| {
                 let agent_dir = agent_dir.clone();
-                Box::pin(async move {
+                async move {
                     let data = payload.data;
                     let id = data
                         .get("id")
@@ -242,7 +242,7 @@ impl AgentSessionEngine {
                     })?
                     .map_err(anyhow::Error::msg)?;
                     Ok(json!({ "killed": killed }))
-                })
+                }
             }),
         );
     }

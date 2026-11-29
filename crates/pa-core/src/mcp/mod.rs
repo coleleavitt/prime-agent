@@ -789,7 +789,7 @@ impl McpManager {
                 let auth = auth.clone();
                 let usage_refresh = usage_refresh.clone();
                 let acp_servers = acp_servers.clone();
-                Box::pin(async move {
+                async move {
                     let server = payload
                         .data
                         .get("server")
@@ -820,7 +820,7 @@ impl McpManager {
                         report("refresh", &server);
                     }
                     Ok(json!({}))
-                })
+                }
             }),
         );
         let manager_for_config = std::sync::Arc::clone(manager);
@@ -830,7 +830,7 @@ impl McpManager {
                 let manager = std::sync::Arc::clone(&manager_for_config);
                 let acp_servers = acp_servers_for_config.clone();
                 let usage_config = usage_config.clone();
-                Box::pin(async move {
+                async move {
                     let server = payload
                         .data
                         .get("server")
@@ -841,7 +841,7 @@ impl McpManager {
                         return Err(anyhow::anyhow!("mcp.config requires a server"));
                     }
                     resolve_server_config(&manager, &acp_servers, usage_config.as_ref(), &server)
-                })
+                }
             }),
         );
         // Only expose begin_login when an interactive login is actually wired.
@@ -850,7 +850,7 @@ impl McpManager {
                 "mcp.begin_login",
                 host_handler(move |payload| {
                     let begin_login = begin_login.clone();
-                    Box::pin(async move {
+                    async move {
                         let server = payload
                             .data
                             .get("server")
@@ -863,7 +863,7 @@ impl McpManager {
                         let mut future = std::pin::Pin::from(begin_login(server));
                         future.as_mut().await?;
                         Ok(json!({}))
-                    })
+                    }
                 }),
             );
         }
@@ -873,7 +873,7 @@ impl McpManager {
             "mcp.list_plugins",
             host_handler(move |payload| {
                 let manager = std::sync::Arc::clone(&manager_for_plugins);
-                Box::pin(async move {
+                async move {
                     let status = payload.data.get("connectionStatus");
                     let status = match status {
                         None => None,
@@ -935,7 +935,7 @@ impl McpManager {
                         None => Value::Null,
                     };
                     Ok(json!({ "plugins": plugins, "nextCursor": next_cursor }))
-                })
+                }
             }),
         );
         let manager_for_search = std::sync::Arc::clone(&manager);
@@ -943,7 +943,7 @@ impl McpManager {
             "mcp.search_plugins",
             host_handler(move |payload| {
                 let manager = std::sync::Arc::clone(&manager_for_search);
-                Box::pin(async move {
+                async move {
                     let query = payload
                         .data
                         .get("query")
@@ -967,14 +967,14 @@ impl McpManager {
                         &views, &query, limit,
                     );
                     Ok(json!({ "plugins": plugins, "nextCursor": Value::Null }))
-                })
+                }
             }),
         );
         handlers.register(
             "mcp.list_connections",
             host_handler(move |_payload| {
                 let manager = std::sync::Arc::clone(&manager);
-                Box::pin(async move {
+                async move {
                     let connections = tokio::task::spawn_blocking(move || {
                         let manager = manager.lock_or_recover();
                         let acp_servers = manager.get_acp_servers();
@@ -983,7 +983,7 @@ impl McpManager {
                     .await
                     .map_err(|error| anyhow::anyhow!("MCP inventory read failed: {error}"))?;
                     Ok(json!({ "connections": connections }))
-                })
+                }
             }),
         );
     }

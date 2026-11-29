@@ -1,4 +1,4 @@
-//! The interactive run's entry points and open routes, and the terminal/headless surface loop:
+//! The interactive run's entry points and open routes, and the terminal surface loop:
 //! the session open behind the opening phase, the post-open fold, the select over the session's
 //! events and background channels, and the teardown.
 
@@ -23,43 +23,12 @@ use super::{
     SessionUi,
     TELEMETRY_EXIT_TIMEOUT_MS,
     UiInput,
-    UiMode,
     apply_startup_chrome,
     check_tmux_keyboard_setup,
     mpsc,
     run_onboarding_phase,
 };
 
-/// The surface loop's UI-input arm: the next input, parking for good once the
-/// channel closed (`closed` remembers it). A closed `recv()` resolves `None`
-/// on every poll, so an unparked arm hot-spins the select; the headless
-/// driver drops its sender as soon as it queued the plan, while a `WaitIdle`
-/// barrier still holds `HeadlessDone` in the pending queue. Once every
-/// iteration also paints (a spinner phase per frame, when a frame outlasts
-/// the 80ms phase on a big transcript or a loaded box), the spinning loop
-/// stops yielding to the session reader on the same runtime: the stream
-/// stops applying and the barrier expires.
-///
-/// The close itself resolves once (`None`): the loop must take one more
-/// iteration to see `closed` and wake for the steps still queued in
-/// `pending` (the opening phase queues typed-ahead input there). Parking
-/// on the very poll that discovered the close would hold that select
-/// forever with runnable steps queued.
-pub(super) async fn next_ui_input(
-    ui_rx: &mut mpsc::UnboundedReceiver<UiInput>,
-    closed: &mut bool,
-) -> Option<UiInput> {
-    if !*closed {
-        let input = ui_rx.recv().await;
-        *closed = input.is_none();
-        return input;
-    }
-    std::future::pending().await
-}
-
-/// Run the interactive UI until the user exits (terminal) or the plan
-/// completes (headless).
-///
 /// Every error return funnels through the one exit restore: an early `?`
 /// between the surface mount and the deliberate tail teardown (a draw
 /// failure, a key-handler transport error, a suspend/resume failure)
@@ -89,11 +58,8 @@ pub(crate) enum SessionOpenRoute {
 ///
 /// Returns `Err` when the interactive surface fails; the restore runs first whenever this run owned
 /// or adopted the terminal.
-pub async fn run_interactive(
-    options: InteractiveOptions,
-    ui: UiMode,
-) -> Result<InteractiveOutcome> {
-    run_interactive_route(options, ui, SessionOpenRoute::Cli).await
+pub async fn run_interactive(options: InteractiveOptions) -> Result<InteractiveOutcome> {
+    run_interactive_route(options, SessionOpenRoute::Cli).await
 }
 
 /// Run one interactive session opened from the agents view (see
@@ -105,10 +71,9 @@ pub async fn run_interactive(
 /// window; the restore runs first whenever this run owned or adopted the terminal.
 pub async fn run_interactive_agents_view_open(
     options: InteractiveOptions,
-    ui: UiMode,
     panel: Option<SessionPanel>,
 ) -> Result<InteractiveOutcome> {
-    run_interactive_route(options, ui, SessionOpenRoute::AgentsView { panel }).await
+    run_interactive_route(options, SessionOpenRoute::AgentsView { panel }).await
 }
 
 /// Reopen the session that requested the session just left (see [`SessionOpenRoute::Origin`]).
@@ -119,31 +84,26 @@ pub async fn run_interactive_agents_view_open(
 /// window; the restore runs first whenever this run owned or adopted the terminal.
 pub async fn run_interactive_origin_open(
     options: InteractiveOptions,
-    ui: UiMode,
     origin: SelectionOrigin,
 ) -> Result<InteractiveOutcome> {
-    run_interactive_route(options, ui, SessionOpenRoute::Origin(origin)).await
+    run_interactive_route(options, SessionOpenRoute::Origin(origin)).await
 }
 
 async fn run_interactive_route(
     options: InteractiveOptions,
-    ui: UiMode,
     route: SessionOpenRoute,
 ) -> Result<InteractiveOutcome> {
-    // The headless harness never owned the terminal, so its error returns must not run a restore.
-    let owns_terminal = matches!(ui, UiMode::Terminal);
     // A terminal-mode error that fired BEFORE this surface mounted must not tear down whatever the
     // CALLER had up.
     let surface_mounted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mounted = std::sync::Arc::clone(&surface_mounted);
-    match run_interactive_surface(options, ui, route, mounted).await {
+    match run_interactive_surface(options, route, mounted).await {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
             // The adopting surface owns the release even when it fails before mounting; a
             // fresh-pane pre-mount failure has nothing to release.
-            if owns_terminal
-                && (surface_mounted.load(std::sync::atomic::Ordering::SeqCst)
-                    || crate::altscreen::active())
+            if surface_mounted.load(std::sync::atomic::Ordering::SeqCst)
+                || crate::altscreen::active()
             {
                 crate::exit_restore::restore_terminal();
             }
@@ -422,22 +382,15 @@ async fn fold_opened_session(
     view: &mut AgentView,
     route: SessionOpenRoute,
     waited_for_update_restart: bool,
-    headless: bool,
 ) {
-    if headless {
-        session.osc_sink = crate::clipboard::OscSink::Buffer(Vec::new());
-    }
     // The tray's context usage came in with the attach snapshot, so the
     // open path does not block on a stats fetch.
     session.spawn_model_catalog_refresh();
     session.rebuild_view(view, &crate::session_ui::RebuildKind::Rebind);
     // Seed the editor's up-arrow ring from the project's persisted prompt
     // history, so a freshly opened or resumed session recalls prompts from
-    // every earlier session here. Interactive only; headless runs stay
-    // deterministic. Best effort: a miss leaves recall empty.
-    if !headless {
-        session.seed_prompt_history(view).await;
-    }
+    // every earlier session here. Best effort: a miss leaves recall empty.
+    session.seed_prompt_history(view).await;
     // The cross-view layout handoff's adopt (view::handoff): a re-entry whose attach cursor exactly
     // matches the previous run's held handoff holds its visible-window packs for the first draw;
     // any chat mutation retires it. A cursor-less re-attach never adopts.
@@ -481,7 +434,6 @@ async fn fold_opened_session(
 
 async fn run_interactive_surface(
     options: InteractiveOptions,
-    ui: UiMode,
     route: SessionOpenRoute,
     surface_mounted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<InteractiveOutcome> {
@@ -500,14 +452,11 @@ async fn run_interactive_surface(
     let mut view = startup_view(&options);
     let (mut status_line, mut status_line_rx) = startup_status_line(&options, &mut view);
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiInput>();
-    // Headless verification runs capture the OSC 52 clipboard channel instead of the plain pipes.
-    let headless = matches!(ui, UiMode::Headless(_));
     // A panic between the mount below and the deliberate teardown must still hand the terminal
     // back whole: the unwind guard fires the one exit restore (a set_hook cannot — tokio catches
     // task panics).
     let _surface_restore = crate::exit_restore::SurfaceRestore::armed();
     let mut renderer = Renderer::setup(
-        ui,
         ui_tx,
         exit_guard.clone(),
         // Inline, the wheel scrolls the terminal's own scrollback: no mouse tracking.
@@ -515,11 +464,9 @@ async fn run_interactive_surface(
         view.is_inline(),
         &surface_mounted,
     )?;
-    let mut opening = OpeningPhase::new(&options, headless);
-    if opening.paints
-        && let Some(terminal) = renderer.is_terminal_mut()
-    {
-        crate::app::draw(terminal, &mut view)?;
+    let mut opening = OpeningPhase::new(&options);
+    if opening.paints {
+        crate::app::draw(renderer.terminal_mut(), &mut view)?;
     }
     let mut open_task = spawn_session_open(first_connection, &options, &senders, &route);
     let opened = match opening
@@ -530,10 +477,7 @@ async fn run_interactive_surface(
         OpeningEnd::Exited => {
             exit_guard.arm_for_exit();
             renderer.finish(&mut view, false);
-            return Ok(InteractiveOutcome {
-                frames: Vec::new(),
-                ..Default::default()
-            });
+            return Ok(InteractiveOutcome::default());
         }
     };
     let ((mut events, mut session), waited_for_update_restart) = match *opened {
@@ -546,16 +490,7 @@ async fn run_interactive_surface(
     // client after the open (a wait retry may have reconnected). One-shot: the arm consumes it (a
     // fired watch would hot-spin the select), and a reattach installs the fresh client's.
     let mut reader_dead = Some(session.client.reader_dead());
-    fold_opened_session(
-        &mut session,
-        &mut view,
-        route,
-        waited_for_update_restart,
-        headless,
-    )
-    .await;
-    // Declared above the onboarding phase: the pane's drive marks it.
-    let mut headless_done = false;
+    fold_opened_session(&mut session, &mut view, route, waited_for_update_restart).await;
     // First-run onboarding owns the pane before the session screen: a ready home sees the trace
     // question alone, a not-ready home runs the full sign-in flow, and the marker gate keeps it
     // one-shot.
@@ -566,7 +501,6 @@ async fn run_interactive_surface(
             exit_guard: &exit_guard,
             keybindings: view.editor.keybindings().clone(),
             auth_panel_rx: &mut receivers.auth_panel,
-            headless_done: &mut headless_done,
         };
         let exit_requested =
             run_onboarding_phase(&task, &mut session, &mut view, &mut drive).await?;
@@ -615,21 +549,12 @@ async fn run_interactive_surface(
     // queued inputs would paint only their own deltas over a state the
     // verifier never saw rendered.
     if !opening.pending.is_empty() && session.dirty {
-        if let Some(terminal) = renderer.is_terminal_mut() {
-            crate::app::draw(terminal, &mut view)?;
-        } else {
-            renderer.render_headless(&mut session, &mut view);
-        }
+        crate::app::draw(renderer.terminal_mut(), &mut view)?;
         session.dirty = false;
     }
 
     // The opening phase's typed-ahead inputs, queued behind the open, dispatch first, in order.
-    let mut run_loop = RunLoop::new(
-        renderer.is_terminal(),
-        std::mem::take(&mut opening.pending),
-        opening.input_closed,
-        headless_done,
-    );
+    let mut run_loop = RunLoop::new(std::mem::take(&mut opening.pending));
     let mut recovery = Recovery::default();
 
     'run: while run_loop.running {
@@ -644,10 +569,7 @@ async fn run_interactive_surface(
         {
             break 'run;
         }
-        if run_loop.headless_settled(&session, &view)? {
-            break;
-        }
-        run_loop.arm_wakes(&session, &view, &renderer);
+        run_loop.arm_wakes(&session, &view);
         if status_line.enabled() {
             status_line.observe_facts(
                 &session.status_line_facts(&view),
@@ -706,22 +628,7 @@ async fn run_interactive_surface(
                     Recovery::on_reader_death(&mut session, &mut view);
                 }
             }
-            input = async {
-                // The headless driver drops its sender after queueing the plan: a closed recv is
-                // always ready and would starve turn events while a barrier or the final
-                // submitted prompt is still settling, so the arm parks once it saw the close.
-                if run_loop.headless_done {
-                    std::future::pending::<Option<UiInput>>().await
-                } else {
-                    next_ui_input(&mut ui_rx, &mut run_loop.ui_closed).await
-                }
-            } => {
-                // `None` is the close, reported once: this iteration ends so the next
-                // one sees `ui_closed` and wakes for the queued steps.
-                if let Some(input) = input {
-                    run_loop.queue_input(input);
-                }
-            }
+            Some(input) = ui_rx.recv() => run_loop.queue_input(input),
             Some(note) = receivers.notes.recv() => session.apply_background_note(&note, &mut view),
             () = async {
                 match status_line_deadline {
@@ -852,7 +759,7 @@ async fn finish_run(
     // switch into a mid-teardown process kill ("shutdown stalled; forced exit.", the live report),
     // so the deadline covers only the leaves that end this process.
     let handing_off = session.open_agents_view || session.pending_selection.is_some();
-    if renderer.is_terminal() && !session.open_agents_view {
+    if !session.open_agents_view {
         // Leaving the run flushes only the history already loaded and contiguous with
         // the tail: an unfinished page is abandoned (dropping the task aborts its
         // request), a page that already arrived applies, and a resident run cut off
@@ -863,7 +770,7 @@ async fn finish_run(
         }
         session.collapse_transcript_window(view);
     }
-    if renderer.is_terminal() && !handing_off {
+    if !handing_off {
         exit_guard.arm_for_exit();
     }
     // A handoff stashes the live draft for the session being left; every exit releases the
@@ -892,11 +799,8 @@ async fn finish_run(
     // force-quit deadline fired first, leaving the alternate screen with no flush, so the view
     // jumped to the launch-time screen. With the terminal restored, the remaining steps are
     // bookkeeping: the deadline restarts and each bounded step proves progress.
-    // Only a terminal run arms the watchdog (headless verification keeps deterministic
-    // teardown).
-    let owns_terminal = renderer.is_terminal();
-    let frames = renderer.finish(view, preserve_alt_screen);
-    if owns_terminal && !handing_off {
+    renderer.finish(view, preserve_alt_screen);
+    if !handing_off {
         exit_guard.arm_for_exit();
         crate::exit_guard::note_exit_progress();
     }
@@ -955,18 +859,12 @@ async fn finish_run(
         session_id: session.session_id.clone(),
         resume_hint,
         last_assistant_text: session.last_assistant_text.clone(),
-        frames,
-        // The headless OSC 52 capture (terminal runs wrote the sequences to stdout as they
-        // happened).
-        clipboard_emissions: session.take_osc_emissions(),
         return_to_agents_view: preserve_alt_screen,
         agents_view_scope: session.scoped_agents_view.take(),
         selection_request: session.pending_selection.take(),
         selection_needs_lookup: session.pending_selection_lookup,
         selection_rlm_depth: session.pending_selection_rlm_depth,
         selection_origin: session.pending_selection_origin.take(),
-        copies: std::mem::take(&mut session.copies),
-        opened_urls: std::mem::take(&mut session.opened_urls),
         // The view's status line keeps the wait notice when the chat hands back.
         agents_view_notice: if waited_for_update_restart && preserve_alt_screen {
             Some(crate::update_restart_wait::DAEMON_UPDATE_RESTART_WAIT_NOTICE.to_string())

@@ -194,41 +194,10 @@ pub struct OpenedRow {
     pub panel: Option<SessionPanel>,
 }
 
-pub enum AgentsViewUiMode {
-    Terminal,
-    /// Headless plan: typed input plus settle barriers, frames captured for the parity verifier.
-    Headless(AgentsHeadlessPlan),
-}
-
-#[derive(Debug, Clone)]
-pub struct AgentsHeadlessPlan {
-    pub steps: Vec<AgentsStep>,
-    pub width: u16,
-    pub height: u16,
-}
-
-#[derive(Debug, Clone)]
-pub enum AgentsStep {
-    /// Type into the search box, character by character.
-    Type(String),
-    /// One raw key id (e.g. "down", "enter", "ctrl+c").
-    Key(String),
-    /// Hold until the roster settles (or the deadline passes).
-    WaitSettle { timeout_ms: u64 },
-    /// Hold until a frame rendered after this step contains `needle` (bounded by `timeout_ms`):
-    /// the condition wait for daemon-driven rows.
-    WaitRender { needle: String, timeout_ms: u64 },
-    /// A plain left click on one screen cell (zero-based).
-    Click { row: usize, col: usize },
-    /// A raw SGR mouse sequence, decoded by the same parser the terminal's reports flow through.
-    Mouse(String),
-}
-
 #[derive(Debug, Default)]
 pub struct AgentsViewOutcome {
     /// The session the user opened; `None` when the flow exits here.
     pub selection: Option<SessionSelection>,
-    pub frames: Vec<String>,
     pub query: Option<String>,
     /// The view exited through its parent key while scoped: the flow pops the scope frame.
     pub scope_popped: bool,
@@ -298,17 +267,9 @@ enum UiInput {
     /// One paste (bracketed, or the reader's coalesced marker-less burst): the armed
     /// composer's editor takes it; the search field ignores it.
     Paste(String),
-    /// The headless plan's `WaitRender` barrier: holds the queued batch until a post-arming
-    /// frame matches.
-    WaitRender {
-        needle: String,
-        timeout_ms: u64,
-    },
     /// A decoded SGR mouse report (the click grammar's input).
     Mouse(crate::mouse::MouseEvent),
     Resize,
-    Settled,
-    Done,
     /// The saved-catalog fetch landed: the Inactive section rebuilds from these rows. A
     /// `continued` fetch (one that resumed a cursor) adds its rows to the catalog.
     SavedLoaded {
@@ -917,7 +878,7 @@ fn spawn_saved_catalog_fetch(
     id
 }
 
-/// Run the agents view over the roster link (terminal or headless) and return its run state.
+/// Run the agents view over the roster link and return its run state.
 ///
 /// # Errors
 ///
@@ -925,23 +886,20 @@ fn spawn_saved_catalog_fetch(
 /// when this run mounted the surface or adopted a pane already in TUI state.
 pub async fn run_agents_view(
     options: AgentsViewOptions,
-    ui: AgentsViewUiMode,
     link: Option<AgentsViewLink>,
 ) -> Result<AgentsViewRun> {
     // Every error return funnels through the one exit restore (an early `?` must not hand the
     // shell a terminal still in TUI state); a pre-mount error must not tear down what the
     // caller had up.
-    let owns_terminal = matches!(ui, AgentsViewUiMode::Terminal);
     let surface_mounted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mounted = std::sync::Arc::clone(&surface_mounted);
-    match run_agents_view_surface(options, ui, link, mounted).await {
+    match run_agents_view_surface(options, link, mounted).await {
         Ok(run) => Ok(run),
         Err(error) => {
             // Same rule as the session surface: restore when this run changed the terminal state OR
             // entered on a pane already in TUI state.
-            if owns_terminal
-                && (surface_mounted.load(std::sync::atomic::Ordering::SeqCst)
-                    || crate::altscreen::active())
+            if surface_mounted.load(std::sync::atomic::Ordering::SeqCst)
+                || crate::altscreen::active()
             {
                 crate::exit_restore::restore_terminal();
             }
@@ -952,7 +910,6 @@ pub async fn run_agents_view(
 
 async fn run_agents_view_surface(
     options: AgentsViewOptions,
-    ui: AgentsViewUiMode,
     mut link: Option<AgentsViewLink>,
     surface_mounted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<AgentsViewRun> {
@@ -976,9 +933,7 @@ async fn run_agents_view_surface(
     let (client, mut events, roster, saved) = match open_roster_link(&options, link).await {
         Ok(open) => open,
         Err(error) => {
-            if matches!(ui, AgentsViewUiMode::Terminal) {
-                crate::exit_restore::restore_terminal();
-            }
+            crate::exit_restore::restore_terminal();
             return Err(error);
         }
     };
@@ -1013,7 +968,6 @@ async fn run_agents_view_surface(
     // terminal back whole (the same unwind-guard contract the session surface arms).
     let _surface_restore = crate::exit_restore::SurfaceRestore::armed();
     let mut renderer = Renderer::setup(
-        ui,
         ui_tx.clone(),
         exit_guard.clone(),
         &surface_mounted,
@@ -1030,13 +984,7 @@ async fn run_agents_view_surface(
 
     while mode.running {
         let mut redraw = false;
-        let barrier_holds = view_loop.hold_render_barrier(&mut mode, &renderer, &mut redraw);
-        let popped = if barrier_holds {
-            None
-        } else {
-            view_loop.next_input()
-        };
-        if let Some(input) = popped {
+        if let Some(input) = view_loop.next_input() {
             view_loop.apply_input(&mut mode, input);
             // An exit decision skips sync terminal I/O: a wedged pty must
             // not prevent the reader-armed force-quit deadline from firing.
@@ -1089,9 +1037,6 @@ async fn run_agents_view_surface(
                 // The incident-notice poll's wake-up: the drain below the select
                 // does the refresh, so the arm only ends the wait.
                 () = tokio::time::sleep_until(deadlines.incident_poll) => {}
-                // The render barrier's deadline: an armed hold whose needle never lands
-                // still pops here, so a quiet daemon cannot wedge the loop.
-                () = sleep_until_armed(deadlines.wait_render) => {}
                 // The status line's expiry wake: the line clears at its deadline
                 // even on a quiet view, and the expiry check below repaints it
                 // away.

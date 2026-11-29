@@ -192,7 +192,7 @@ pub fn register_host_handlers(handlers: &mut HostRequestHandlers, tasks: &Arc<Se
         "rlm.cron.create",
         host_handler(move |payload| {
             let tasks = Arc::clone(&create);
-            Box::pin(async move { cron_create(&tasks, &payload.data) })
+            async move { cron_create(&tasks, &payload.data) }
         }),
     );
     let list = Arc::clone(tasks);
@@ -200,7 +200,7 @@ pub fn register_host_handlers(handlers: &mut HostRequestHandlers, tasks: &Arc<Se
         "rlm.cron.list",
         host_handler(move |_payload| {
             let tasks = Arc::clone(&list);
-            Box::pin(async move { cron_list(&tasks) })
+            async move { cron_list(&tasks) }
         }),
     );
     let delete = Arc::clone(tasks);
@@ -208,7 +208,7 @@ pub fn register_host_handlers(handlers: &mut HostRequestHandlers, tasks: &Arc<Se
         "rlm.cron.delete",
         host_handler(move |payload| {
             let tasks = Arc::clone(&delete);
-            Box::pin(async move { cron_delete(&tasks, &payload.data) })
+            async move { cron_delete(&tasks, &payload.data) }
         }),
     );
     let wakeup = Arc::clone(tasks);
@@ -216,7 +216,7 @@ pub fn register_host_handlers(handlers: &mut HostRequestHandlers, tasks: &Arc<Se
         "rlm.schedule_wakeup",
         host_handler(move |payload| {
             let tasks = Arc::clone(&wakeup);
-            Box::pin(async move { schedule_wakeup(&tasks, &payload.data) })
+            async move { schedule_wakeup(&tasks, &payload.data) }
         }),
     );
 }

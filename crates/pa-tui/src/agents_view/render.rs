@@ -1,13 +1,10 @@
 //! The render surface: the frame composer (splash, search prompt, sectioned list, hints), the
-//! row builders, the notice/list/row renderers, the cell/truncate helpers, and the terminal/
-//! headless renderer.
+//! row builders, the notice/list/row renderers, the cell/truncate helpers, and the terminal
+//! renderer.
 use super::{
-    AgentsStep,
     AgentsViewMode,
     AgentsViewRow,
-    AgentsViewUiMode,
     Composer,
-    Duration,
     Line,
     Result,
     RowKind,
@@ -1142,252 +1139,138 @@ pub(super) fn truncate_line(line: &Line, width: usize) -> Line {
         .unwrap_or_default()
 }
 
-pub(super) enum Renderer {
-    Terminal {
-        term: ratatui::Terminal<crate::hyperlinks::LinkBackend>,
-        show_hardware_cursor: bool,
-    },
-    Headless {
-        width: u16,
-        height: u16,
-        frames: Vec<String>,
-    },
+pub(super) struct Renderer {
+    term: ratatui::Terminal<crate::hyperlinks::LinkBackend>,
+    show_hardware_cursor: bool,
 }
 
 impl Renderer {
     pub(super) fn setup(
-        ui: AgentsViewUiMode,
         ui_tx: mpsc::UnboundedSender<UiInput>,
         exit_guard: crate::exit_guard::ExitGuard,
         surface_mounted: &std::sync::Arc<std::sync::atomic::AtomicBool>,
         show_hardware_cursor: bool,
     ) -> Result<Renderer> {
-        match ui {
-            AgentsViewUiMode::Terminal => {
-                // Enable Windows VT processing before raw ANSI mode writes.
-                pa_types::platform::console_init();
-                // The raw-mode bracket's `cfmakeraw` write clears IXON, the kernel's one
-                // trigger for lifting a pending Ctrl+S stop (see the flow e2e's launch route).
-                crossterm::terminal::enable_raw_mode()?;
-                // The terminal state changed: every later setup step is fallible and still owns
-                // the release — the flag arms here, not at the end of setup.
-                surface_mounted.store(true, std::sync::atomic::Ordering::SeqCst);
-                // Adopt the alternate screen the previous surface left in place: only the first
-                // surface of the process enters it, so a view switch never flashes the primary
-                // screen.
-                crate::altscreen::enter()?;
-                // The enhanced-key modes come up with the raw-mode bracket: pastes arrive as one
-                // chunk, the kitty probe runs before the reader starts polling.
-                crate::enhanced_keys::enable(&mut std::io::stdout())?;
-                // SGR button tracking while the view owns the terminal, released on every exit
-                // path.
-                crate::mouse_tracking::enable(&mut std::io::stdout())?;
-                // TS `AgentsViewMode` titles the window at its mount.
-                crate::terminal_title::set(
-                    &mut std::io::stdout(),
-                    &crate::terminal_title::agents_title(),
-                );
-                // One reader thread feeds the view; the registry joins the previous surface's
-                // reader before this one starts polling. The reader also observes Ctrl+C pairs:
-                // it stays alive when the view loop is wedged in a daemon request, so the
-                // force-quit contract holds.
-                // The paste-aware variant (the session surface's reader):
-                // a marker-less multi-line keystroke burst coalesces into
-                // one paste — Enter submits in the composers, so a burst
-                // typed line by line would submit per line.
-                crate::input::spawn_paste_aware_reader(move |input| match input {
-                    crate::input::ReaderInput::BurstPaste(text) => {
-                        ui_tx.send(UiInput::Paste(text)).is_ok()
-                    }
-                    crate::input::ReaderInput::ChunkEnd => true,
-                    // A guard-reassembled report: consumed unless tracking is active,
-                    // the same contract as the terminal's own mouse events below.
-                    crate::input::ReaderInput::Mouse(report) => {
-                        if crate::mouse_tracking::active() {
-                            ui_tx.send(UiInput::Mouse(report)).is_ok()
-                        } else {
-                            true
-                        }
-                    }
-                    crate::input::ReaderInput::Event(event) => match event {
-                        crossterm::event::Event::Key(key) => {
-                            exit_guard.observe_key(&key);
-                            // The id door filters as every session handler does: a forwarded
-                            // empty id would run handle_key's "any other key" arm — clearing
-                            // the armed exit hint between the presses of a double Ctrl+C.
-                            let Some(id) = crate::keys::key_event_to_id(&key) else {
-                                return true;
-                            };
-                            ui_tx.send(UiInput::Key(id)).is_ok()
-                        }
-                        crossterm::event::Event::Paste(text) => {
-                            ui_tx.send(UiInput::Paste(text)).is_ok()
-                        }
-                        crossterm::event::Event::Mouse(mouse) => {
-                            // Mouse reports are consumed even when tracking is off; an active
-                            // surface decodes and dispatches them.
-                            let report = crate::mouse_tracking::active()
-                                .then(|| crate::mouse::from_crossterm(mouse))
-                                .flatten();
-                            match report {
-                                Some(event) => ui_tx.send(UiInput::Mouse(event)).is_ok(),
-                                None => true,
-                            }
-                        }
-                        crossterm::event::Event::Resize(..) => ui_tx.send(UiInput::Resize).is_ok(),
-                        _ => true,
-                    },
-                });
-                let terminal = ratatui::Terminal::new(crate::hyperlinks::stdout_backend())?;
-                // The adopted buffer still holds the previous view's frame: queue the clear escape
-                // with the cursor hide so the first draw's single flush carries clear + frame
-                // together (a separate clear-and-flush shows a blank pane for the whole
-                // render gap).
-                crossterm::queue!(
-                    std::io::stdout(),
-                    crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
-                    crossterm::cursor::Hide
-                )?;
-                Ok(Renderer::Terminal {
-                    term: terminal,
-                    show_hardware_cursor,
-                })
+        // Enable Windows VT processing before raw ANSI mode writes.
+        pa_types::platform::console_init();
+        // The raw-mode bracket's `cfmakeraw` write clears IXON, the kernel's one
+        // trigger for lifting a pending Ctrl+S stop (see the flow e2e's launch route).
+        crossterm::terminal::enable_raw_mode()?;
+        // The terminal state changed: every later setup step is fallible and still owns
+        // the release — the flag arms here, not at the end of setup.
+        surface_mounted.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Adopt the alternate screen the previous surface left in place: only the first
+        // surface of the process enters it, so a view switch never flashes the primary
+        // screen.
+        crate::altscreen::enter()?;
+        // The enhanced-key modes come up with the raw-mode bracket: pastes arrive as one
+        // chunk, the kitty probe runs before the reader starts polling.
+        crate::enhanced_keys::enable(&mut std::io::stdout())?;
+        // SGR button tracking while the view owns the terminal, released on every exit
+        // path.
+        crate::mouse_tracking::enable(&mut std::io::stdout())?;
+        // TS `AgentsViewMode` titles the window at its mount.
+        crate::terminal_title::set(
+            &mut std::io::stdout(),
+            &crate::terminal_title::agents_title(),
+        );
+        // One reader thread feeds the view; the registry joins the previous surface's
+        // reader before this one starts polling. The reader also observes Ctrl+C pairs:
+        // it stays alive when the view loop is wedged in a daemon request, so the
+        // force-quit contract holds.
+        // The paste-aware variant (the session surface's reader):
+        // a marker-less multi-line keystroke burst coalesces into
+        // one paste — Enter submits in the composers, so a burst
+        // typed line by line would submit per line.
+        crate::input::spawn_paste_aware_reader(move |input| match input {
+            crate::input::ReaderInput::BurstPaste(text) => ui_tx.send(UiInput::Paste(text)).is_ok(),
+            crate::input::ReaderInput::ChunkEnd => true,
+            // A guard-reassembled report: consumed unless tracking is active,
+            // the same contract as the terminal's own mouse events below.
+            crate::input::ReaderInput::Mouse(report) => {
+                if crate::mouse_tracking::active() {
+                    ui_tx.send(UiInput::Mouse(report)).is_ok()
+                } else {
+                    true
+                }
             }
-            AgentsViewUiMode::Headless(plan) => {
-                // The click grammar's dispatch gate: a headless run's Click steps drive the same
-                // active-tracking branch a terminal's reports take.
-                let _ = crate::mouse_tracking::enable(&mut std::io::stdout());
-                let steps = plan.steps;
-                tokio::spawn(async move {
-                    for step in steps {
-                        match step {
-                            AgentsStep::Type(text) => {
-                                for ch in text.chars() {
-                                    if ui_tx.send(UiInput::Key(ch.to_string())).is_err() {
-                                        return;
-                                    }
-                                }
-                            }
-                            AgentsStep::Key(key) => {
-                                if ui_tx.send(UiInput::Key(key)).is_err() {
-                                    return;
-                                }
-                            }
-                            AgentsStep::WaitSettle { timeout_ms } => {
-                                let _ = ui_tx.send(UiInput::Settled);
-                                tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
-                            }
-                            AgentsStep::WaitRender { needle, timeout_ms } => {
-                                if ui_tx
-                                    .send(UiInput::WaitRender { needle, timeout_ms })
-                                    .is_err()
-                                {
-                                    return;
-                                }
-                            }
-                            AgentsStep::Click { row, col } => {
-                                // The SGR press/release pair a click sends (one-based report
-                                // cells), decoded by the same parser the terminal path feeds.
-                                for sequence in [
-                                    format!("\x1b[<0;{};{}M", col + 1, row + 1),
-                                    format!("\x1b[<0;{};{}m", col + 1, row + 1),
-                                ] {
-                                    if let Some(event) =
-                                        crate::mouse::parse_sgr_mouse_event(&sequence)
-                                        && ui_tx.send(UiInput::Mouse(event)).is_err()
-                                    {
-                                        return;
-                                    }
-                                }
-                            }
-                            AgentsStep::Mouse(sequence) => {
-                                if let Some(event) = crate::mouse::parse_sgr_mouse_event(&sequence)
-                                    && ui_tx.send(UiInput::Mouse(event)).is_err()
-                                {
-                                    return;
-                                }
-                            }
-                        }
+            crate::input::ReaderInput::Event(event) => match event {
+                crossterm::event::Event::Key(key) => {
+                    exit_guard.observe_key(&key);
+                    // The id door filters as every session handler does: a forwarded
+                    // empty id would run handle_key's "any other key" arm — clearing
+                    // the armed exit hint between the presses of a double Ctrl+C.
+                    let Some(id) = crate::keys::key_event_to_id(&key) else {
+                        return true;
+                    };
+                    ui_tx.send(UiInput::Key(id)).is_ok()
+                }
+                crossterm::event::Event::Paste(text) => ui_tx.send(UiInput::Paste(text)).is_ok(),
+                crossterm::event::Event::Mouse(mouse) => {
+                    // Mouse reports are consumed even when tracking is off; an active
+                    // surface decodes and dispatches them.
+                    let report = crate::mouse_tracking::active()
+                        .then(|| crate::mouse::from_crossterm(mouse))
+                        .flatten();
+                    match report {
+                        Some(event) => ui_tx.send(UiInput::Mouse(event)).is_ok(),
+                        None => true,
                     }
-                    let _ = ui_tx.send(UiInput::Done);
-                });
-                Ok(Renderer::Headless {
-                    width: plan.width,
-                    height: plan.height,
-                    frames: Vec::new(),
-                })
-            }
-        }
+                }
+                crossterm::event::Event::Resize(..) => ui_tx.send(UiInput::Resize).is_ok(),
+                _ => true,
+            },
+        });
+        let terminal = ratatui::Terminal::new(crate::hyperlinks::stdout_backend())?;
+        // The adopted buffer still holds the previous view's frame: queue the clear escape
+        // with the cursor hide so the first draw's single flush carries clear + frame
+        // together (a separate clear-and-flush shows a blank pane for the whole
+        // render gap).
+        crossterm::queue!(
+            std::io::stdout(),
+            crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
+            crossterm::cursor::Hide
+        )?;
+        Ok(Renderer {
+            term: terminal,
+            show_hardware_cursor,
+        })
     }
 
-    pub(super) fn draw(&mut self, mode: &mut AgentsViewMode) -> Option<(usize, usize)> {
-        match self {
-            Renderer::Terminal {
-                term,
-                show_hardware_cursor,
-            } => {
-                let area = term.size().expect("terminal size");
-                let (lines, cursor) = mode.render_frame(area.width as usize, area.height as usize);
-                crate::hyperlinks::install_frame(&lines);
-                // ratatui's `set_cursor_position` shows unconditionally, so only the show case may
-                // hand it the caret; the hidden case queues the bare MoveTo after the paint.
-                let show = *show_hardware_cursor;
-                term.draw(|f| {
-                    let area = ratatui::layout::Rect::new(0, 0, area.width, area.height);
-                    let rendered: Vec<ratatui::text::Line<'static>> =
-                        lines.iter().map(crate::markdown::to_ratatui_line).collect();
-                    f.render_widget(ratatui::text::Text::from(rendered), area);
-                    if show
-                        && let Some((row, col)) = cursor
-                        && row < area.height as usize
-                        && col < area.width as usize
-                    {
-                        f.set_cursor_position(ratatui::layout::Position::new(
-                            col as u16, row as u16,
-                        ));
-                    }
-                })
-                .expect("draw frame");
-                if !show
+    pub(super) fn draw(&mut self, mode: &mut AgentsViewMode) {
+        let area = self.term.size().expect("terminal size");
+        let (lines, cursor) = mode.render_frame(area.width as usize, area.height as usize);
+        crate::hyperlinks::install_frame(&lines);
+        // ratatui's `set_cursor_position` shows unconditionally, so only the show case may
+        // hand it the caret; the hidden case queues the bare MoveTo after the paint.
+        let show = self.show_hardware_cursor;
+        self.term
+            .draw(|f| {
+                let area = ratatui::layout::Rect::new(0, 0, area.width, area.height);
+                let rendered: Vec<ratatui::text::Line<'static>> =
+                    lines.iter().map(crate::markdown::to_ratatui_line).collect();
+                f.render_widget(ratatui::text::Text::from(rendered), area);
+                if show
                     && let Some((row, col)) = cursor
                     && row < area.height as usize
                     && col < area.width as usize
                 {
-                    // execute! (not queue!): the paint's flush already ran inside `draw`,
-                    // so a queued write would sit in the stdout buffer until the next
-                    // frame.
-                    let _ = crossterm::execute!(
-                        std::io::stdout(),
-                        crossterm::cursor::MoveTo(col as u16, row as u16)
-                    );
+                    f.set_cursor_position(ratatui::layout::Position::new(col as u16, row as u16));
                 }
-                None
-            }
-            Renderer::Headless {
-                width,
-                height,
-                frames,
-            } => {
-                let (lines, _) = mode.render_frame(*width as usize, *height as usize);
-                let text = lines
-                    .iter()
-                    .map(|line| line.iter().map(|s| s.content.as_str()).collect::<String>())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if frames.last().map(String::as_str) != Some(text.as_str()) {
-                    frames.push(text);
-                }
-                None
-            }
-        }
-    }
-
-    /// The headless capture's frames (None on a terminal renderer): the
-    /// headless plan's render barrier waits on these.
-    pub(super) fn headless_frames(&self) -> Option<&[String]> {
-        match self {
-            Renderer::Headless { frames, .. } => Some(frames),
-            Renderer::Terminal { .. } => None,
+            })
+            .expect("draw frame");
+        if !show
+            && let Some((row, col)) = cursor
+            && row < area.height as usize
+            && col < area.width as usize
+        {
+            // execute! (not queue!): the paint's flush already ran inside `draw`,
+            // so a queued write would sit in the stdout buffer until the next
+            // frame.
+            let _ = crossterm::execute!(
+                std::io::stdout(),
+                crossterm::cursor::MoveTo(col as u16, row as u16)
+            );
         }
     }
 
@@ -1395,32 +1278,26 @@ impl Renderer {
     /// the chat keeps the alternate screen (and raw mode), hiding the cursor; a real exit
     /// releases the screen. The frame never flushes onto the main screen (TS
     /// `flushFullscreen: false`).
-    pub(super) fn finish(self, preserve_alt_screen: bool) -> Vec<String> {
-        match self {
-            Renderer::Terminal { term, .. } => {
-                // ratatui's `Terminal` drop restores the cursor its last frame hid: run the drop
-                // before the handoff's hide so the hide is the final word.
-                drop(term);
-                // The input reader stands down before the pane is handed on: a parked reader would
-                // hold crossterm's global event-reader lock indefinitely — the wake exits it now.
-                crate::input::request_reader_stop();
-                if preserve_alt_screen {
-                    // The enhanced-key modes release with the raw-mode bracket on every exit,
-                    // handoffs included.
-                    let mut out = std::io::stdout();
-                    let _ = crate::enhanced_keys::disable(&mut out);
-                    // The adopting surface re-enables tracking through its own setting; the view
-                    // never leaves it on.
-                    let _ = crate::mouse_tracking::disable(&mut out);
-                    let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Hide);
-                } else {
-                    // The one exit restore ends the view's real exit — the same whole-terminal
-                    // contract every exit path guarantees (the frame never flushes).
-                    crate::exit_restore::restore_terminal();
-                }
-                Vec::new()
-            }
-            Renderer::Headless { frames, .. } => frames,
+    pub(super) fn finish(self, preserve_alt_screen: bool) {
+        // ratatui's `Terminal` drop restores the cursor its last frame hid: run the drop
+        // before the handoff's hide so the hide is the final word.
+        drop(self.term);
+        // The input reader stands down before the pane is handed on: a parked reader would
+        // hold crossterm's global event-reader lock indefinitely — the wake exits it now.
+        crate::input::request_reader_stop();
+        if preserve_alt_screen {
+            // The enhanced-key modes release with the raw-mode bracket on every exit,
+            // handoffs included.
+            let mut out = std::io::stdout();
+            let _ = crate::enhanced_keys::disable(&mut out);
+            // The adopting surface re-enables tracking through its own setting; the view
+            // never leaves it on.
+            let _ = crate::mouse_tracking::disable(&mut out);
+            let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Hide);
+        } else {
+            // The one exit restore ends the view's real exit — the same whole-terminal
+            // contract every exit path guarantees (the frame never flushes).
+            crate::exit_restore::restore_terminal();
         }
     }
 }

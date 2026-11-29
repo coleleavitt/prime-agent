@@ -740,19 +740,15 @@ impl SessionUi {
                 }
                 crate::editor::EditorEvent::ClipboardWrite(text) => {
                     // An editor cut/copy follows the same clipboard path as
-                    // mouse selection. A headless run retains the selection.
-                    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-                        match crate::clipboard::copy_to_clipboard(&text, &mut self.osc_sink) {
-                            Ok(crate::clipboard::CopyOutcome::Confirmed) => {
-                                self.toast("Copied selection to clipboard", view);
-                            }
-                            Ok(crate::clipboard::CopyOutcome::Requested) => {
-                                self.toast(crate::clipboard::CLIPBOARD_REQUESTED, view);
-                            }
-                            Err(message) => self.error_row(&message, view),
+                    // mouse selection.
+                    match crate::clipboard::copy_to_clipboard(&text) {
+                        Ok(crate::clipboard::CopyOutcome::Confirmed) => {
+                            self.toast("Copied selection to clipboard", view);
                         }
-                    } else {
-                        self.toast("Copied selection to clipboard", view);
+                        Ok(crate::clipboard::CopyOutcome::Requested) => {
+                            self.toast(crate::clipboard::CLIPBOARD_REQUESTED, view);
+                        }
+                        Err(message) => self.error_row(&message, view),
                     }
                 }
                 crate::editor::EditorEvent::Changed(_)

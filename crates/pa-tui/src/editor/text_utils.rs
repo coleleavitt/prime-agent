@@ -25,7 +25,10 @@ pub(crate) fn decode_paste_ctrl_sequences(text: &str) -> String {
             let mut codepoint = 0u32;
             let mut digits = false;
             while j < bytes.len() && bytes[j].is_ascii_digit() {
-                codepoint = codepoint * 10 + u32::from(bytes[j] - b'0');
+                // Saturating: a long digit run is no control letter and stays literal.
+                codepoint = codepoint
+                    .saturating_mul(10)
+                    .saturating_add(u32::from(bytes[j] - b'0'));
                 digits = true;
                 j += 1;
             }

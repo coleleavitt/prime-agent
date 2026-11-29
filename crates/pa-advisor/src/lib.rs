@@ -139,7 +139,7 @@ impl SessionFeature for AdvisorFeature {
                 let session_id = session_id.clone();
                 let selector = selector.clone();
                 let telemetry = telemetry.clone();
-                Box::pin(async move {
+                async move {
                     let started = std::time::Instant::now();
                     let question = match validated_question(&payload.data) {
                         Ok(question) => question,
@@ -177,7 +177,7 @@ impl SessionFeature for AdvisorFeature {
                         started,
                     );
                     Ok(json!({ "advice": advice?, "model": selector }))
-                })
+                }
             }),
         );
     }

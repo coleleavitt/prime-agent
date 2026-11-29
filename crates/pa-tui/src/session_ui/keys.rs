@@ -31,17 +31,6 @@ pub(super) struct SelectionAutoScroll {
 }
 
 impl SessionUi {
-    /// The OSC 52 sequences the headless run captured (TS writes them to
-    /// stdout; headless verification reads them here).
-    pub(crate) fn take_osc_emissions(&mut self) -> Vec<String> {
-        match std::mem::replace(&mut self.osc_sink, crate::clipboard::OscSink::Stdout) {
-            crate::clipboard::OscSink::Buffer(buffer) => {
-                vec![String::from_utf8_lossy(&buffer).into_owned()]
-            }
-            crate::clipboard::OscSink::Stdout => Vec::new(),
-        }
-    }
-
     /// The armed double-Escape action, taken once inside the window.
     pub(super) fn take_escape_repeat_action(&mut self) -> Option<&'static str> {
         let action = self.escape_repeat_action;
@@ -300,21 +289,16 @@ impl SessionUi {
         view.select_unit_at(row, col, unit);
     }
 
-    /// Open one clicked link; a headless run has no terminal, so it records the
-    /// URL for its verifier instead.
+    /// Open one clicked link in the browser.
     fn open_hyperlink(&mut self, url: &str) {
         let Some(href) = crate::hyperlinks::openable_href(url) else {
             return;
         };
-        self.opened_urls.push(href.clone());
-        if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-            crate::browser::open_in_browser(&href);
-        }
+        crate::browser::open_in_browser(&href);
     }
 
     /// Copy a finished selection through the shared platform/tmux/OSC 52
-    /// chain. A headless run records the text for its verifier instead.
-    /// Only a local platform-tool write confirms delivery; a terminal
+    /// chain. Only a local platform-tool write confirms delivery; a terminal
     /// request is reported as unconfirmed.
     pub(super) fn copy_selection(&mut self, text: &str, view: &mut AgentView) {
         self.copy_text(text, "selection", view);
@@ -340,14 +324,9 @@ impl SessionUi {
         view: &mut AgentView,
     ) {
         let lines = text.lines().count().max(1);
-        self.copies.push(text.to_string());
         self.track_selection(lines);
         let done = format!("Copied {what} to clipboard");
-        if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-            self.toast(&done, view);
-            return;
-        }
-        match crate::clipboard::copy_to_clipboard_as(text, format, &mut self.osc_sink) {
+        match crate::clipboard::copy_to_clipboard_as(text, format) {
             Ok(crate::clipboard::CopyOutcome::Confirmed) => {
                 self.toast(&done, view);
             }

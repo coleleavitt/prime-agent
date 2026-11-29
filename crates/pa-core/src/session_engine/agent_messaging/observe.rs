@@ -448,13 +448,13 @@ pub fn register_agent_observe_host_handlers<C: AgentObserveController + 'static>
             let controller = controller.clone();
             move |_payload| {
                 let controller = controller.clone();
-                Box::pin(async move {
+                async move {
                     let list = controller.list_agents().await?;
                     Ok(json!({
                         "current": list.current.to_value(),
                         "agents": list.agents.iter().map(AgentObserveSummary::to_value).collect::<Vec<_>>(),
                     }))
-                })
+                }
             }
         }),
     );
@@ -464,7 +464,7 @@ pub fn register_agent_observe_host_handlers<C: AgentObserveController + 'static>
             let controller = controller.clone();
             move |payload| {
                 let controller = controller.clone();
-                Box::pin(async move {
+                async move {
                     let Some(target) = payload.data.get("target").and_then(Value::as_str) else {
                         return Err(anyhow::anyhow!("agent_observe.get target must be a string"));
                     };
@@ -472,7 +472,7 @@ pub fn register_agent_observe_host_handlers<C: AgentObserveController + 'static>
                         anyhow::bail!("agent {target} is not reachable");
                     };
                     Ok(json!({ "agent": agent.to_value() }))
-                })
+                }
             }
         }),
     );
@@ -489,7 +489,7 @@ pub fn register_agent_observe_host_handlers<C: AgentObserveController + 'static>
                     roles: Vec<String>,
                 }
                 let controller = controller.clone();
-                Box::pin(async move {
+                async move {
                     let request: Request =
                         serde_json::from_value(payload.data.clone()).map_err(|error| {
                             anyhow::anyhow!("agent_observe.session_messages is invalid: {error}")
@@ -502,7 +502,7 @@ pub fn register_agent_observe_host_handlers<C: AgentObserveController + 'static>
                             request.roles,
                         )
                         .await
-                })
+                }
             }
         }),
     );
@@ -510,7 +510,7 @@ pub fn register_agent_observe_host_handlers<C: AgentObserveController + 'static>
         "agent_observe.recent",
         host_handler(move |payload| {
             let controller = controller.clone();
-            Box::pin(async move {
+            async move {
                 let Some(target) = payload.data.get("target").and_then(Value::as_str) else {
                     return Err(anyhow::anyhow!(
                         "agent_observe.recent target must be a string"
@@ -539,7 +539,7 @@ pub fn register_agent_observe_host_handlers<C: AgentObserveController + 'static>
                     "maxChars": recent.max_chars,
                     "truncated": recent.truncated,
                 }))
-            })
+            }
         }),
     );
 }

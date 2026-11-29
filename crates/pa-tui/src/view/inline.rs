@@ -96,8 +96,6 @@ pub(crate) struct InlineState {
     pub(crate) painter: crate::inline_mode::InlinePainter,
     /// A fullscreen overlay (the transcript overlay, onboarding) holds the alternate screen.
     pub(crate) overlay: bool,
-    /// The headless capture's model of the terminal scrollback (plain rows).
-    pub(crate) headless_scrollback: Vec<String>,
 }
 
 /// Where the committed prefix may grow to: the first entry at or after `from` that is not final

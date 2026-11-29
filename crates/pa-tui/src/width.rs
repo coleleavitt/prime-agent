@@ -565,6 +565,7 @@ pub fn pad_line(mut line: Line, width: usize) -> Line {
 /// Cannot panic: the `expect` guards the loop condition (`rest` is non-empty when checked).
 #[must_use]
 pub fn truncate_line(line: &Line, max_width: usize, ellipsis: &str) -> Line {
+    use unicode_segmentation::UnicodeSegmentation;
     if line_width(line) <= max_width {
         return line.clone();
     }
@@ -583,14 +584,18 @@ pub fn truncate_line(line: &Line, max_width: usize, ellipsis: &str) -> Line {
                 rest = &rest[len..];
                 continue;
             }
-            let c = rest.chars().next().expect("non-empty rest");
-            let w = char_width(c);
+            // Measure by grapheme, as `line_width` does: a base character plus U+FE0F is one
+            // two-column cluster, not a one-column char and a zero-width one.
+            let grapheme = rest.graphemes(true).next().expect("non-empty rest");
+            let w = grapheme_width(grapheme);
             if used + w > budget {
                 break 'outer;
             }
-            push_char(&mut out, span.style, c);
+            for c in grapheme.chars() {
+                push_char(&mut out, span.style, c);
+            }
             used += w;
-            rest = &rest[c.len_utf8()..];
+            rest = &rest[grapheme.len()..];
         }
     }
     if !ellipsis.is_empty() {

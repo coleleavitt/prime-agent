@@ -242,28 +242,6 @@ fn paint_text(view: &mut AgentView, width: u16, height: u16) -> String {
     out
 }
 
-/// The headless capture of an inline frame: the modeled scrollback (every committed row, in
-/// order) followed by the live region, as plain text.
-pub(crate) fn headless_text(view: &mut AgentView, width: u16, height: u16) -> String {
-    let (w, h) = (usize::from(width), usize::from(height).max(1));
-    let Some(batch) = view.inline_commit_batch(w, h, false) else {
-        return String::new();
-    };
-    let (live, _) = view.render_inline_live(w, h);
-    let Some(state) = view.inline_state() else {
-        return String::new();
-    };
-    if batch.clear {
-        state.headless_scrollback.clear();
-    }
-    state
-        .headless_scrollback
-        .extend(batch.rows.iter().map(crate::app::plain_row));
-    let mut rows = state.headless_scrollback.clone();
-    rows.extend(live.iter().map(crate::app::plain_row));
-    rows.join("\n")
-}
-
 /// Hand the terminal away (a suspend, an external editor): the live region is erased, so the
 /// shell's output starts where it stood, and the next paint starts a fresh region at the cursor.
 pub(crate) fn release_live_region(view: &mut AgentView) {
