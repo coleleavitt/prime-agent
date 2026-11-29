@@ -1,0 +1,4 @@
+# Linked worktrees live inside this checkout; each is a full copy of the tree (36k .rs files
+# against 1.7k in crates/). Without this rust-analyzer loads and watches all of them.
+[files]
+exclude = [".prime/worktrees", ".claude/worktrees"]

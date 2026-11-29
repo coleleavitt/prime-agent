@@ -868,6 +868,12 @@ async fn recover_with_io(
     if !settings.errors().is_empty() || !settings.get_agent_traces_enabled() {
         return (false, None);
     }
+    // Without a credential every marker would end in `MissingCredentials` after its
+    // metadata, lease and header reads: thousands of file reads over every session on each
+    // worker start. Leave the markers; the sweep rearms at its bounded rate.
+    if trace_credential(&agent_dir).is_none() {
+        return (false, None);
+    }
     // Workers share an agent directory: only one startup sweep may deliver it
     // at a time. OS locks release on crashes without stale-directory retries.
     let Some(_recovery_lease) = delivery_lease(&agent_dir, &agent_dir.join("catch-up")) else {
