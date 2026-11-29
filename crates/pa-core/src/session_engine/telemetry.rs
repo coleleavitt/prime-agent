@@ -833,6 +833,10 @@ impl SessionTelemetry {
     /// # Errors
     ///
     /// Returns the telemetry client's flush error, if any.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "session end is the one drain: the session is over and its telemetry must be delivered before the worker exits"
+    )]
     pub async fn end(&self) -> anyhow::Result<()> {
         if self.ended.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
