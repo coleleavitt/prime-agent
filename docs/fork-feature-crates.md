@@ -7,7 +7,7 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
 ## Rules
 
 1. **One feature, one crate.** Name `pa-<feature>` (`pa-trace`, `pa-recall`, `pa-toolforge`, `pa-dream`,
-   `pa-workflow`, `pa-ledger`, `pa-ravo`, `pa-learning`, `pa-retrieval`, `pa-memory`, `pa-context`, `pa-refusal`, `pa-anthropic-auth`, `pa-plugins`, `pa-hooks`, `pa-web`, `pa-permissions`, `pa-observer`, `pa-advisor`, `pa-lsp`, `pa-cc-import`, `pa-rules`, `pa-ship`). The crate's `README.md` states scope, non-goals, public API,
+   `pa-workflow`, `pa-ledger`, `pa-ravo`, `pa-learning`, `pa-retrieval`, `pa-memory`, `pa-context`, `pa-refusal`, `pa-anthropic-auth`, `pa-plugins`, `pa-hooks`, `pa-web`, `pa-permissions`, `pa-observer`, `pa-advisor`, `pa-lsp`, `pa-cc-import`, `pa-rules`, `pa-ship`, `pa-skill-learning`). The crate's `README.md` states scope, non-goals, public API,
    the seams it plugs into, the files it owns, and its telemetry events.
 2. **Dependencies point down only.** A feature crate may depend on `pa-types`, `pa-telemetry`, `pa-agent`, `pa-ai`,
    `pa-models`, `pa-core`, and on other feature crates listed as its prerequisites. It never depends on `pa-daemon`,
@@ -49,7 +49,9 @@ every feature crate follows. `AGENTS.md` (crate ownership, dependency direction,
    - refinement extension kinds: `pa_core::refinement::extension::register_refinement_extension` (an edit kind a
      feature owns, beside the harness kinds: the refiner is told about it, its edits pass the extension's
      deterministic validation before any gate, and the extension stores admitted ones; outcomes ride the result's
-     `extensionEdits`). pa-rules' `rule` kind.
+     `extensionEdits`; `RefinementExtension::guidance_in` lets a kind read what it already stores under the session's
+     agent directory when it tells the refiner about itself). pa-rules' `rule` kind and pa-skill-learning's
+     `learned-skill` kind.
    - files a cell wrote: the `python_repl` result's `fileWrites` host fact (absolute paths from the kernel's
      `fileAccess` report) reaches `after_tool_call`.
    - refinement gate: `SessionFeature::refinement_gate` hands the session a `pa_core::refinement::gate::RefinementGate`

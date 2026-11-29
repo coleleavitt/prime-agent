@@ -274,7 +274,9 @@ pub fn install_trust_gates() {
 /// Register what the enabled features publish in pa-core's process-wide
 /// registries: (feature `guards`) pa-guards' checks as named built-in
 /// checks (the rule store lists and relaxes them), (feature `rules`) the
-/// `rule` refinement kind (a mechanical correction proposes a rule).
+/// `rule` refinement kind (a mechanical correction proposes a rule),
+/// (feature `skill-learning`) the `learned-skill` kind (a learned procedure
+/// becomes a Markdown skill).
 /// Idempotent; no I/O.
 pub fn install_feature_registries() {
     #[cfg(feature = "guards")]
@@ -284,6 +286,10 @@ pub fn install_feature_registries() {
     #[cfg(feature = "rules")]
     pa_core::refinement::extension::register_refinement_extension(Arc::new(
         pa_rules::RuleProposals::new(),
+    ));
+    #[cfg(feature = "skill-learning")]
+    pa_core::refinement::extension::register_refinement_extension(Arc::new(
+        pa_skill_learning::LearnedSkills::new(),
     ));
 }
 

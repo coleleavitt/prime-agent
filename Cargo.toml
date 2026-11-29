@@ -40,6 +40,7 @@ members = [
     "crates/pa-retrieval",
     "crates/pa-context",
     "crates/pa-rules",
+    "crates/pa-skill-learning",
 ]
 # The root package below exists only so `cargo install --path .` works here.
 # Plain `cargo build`/`cargo test` at the root keep building every crate and

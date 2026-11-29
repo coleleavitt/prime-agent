@@ -2868,6 +2868,7 @@ dependencies = [
  "pa-rules",
  "pa-session-index",
  "pa-ship",
+ "pa-skill-learning",
  "pa-telemetry",
  "pa-toolforge",
  "pa-trace",
@@ -3328,6 +3329,16 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "pa-skill-learning"
+version = "0.10.3"
+dependencies = [
+ "pa-core",
+ "pa-types",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

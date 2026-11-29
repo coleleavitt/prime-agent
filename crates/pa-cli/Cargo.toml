@@ -30,6 +30,7 @@ default = [
     "rules",
     "session-index",
     "ship",
+    "skill-learning",
     "toolforge",
     "trace",
     "web",
@@ -116,6 +117,10 @@ retrieval = ["ledger", "memory", "dep:pa-retrieval"]
 # rules before commands, cells and host requests and over the lines a write
 # changed, with `rlm.rules.*`. Inert without rule files.
 rules = ["dep:pa-rules"]
+# Learned skills (crates/pa-skill-learning): the refiner writes and revises
+# Markdown SKILL.md procedures it learned from a trajectory under
+# `<agent dir>/skills/`, changing only skills it created itself.
+skill-learning = ["dep:pa-skill-learning"]
 # The persisted saved-session catalog index, session-index.ndjson (crates/pa-session-index).
 session-index = ["dep:pa-session-index"]
 # `rlm.toolforge.publish`: the gated path from agent-written Python to a skill.
@@ -172,6 +177,7 @@ pa-web = { path = "../pa-web", optional = true }
 pa-lsp = { path = "../pa-lsp", optional = true }
 pa-permissions = { path = "../pa-permissions", optional = true }
 pa-rules = { path = "../pa-rules", optional = true }
+pa-skill-learning = { path = "../pa-skill-learning", optional = true }
 uuid = { version = "1", features = ["v4", "v7"] }
 tokio = { workspace = true }
 anyhow = { workspace = true }

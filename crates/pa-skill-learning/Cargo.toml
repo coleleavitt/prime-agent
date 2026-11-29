@@ -1,0 +1,17 @@
+[package]
+name = "pa-skill-learning"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Learned skills for Prime Agent: the refiner writes and revises Markdown SKILL.md procedures it learned from a trajectory (the `learned-skill` refinement kind), only ever changing skills it created itself."
+
+[dependencies]
+pa-core = { path = "../pa-core" }
+pa-types = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
