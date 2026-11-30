@@ -46,7 +46,7 @@ Rules:
 - Output only bullet lines that start with \"- \": at most 20 lines, each at most 140 characters. No headings, no preamble, no closing remarks.
 - Keep what stays useful in future work: the user's preferences and corrections, project conventions, build and test commands, architecture facts, known pitfalls, open threads.
 - Merge memories that say the same thing. When memories contradict each other, keep the one with the newest date and drop the older claim.
-- Never invent facts or speculate: every line must be supported by the memories given. Prefer the previous summary's wording when it is still true.
+- Never invent facts or speculate: every line must be supported by the memories given. Keep a previous summary line, in its wording, only while a memory still supports it; drop it when no memory supports it or a newer memory contradicts it.
 - Write dates as absolute dates (2026-11-15), never relative ones.
 - Never include secrets, tokens, passwords, keys or credentials, even when a memory contains one.
 - Drop one-off task state (process ids, temporary paths, finished work) unless it is still an open thread.
