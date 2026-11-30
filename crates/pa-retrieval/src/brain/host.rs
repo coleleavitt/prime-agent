@@ -138,6 +138,24 @@ pub(crate) fn get(session: &BrainSession, data: &Value) -> anyhow::Result<Value>
     if let Some(superseded) = brain.superseded().get(key) {
         memory["superseded"] = serde_json::to_value(superseded)?;
     }
+    let lineage = super::supersede::lineage(brain.superseded(), key);
+    if !lineage.older.is_empty() || !lineage.newer.is_empty() {
+        let version = |key: &String| {
+            let doc = brain.get(key);
+            json!({
+                "key": key,
+                "title": doc.map(|doc| doc.title.as_str()),
+                "updatedAt": doc.map(|doc| doc.updated_at.as_str()),
+            })
+        };
+        let mut older: Vec<Value> = lineage.older.iter().map(version).collect();
+        older.sort_by(|a, b| a["updatedAt"].as_str().cmp(&b["updatedAt"].as_str()));
+        memory["lineage"] = json!({
+            "older": older,
+            "newer": lineage.newer.iter().map(version).collect::<Vec<_>>(),
+            "current": lineage.newer.last().map_or(key, String::as_str),
+        });
+    }
     Ok(json!({ "memory": memory }))
 }
 
