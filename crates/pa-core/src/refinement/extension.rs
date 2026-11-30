@@ -320,6 +320,26 @@ fn record(
     value
 }
 
+/// One history line (`store learned-skill:<id>`) per applied extension edit
+/// recorded in `extensions[EXTENSION_EDITS_KEY]`.
+#[must_use]
+pub fn applied_extension_changes(extensions: &serde_json::Map<String, Value>) -> Vec<String> {
+    extensions
+        .get(EXTENSION_EDITS_KEY)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|record| record["applied"] == true)
+        .map(|record| {
+            format!(
+                "store {}:{}",
+                record["kind"].as_str().unwrap_or_default(),
+                record["id"].as_str().unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
 /// Append `records` to `extensions[EXTENSION_EDITS_KEY]`.
 pub fn record_extension_edits(
     extensions: &mut serde_json::Map<String, Value>,
@@ -375,6 +395,29 @@ mod tests {
         ) -> Result<String, String> {
             Ok(String::new())
         }
+    }
+
+    #[test]
+    fn applied_extension_edits_become_history_changes() {
+        let edit = |id: &str| ExtensionEdit {
+            kind: "learned-skill".to_string(),
+            id: Some(id.to_string()),
+            title: None,
+            content: String::new(),
+            reason: None,
+        };
+        let mut extensions = serde_json::Map::new();
+        record_extension_edits(
+            &mut extensions,
+            vec![
+                record(&edit("kept"), true, Some("/skills/kept/SKILL.md"), None),
+                record(&edit("refused"), false, None, Some("bad name")),
+            ],
+        );
+        assert_eq!(
+            applied_extension_changes(&extensions),
+            ["store learned-skill:kept"]
+        );
     }
 
     #[test]

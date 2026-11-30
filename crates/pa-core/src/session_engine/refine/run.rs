@@ -789,6 +789,16 @@ pub(crate) async fn commit_refinement(
             &mut result.extensions,
             extension_records,
         );
+        let extension_changes =
+            crate::refinement::extension::applied_extension_changes(&result.extensions);
+        if let Some(event) = state
+            .refinements
+            .iter_mut()
+            .rev()
+            .find(|event| event.id == result.id)
+        {
+            event.changes.extend(extension_changes);
+        }
         store_lock.ensure_owned()?;
         result.harness_state_path = save_harness_state(&target_dir, &state)?
             .to_string_lossy()
@@ -819,7 +829,11 @@ pub(crate) async fn commit_refinement(
     );
     let mut context_row_ids = vec![outcome_id];
     let mut notice_write = None;
-    if applied && result.applied_edits.iter().any(|edit| edit.applied) {
+    if applied
+        && (result.applied_edits.iter().any(|edit| edit.applied)
+            || !crate::refinement::extension::applied_extension_changes(&result.extensions)
+                .is_empty())
+    {
         let notice = create_refinement_notice_message(&result, source);
         let (notice_id, error) = session.append_custom_message_retained(
             &notice.custom_type,

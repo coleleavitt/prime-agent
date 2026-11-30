@@ -649,6 +649,9 @@ pub fn format_refinement_notice_body(result: &RefinementResult) -> String {
             compact_text(content, DEFAULT_OVERVIEW_CONTENT_LIMIT)
         ));
     }
+    for change in extension::applied_extension_changes(&result.extensions) {
+        lines.push(format!("- {change}"));
+    }
     lines.join("\n")
 }
 
