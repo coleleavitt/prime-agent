@@ -69,6 +69,13 @@ pub trait RefinementExtension: Send + Sync {
         self.guidance()
     }
 
+    /// What the automatic refine review gate is told about the kind: the
+    /// trajectory evidence it turns into, so the gate lets that evidence
+    /// through. `None` (the default) adds nothing to the gate.
+    fn review_hint(&self) -> Option<String> {
+        None
+    }
+
     /// The deterministic gate: `Err` (the reason) refuses the edit before
     /// any gate or model judges it. Must not write anything.
     ///
@@ -190,6 +197,48 @@ pub fn planner_guidance(agent_dir: Option<&Path>) -> Option<String> {
     }
     text.push_str("</extension_kinds>");
     Some(text)
+}
+
+/// The review gate prompt section naming the evidence each registered kind
+/// turns into; `None` when no registered kind has a [review
+/// hint](RefinementExtension::review_hint).
+#[must_use]
+pub fn review_guidance() -> Option<String> {
+    let hints: Vec<String> = refinement_extensions()
+        .iter()
+        .filter_map(|extension| {
+            let hint = extension.review_hint()?;
+            Some(format!("- kind `{}`: {}", extension.kind(), hint.trim()))
+        })
+        .collect();
+    if hints.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<extension_kinds>\n/refine can also write these kinds; evidence for one is a reason to refine:\n{}\n</extension_kinds>",
+        hints.join("\n")
+    ))
+}
+
+/// The judge prompt section for a proposal's extension edits: which kinds
+/// exist and how to judge them; `None` when none is registered.
+#[must_use]
+pub fn judge_guidance() -> Option<String> {
+    let kinds: Vec<String> = refinement_extensions()
+        .iter()
+        .map(|extension| format!("`{}`", extension.kind()))
+        .collect();
+    if kinds.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<extension_kinds>\nAn edit whose `metadata.extensionKind` is one of {} is a valid edit kind an installed \
+         feature owns, not a harness entry: it already passed that feature's deterministic validation, and its \
+         `content` is the format that kind stores (a learned skill is Markdown, a rule is YAML), so the python \
+         reference and arguments contract does not apply to it. Judge it on evidence, scope, minimality and \
+         novelty like any other edit.\n</extension_kinds>",
+        kinds.join(", ")
+    ))
 }
 
 /// Run each extension edit of `proposal` through its extension's
@@ -335,5 +384,56 @@ mod tests {
         assert!(with_dir.contains("guidance for /agent"), "{with_dir}");
         let without_dir = planner_guidance(None).expect("a kind is registered");
         assert!(without_dir.contains("plain guidance"), "{without_dir}");
+    }
+
+    struct Hinted;
+
+    impl RefinementExtension for Hinted {
+        fn kind(&self) -> &'static str {
+            "test-hinted"
+        }
+
+        fn guidance(&self) -> String {
+            String::new()
+        }
+
+        fn review_hint(&self) -> Option<String> {
+            Some("hinted evidence".to_string())
+        }
+
+        fn validate(
+            &self,
+            _edit: &ExtensionEdit,
+            _context: &ExtensionContext,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn apply(
+            &self,
+            _edit: &ExtensionEdit,
+            _context: &ExtensionContext,
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn judge_guidance_names_every_registered_kind() {
+        register_refinement_extension(Arc::new(DirAware));
+        let text = judge_guidance().expect("a kind is registered");
+        assert!(text.contains("`test-dir-aware`"), "{text}");
+    }
+
+    #[test]
+    fn review_guidance_lists_only_kinds_with_a_hint() {
+        register_refinement_extension(Arc::new(DirAware));
+        register_refinement_extension(Arc::new(Hinted));
+        let text = review_guidance().expect("a hinted kind is registered");
+        assert!(
+            text.contains("- kind `test-hinted`: hinted evidence"),
+            "{text}"
+        );
+        assert!(!text.contains("test-dir-aware"), "{text}");
     }
 }

@@ -43,6 +43,15 @@ in Markdown with NO frontmatter: numbered steps or rules, the user's stated pref
 short why when it is not obvious. Only skills created by this kind can be updated; a hand-written skill, a pinned \
 one, or a name another skill already uses is refused. A new or changed skill loads in new sessions.";
 
+/// What the automatic review gate is told, so a skill-worthy turn reaches
+/// the refiner instead of being scored as one-off.
+const REVIEW_HINT: &str = "a reusable procedure becomes a learned skill. Skill evidence: work that took trial and \
+error before it succeeded, a multi-step workflow the agent will meet again, or the user correcting HOW a recurring \
+kind of task should be done or stating a standing preference about it. Be active: such evidence clears the bar on its \
+own, even when the rest of the trajectory is one-off, so return shouldRefine=true and say in `instructions` which \
+procedure or correction to capture as a `learned-skill` edit (and which existing learned skill to update, when one \
+covers it). Environment or tool failures, a narrative of the task, and plain facts are not skill evidence.";
+
 /// The `learned-skill` refinement kind.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LearnedSkills;
@@ -128,6 +137,10 @@ impl RefinementExtension for LearnedSkills {
 
     fn guidance(&self) -> String {
         GUIDANCE.to_string()
+    }
+
+    fn review_hint(&self) -> Option<String> {
+        Some(REVIEW_HINT.to_string())
     }
 
     fn guidance_in(&self, agent_dir: Option<&Path>) -> String {

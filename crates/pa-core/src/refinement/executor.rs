@@ -753,6 +753,7 @@ pub async fn review_auto_refine(
     // fingerprint id in `targetsFingerprints` and close the loop that
     // `pa-ravo` is penalising proposals against.
     let unaddressed_failures = unaddressed_recurring_for_prompt(state);
+    let extension_guidance = super::extension::review_guidance();
     let build_prompt = |conversation: &str| -> String {
         let mut parts = vec![
             format!(
@@ -774,6 +775,7 @@ pub async fn review_auto_refine(
             history_for_prompt(history)
         ));
         parts.push(format!("<conversation>\n{conversation}\n</conversation>"));
+        parts.extend(extension_guidance.clone());
         parts.push(policy.review_guidance().to_string());
         parts.join("\n\n")
     };

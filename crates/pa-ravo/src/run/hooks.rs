@@ -248,6 +248,7 @@ impl RunHooks {
             overview(&self.state)
         ));
         parts.push(render_context(context));
+        parts.extend(pa_core::refinement::extension::judge_guidance());
         parts.push(format!(
             "<proposal>\n{}\n</proposal>",
             serde_json::to_string_pretty(&proposal.artifact).unwrap_or_default()

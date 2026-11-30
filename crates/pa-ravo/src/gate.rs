@@ -80,7 +80,7 @@ pub const RAVO_SEED_CRITERIA: [(&str, &str); 5] = [
     ),
     (
         "contracts",
-        "Skill edits carry a valid python reference and arguments contract.",
+        "Native `skill` edits carry a valid python reference and arguments contract.",
     ),
     (
         "novelty",
@@ -740,6 +740,7 @@ fn judge_prompt(evaluation: &GateEvaluation<'_>, failure_opponents: &[String]) -
         "<current_harness_state>\n{}\n</current_harness_state>",
         evaluation.harness_overview
     ));
+    sections.extend(pa_core::refinement::extension::judge_guidance());
     sections.push(format!(
         "<proposal>\n{}\n</proposal>",
         serde_json::to_string_pretty(&proposal_artifact(evaluation.proposal)).unwrap_or_default()
