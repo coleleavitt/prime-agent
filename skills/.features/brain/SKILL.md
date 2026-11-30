@@ -31,13 +31,17 @@ memory = await brain.get(hits[0]["key"])      # full content
   most 25 results. Superseded memories are left out unless
   `include_superseded=True`.
 - `await brain.get(key) -> dict`: one memory in full, with `pinned`,
-  `excluded` and `superseded`.
+  `excluded` and `superseded`, and, when it has versions, `lineage`: `older`
+  (the versions it replaced, oldest first), `newer` (the ones that replaced
+  it) and `current` (the key of the newest version).
 - `await brain.pin(key)` / `await brain.unpin(key)`: a pinned memory leads the
   digest and ranks higher in search.
 - `await brain.exclude(key)` / `await brain.include(key)`: an excluded memory
   leaves the digest and search.
 - `await brain.supersede(key, by)`: `key` was replaced by `by` (it leaves the
-  digest and ranks down); `brain.supersede(key)` clears the record.
+  digest and ranks down, and stays stored as an older version);
+  `brain.supersede(key)` clears the record. Link a version to the next one,
+  not to the newest, so the versions form a chain.
 - `await brain.summary() -> dict`: the synthesized summaries of this project
   and of all projects (they also appear in the harness digest).
 - `await brain.synthesize(scope="project") -> dict`: consolidate the scope's
