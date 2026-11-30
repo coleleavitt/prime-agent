@@ -58,6 +58,7 @@ pub(crate) mod rules_command;
 pub(crate) mod self_update;
 pub(crate) mod session_export;
 pub(crate) mod sessions_table_format;
+pub(crate) mod skills_command;
 pub(crate) mod subscription_login;
 pub(crate) mod tailscale;
 pub(crate) mod telemetry_notice;
@@ -149,6 +150,16 @@ fn main_impl(args: &[String], runtime: &dyn mode::Runtime) -> Result<i32, String
     if args.first().map(String::as_str) == Some("config") {
         crate::config::require_agent_dir()?;
         return Ok(crate::config_command::run());
+    }
+
+    if args.first().map(String::as_str) == Some("skills") {
+        crate::config::require_agent_dir()?;
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        return Ok(crate::skills_command::run(
+            &args,
+            &crate::config::get_agent_dir(),
+            &cwd,
+        ));
     }
 
     let parsed = args::parse_args(&args);

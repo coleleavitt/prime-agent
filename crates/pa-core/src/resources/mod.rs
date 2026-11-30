@@ -107,6 +107,9 @@ pub struct ResourceLoaderOptions {
     pub no_skills: bool,
     pub no_prompt_templates: bool,
     pub no_context_files: bool,
+    /// Load the skills the registry disables too: `prime-agent skills show`
+    /// and `enable`/`disable` must still see a skill they manage.
+    pub skip_skill_registry: bool,
     /// Whether this session may carry auto memory (top-level sessions);
     /// the `autoMemoryEnabled` setting and the environment switch still
     /// decide.
@@ -249,6 +252,33 @@ pub fn load_resources(mut options: ResourceLoaderOptions) -> Result<LoadedResour
             &mut resources.skill_diagnostics,
             claude,
         );
+    }
+    // The skill registry (`prime-agent skills disable`) has the last word:
+    // a disabled skill leaves the inventory without being deleted.
+    if !options.skip_skill_registry {
+        let registry = crate::skills::registry::SkillRegistry::load(&options.agent_dir);
+        let project = crate::skills::registry::project_slug(&options.cwd);
+        let (kept, hidden) =
+            crate::skills::registry::filter_skills(resources.skills, &registry, &project);
+        resources.skills = kept;
+        if !hidden.is_empty() {
+            resources
+                .skill_diagnostics
+                .push(ResourceDiagnostic::Warning {
+                    message: format!(
+                        "{} skill(s) disabled by the registry: {}",
+                        hidden.len(),
+                        hidden.join(", ")
+                    ),
+                    path: Some(
+                        options
+                            .agent_dir
+                            .join(crate::skills::registry::REGISTRY_FILE)
+                            .display()
+                            .to_string(),
+                    ),
+                });
+        }
     }
     // Resolution-time warnings (e.g. missing bundled skills directory).
     resources

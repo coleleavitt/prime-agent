@@ -8,6 +8,7 @@ pub mod dynamic;
 pub mod frontmatter;
 pub mod loader;
 pub mod prompt_templates;
+pub mod registry;
 
 use std::path::PathBuf;
 
