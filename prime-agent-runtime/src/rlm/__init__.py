@@ -728,6 +728,48 @@ async def ask_user(questions: list[dict[str, Any]]) -> dict[str, Any]:
     return await host_request("user.ask", {"questions": [dict(question) for question in questions]})
 
 
+async def _propose(kind: str, name: str, content: str, description: str | None, reason: str | None) -> dict[str, Any]:
+    for label, value in (("name", name), ("content", content)):
+        if not isinstance(value, str):
+            raise TypeError(f"{label} must be str, got {type(value).__name__}")
+        if not value.strip():
+            raise ValueError(f"{label} must not be empty")
+    payload: dict[str, Any] = {"kind": kind, "name": name, "content": content}
+    if description is not None:
+        payload["description"] = str(description)
+    if reason is not None:
+        payload["reason"] = str(reason)
+    return await host_request("definition.propose", payload)
+
+
+async def propose_skill(
+    name: str, content: str, description: str | None = None, reason: str | None = None
+) -> dict[str, Any]:
+    """Propose a new or changed skill; the user reviews the whole text before it is saved.
+
+    ``content`` is the Markdown body (or a whole SKILL.md whose frontmatter names
+    ``name``). An existing skill keeps its frontmatter and gets the new body (and
+    ``description``, when given); a new one needs ``description`` (when to load it).
+    The text is scanned first (secrets, invisible characters and instruction
+    overrides refuse it). Returns ``{"status": "saved" | "declined" | "pending",
+    "message": str}``; ``pending`` means no one could answer here and the change
+    waits in ``prime-agent proposals``.
+    """
+    return await _propose("skill", name, content, description, reason)
+
+
+async def propose_teammate(
+    name: str, instructions: str, description: str | None = None, reason: str | None = None
+) -> dict[str, Any]:
+    """Propose a new or changed teammate (an agent ``rlm.spawn(agent=name)`` runs).
+
+    ``instructions`` is the Markdown body (or a whole definition file whose
+    frontmatter names ``name``); otherwise like :func:`propose_skill`.
+    """
+    return await _propose("teammate", name, instructions, description, reason)
+
+
+
 async def enter_plan_mode() -> dict[str, Any]:
     """Ask the user to enter plan mode (Claude Code's plan mode).
 
@@ -1399,6 +1441,16 @@ class _RLMNamespace:
     async def ask_user(self, questions: list[dict[str, Any]]) -> dict[str, Any]:
         return await ask_user(questions)
 
+    async def propose_skill(
+        self, name: str, content: str, description: str | None = None, reason: str | None = None
+    ) -> dict[str, Any]:
+        return await propose_skill(name, content, description, reason)
+
+    async def propose_teammate(
+        self, name: str, instructions: str, description: str | None = None, reason: str | None = None
+    ) -> dict[str, Any]:
+        return await propose_teammate(name, instructions, description, reason)
+
     async def enter_plan_mode(self) -> dict[str, Any]:
         return await enter_plan_mode()
 
@@ -1555,6 +1607,8 @@ __all__ = [
     "WebSearchResult",
     "active_bash_commands",
     "ask_user",
+    "propose_skill",
+    "propose_teammate",
     "bash",
     "persistent_shells",
     "delete_subagent",

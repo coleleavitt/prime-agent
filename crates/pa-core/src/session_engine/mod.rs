@@ -25,6 +25,7 @@ pub mod context_limit;
 pub mod context_rows;
 pub mod context_source;
 pub mod coordinator;
+pub mod definition_proposal;
 pub mod engine;
 pub mod error_classify;
 pub mod factory_host;

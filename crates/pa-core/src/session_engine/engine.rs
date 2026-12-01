@@ -837,6 +837,20 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         config.rlm_depth.unwrap_or(0),
         ask_user_timeout,
     );
+    // `definition.propose` (`rlm.propose_skill` / `rlm.propose_teammate`):
+    // the model proposes a skill or teammate and the user reviews the whole
+    // text on the same question panel before it is saved; with no one to
+    // ask, it waits in `prime-agent proposals`.
+    super::definition_proposal::register_host_handlers(
+        &mut handlers,
+        super::definition_proposal::ProposeContext {
+            session_id: session_id.clone(),
+            cwd: cwd.clone(),
+            agent_dir: config.agent_dir.clone(),
+            rlm_depth: config.rlm_depth.unwrap_or(0),
+            timeout: ask_user_timeout,
+        },
+    );
     // `plan.enter` / `plan.exit` (`rlm.enter_plan_mode` / `rlm.exit_plan_mode`,
     // Claude Code's ExitPlanMode and its approval dialog): the model drives
     // plan mode on the confirmation surface; the engine's bound control
