@@ -119,12 +119,14 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
                 create(
                     agent_dir,
                     cwd,
-                    name,
-                    project,
-                    description.as_deref().or(template.map(|t| t.description)),
-                    model.as_deref(),
-                    memory.as_deref().or(template.and_then(|t| t.memory)),
-                    template.map(|t| t.instructions),
+                    &NewTeammate {
+                        name,
+                        project,
+                        description: description.as_deref().or(template.map(|t| t.description)),
+                        model: model.as_deref(),
+                        memory: memory.as_deref().or(template.and_then(|t| t.memory)),
+                        instructions: template.map(|t| t.instructions),
+                    },
                 )
             }
             None => usage("create needs an agent name"),
@@ -357,17 +359,27 @@ fn show(agent_dir: &Path, cwd: &Path, name: &str) -> i32 {
     0
 }
 
-fn create(
-    agent_dir: &Path,
-    cwd: &Path,
-    name: &str,
+/// What `teammates create` writes.
+struct NewTeammate<'a> {
+    name: &'a str,
+    /// In the project's `.prime/agents` instead of the user's agents.
     project: bool,
-    description: Option<&str>,
-    model: Option<&str>,
-    memory: Option<&str>,
-    instructions: Option<&str>,
-) -> i32 {
+    description: Option<&'a str>,
+    model: Option<&'a str>,
+    memory: Option<&'a str>,
+    instructions: Option<&'a str>,
+}
+
+fn create(agent_dir: &Path, cwd: &Path, teammate: &NewTeammate<'_>) -> i32 {
     use std::fmt::Write as _;
+    let &NewTeammate {
+        name,
+        project,
+        description,
+        model,
+        memory,
+        instructions,
+    } = teammate;
     if !valid_name(name) {
         eprintln!("agent names are lowercase letters, digits and dashes (got {name:?})");
         return 1;

@@ -251,7 +251,7 @@ impl SessionUi {
                 .take()
                 .or_else(|| view.hyperlink_at(row, col));
             if let Some(url) = url {
-                self.open_hyperlink(&url);
+                Self::open_hyperlink(&url);
             } else if !event.shift && !event.alt && !event.ctrl {
                 // The dispatch is gated on the release's modifiers: modified clicks stay
                 // selection-only.
@@ -290,7 +290,7 @@ impl SessionUi {
     }
 
     /// Open one clicked link in the browser.
-    fn open_hyperlink(&mut self, url: &str) {
+    fn open_hyperlink(url: &str) {
         let Some(href) = crate::hyperlinks::openable_href(url) else {
             return;
         };

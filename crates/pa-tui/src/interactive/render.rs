@@ -221,7 +221,7 @@ impl Renderer {
         if self.inline {
             crate::inline_mode::release_live_region(view);
         } else {
-            self.flush_to_main_screen(view)?;
+            Self::flush_to_main_screen(view)?;
         }
         crate::exit_restore::terminal_release_tail(&mut std::io::stdout());
         Ok(())
@@ -263,7 +263,7 @@ impl Renderer {
     /// The transcript replay is OFF by default (a long session would otherwise scroll its whole
     /// transcript through the viewport on exit); `PRIME_AGENT_TUI_EXIT_FLUSH=1` opts back in. The
     /// alternate screen is left either way.
-    fn flush_to_main_screen(&mut self, view: &mut AgentView) -> Result<()> {
+    fn flush_to_main_screen(view: &mut AgentView) -> Result<()> {
         use std::io::Write;
         crate::exit_guard::forget_frame();
         crate::altscreen::leave()?;
@@ -287,7 +287,7 @@ impl Renderer {
     /// alternate screen for the adopting view, hides the cursor, and skips the main-screen flush —
     /// raw mode also stays on, because the in-process handoff gap would otherwise echo keypresses
     /// into the preserved frame (TS `pendingInputHandoff`).
-    pub(super) fn finish(mut self, view: &mut AgentView, preserve_alt_screen: bool) {
+    pub(super) fn finish(self, view: &mut AgentView, preserve_alt_screen: bool) {
         // The exit that ends the process stands the kitty probe down FIRST: an answer landing
         // after the pop below would re-arm CSI-u reporting on the parent shell (the "escape
         // codes while typing" leak). A handoff (preserve) keeps the process alive and the
@@ -334,7 +334,7 @@ impl Renderer {
             let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Hide);
         } else {
             if !self.inline {
-                let _ = self.flush_to_main_screen(view);
+                let _ = Self::flush_to_main_screen(view);
             }
             // The shell's own window title comes back off the title stack (a handoff
             // keeps the title for the adopting surface to replace).

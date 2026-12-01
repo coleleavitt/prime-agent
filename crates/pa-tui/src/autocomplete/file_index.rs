@@ -282,11 +282,13 @@ impl DirWatches {
         if !WATCH_PER_DIRECTORY {
             watcher.watch(base, RecursiveMode::Recursive).ok()?;
         }
-        let watches = Self {
-            watcher: Mutex::new(watcher),
-            failed: AtomicBool::new(false),
-        };
-        Some((watches, events))
+        Some((
+            Self {
+                watcher: Mutex::new(watcher),
+                failed: AtomicBool::new(false),
+            },
+            events,
+        ))
     }
 
     /// Watch `dir`, a directory the walk rules admit, before the walk lists it: what the
