@@ -14,6 +14,8 @@ pa-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `learning fix` drives the routines' async headless run to its end.
+tokio = { workspace = true }
 thiserror = { workspace = true }
 # The span fingerprint key is the TS sha256 digest.
 sha2 = "0.10"

@@ -232,6 +232,15 @@ pub fn handle_public_command(args: &[String]) -> PublicCommandResult {
         "factory" => handled_with_exit(crate::factory_command::run_factory_command(&rest)),
         #[cfg(feature = "dream")]
         "dream" => handled_with_exit(crate::dream_command::run(&rest)),
+        // The self-repair loop's subcommands dispatch from `main_impl`.
+        #[cfg(feature = "learning")]
+        "learning"
+            if rest.first().is_some_and(|sub| {
+                pa_learning::issues::command::ISSUE_SUBCOMMANDS.contains(&sub.as_str())
+            }) =>
+        {
+            continue_with(args.clone())
+        }
         #[cfg(feature = "learning")]
         "learning" => handled_with_exit(crate::learning_command::run(&rest)),
         #[cfg(feature = "rules")]

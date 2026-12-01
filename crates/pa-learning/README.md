@@ -54,6 +54,39 @@ on `perf/session-catalog-resume` (key commits `5fdd7f6dc`, `24bf91607`, `4c99bf8
 - **Lever 2 (reminders)**: a DROPPED fingerprint queues no recurrence refine, unless it is a security class or recurs
   live in the session's own ledger. Kill switch for both levers: `PRIME_AGENT_TRAJECTORY_INDEX=0|off|false|no`.
 
+- **The self-repair loop** (`issues`, plan parts A4 and C of `docs/plan-error-learning-and-protocol.md`, fork-only):
+  - *Classifier* (`classify`): the kernel's own refusals and read checks (`kernel:edit-*`, `kernel:refused:*`,
+    `kernel:rule:*`) and misused runtime APIs (`kernel:api:*`) are "harness at fault"; a programming error raised inside
+    the runtime (`kernel:raised:*`) and a panic in a prime-agent crate (`panic:pa-*`) are "fixable in code". Every other
+    key (`pa-ledger`'s compiler, lint, format, git, shell and CLI keys) is a lesson, never an issue.
+  - *Consolidation pass* (`consolidate`, run by `learning issues`): every project's `pa-ledger` episode store, grouped
+    by key across sessions (a fixer's own worktree excluded); a classified key met in 2 or more sessions opens one
+    issue (`id` = the first 8 hex digits of the key's SHA-256); a key with an issue only attaches its new sessions and
+    evidence (at most 10, an episode's evidence with its fix preferred).
+  - *Outer loop* (same pass, for a merged or closed issue): every session record that ran the issue's command kind on
+    a build with a git commit is asked `git merge-base --is-ancestor <fix> <build>` in the fix's repository; builds
+    without the fix give the before-rate, builds with it count clean sessions; 3 clean sessions close the issue, the
+    key on such a build reopens it with that session as evidence.
+  - *Fixer* (`fix_issue`, `learning fix`): one at a time; the worktree comes from `wt switch --create fix-<id> --base
+    <base> --path <repo>.fix-<id> --no-cd` (`fix-<id>-<n>` for a later attempt), the cargo target directory is the
+    fix's own (`~/.cargo-targets/prime-agent-fix-<id>`), and the session is `pa_core::routines::run` (the routines'
+    headless `-p --no-session` run, 30 minutes at most) as the `prime-agent-fixer` teammate
+    (`issues/fixer.md`, saved to `<agentDir>/agents/` through `pa_core::definitions::save` when missing). Its prompt
+    carries the key, the evidence, the rules from rejected fixes and the earlier attempts.
+  - *Verifier* (`verify_fix`): the commits since the base; the `#[test]`s the first commit adds must fail there and
+    pass at the tip (`cargo test -p <package> -- <name>`, at least one test run); no assertion line removed unless it
+    moved; a clean worktree; then `cargo fmt --check`, `cargo clippy --no-deps --all-targets -- -D warnings` and
+    `cargo test` on every changed package (and `uv run ruff check src` when the runtime changed). The issue goes to
+    `review` when the fixer committed, else back to `open`, or `escalated` after 2 failed or rejected fixes.
+  - *Review* (`accept_issue`, `reject_issue`): accept needs a passed verification and a fast-forward of the base (a
+    `merge --ff-only` in the worktree that has the base checked out, else a compare-and-swap `update-ref`), records
+    the merge and prints the install command; nothing is installed. Reject needs a reason; every later fixer's prompt
+    lists the reasons as rules.
+- **`prime-agent learning issues [--all] [--json] | show <id> [--json] | fix <id> [--repo <dir>] [--base <branch>]
+  [--worktree <dir>] [--target-dir <dir>] [--model <id>] [--thinking <level>] [--force] | accept <id> | reject <id>
+  --reason <text>`**: `pa-cli` dispatches them from `main_impl` (`issues::command::run_issue_command`); the inbox
+  lists open, escalated and waiting-for-review issues (`issues::command::awaiting_user`).
+
 ## Non-goals
 
 - In-session Dream (phase 4, `pa-dream`), trust windows themselves (opening, settling; `pa-ravo`'s next phase): the
@@ -85,6 +118,13 @@ Byte-compatible with the TS product:
 - `<agentDir>/learning/backfill/<corpus>/<YYYY-MM-DD>.json`: written by `learning backfill` (temp file + rename,
   `0600` in `0700` directories), read by `learning trajectory --include-backfill`.
 
+Fork-only:
+
+- `<agentDir>/learning/issues/<id>.json`: one issue per key (`version`, `id`, `key`, `kind`, `class`, `classReason`,
+  `status`, `openedAt`, `updatedAt`, `sessions`, `occurrences`, `evidence`, `attempts` with their `verification`,
+  `reviews`, `merged`, `outcome`, `log`), pretty JSON, temp file + fsync + rename, `0600` in a `0700` directory.
+- `<agentDir>/agents/prime-agent-fixer.md`, written once when missing (the user's edits stay).
+
 Known, deliberate differences: `refinement.committed` lines are read in the TS shape (`proposalId`, `addressed`
 array) and in the shape `pa-ravo` records through `tracing` (`proposal_id`, `addressed` joined with commas).
 `localeCompare` is ICU's root order for printable ASCII (the identifiers sorted here). A store temp file's 4-byte
@@ -95,13 +135,16 @@ ranking only fires for a state that stores them; the stable-gap lines always ren
 ## Telemetry
 
 `learning_report` (schema v4, emitted by `pa-cli` per parsed invocation): `subcommand` (`report` | `trajectory` |
-`backfill`), `outcome` (`reported` | `withheld` | `failed`), `days` (sealed days read; day files written for
+`backfill` | `issues` | `show` | `fix` | `accept` | `reject`), `outcome` (`reported` | `withheld` | `failed`), `days` (sealed days read; day files written for
 `backfill`), `sealed` (days this run sealed), `backfill`,
 `duration_ms`. Never a fingerprint, a path, a rate or a p-value.
 
 ## Public API
 
-`LearningFeature` (`recurrence_filter`); `backfill` (`run_backfill`, `parse_backfill_args`, `BackfillOptions`,
+`LearningFeature` (`recurrence_filter`); `issues` (`Issue` and its parts, `classify`, `issue_id`, `list_issues`,
+`find_issue`, `save_issue`, `rejection_rules`, `consolidate`, `Ancestry`, `GitAncestry`, `fix_issue`, `FixOptions`,
+`FixerHost`, `WorktreeFixerHost`, `FixerRun`, `FixerOutcome`, `ensure_fixer_teammate`, `fixer_prompt`, `verify_fix`,
+`Verification`, `accept_issue`, `reject_issue`, and `issues::command`); `backfill` (`run_backfill`, `parse_backfill_args`, `BackfillOptions`,
 `Corpus`, `error_tokens`, `parse_iso_ms`, `synthetic_fingerprint`, `BACKFILL_USAGE`); `command` (`run_learning_command`, `LearningCommandIo`,
 `LearningCommandOutcome`, `LearningRunReport`, `LearningSubcommand`, `LearningOutcome`, the help constants,
 `format_learning_report`, `format_significance`, `learning_chart_lines`, `build_trajectory_report`,

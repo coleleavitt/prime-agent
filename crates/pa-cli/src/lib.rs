@@ -211,6 +211,21 @@ fn main_impl(args: &[String], runtime: &dyn mode::Runtime) -> Result<i32, String
         ));
     }
 
+    #[cfg(feature = "learning")]
+    if args.first().map(String::as_str) == Some("learning")
+        && args.get(1).is_some_and(|sub| {
+            pa_learning::issues::command::ISSUE_SUBCOMMANDS.contains(&sub.as_str())
+        })
+    {
+        crate::config::require_agent_dir()?;
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        return Ok(crate::learning_command::run_issues(
+            &args[1..],
+            &crate::config::get_agent_dir(),
+            &cwd,
+        ));
+    }
+
     if args.first().map(String::as_str) == Some("proposals") {
         crate::config::require_agent_dir()?;
         return Ok(crate::proposals_command::run(

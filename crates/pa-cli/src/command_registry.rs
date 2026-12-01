@@ -733,6 +733,48 @@ and the interactive client does not ask again until that configuration changes."
     .description(pa_learning::command::LEARNING_DESCRIPTION)
     .options(pa_learning::command::LEARNING_OPTIONS)
     .examples(pa_learning::command::LEARNING_EXAMPLES),
+    #[cfg(feature = "learning")]
+    CommandSpec::new(
+        &["learning", "issues"],
+        "learning issues [--all] [--json]",
+        "List prime-agent's own recurring failures that a code fix should end",
+    )
+    .description("Runs the consolidation pass first: every project's error episodes are grouped by key, and a key that is the harness's fault (the kernel's refusals, a misused runtime API) or a bug in prime-agent's code (a panic in a prime-agent crate, an error raised inside the runtime), met in 2 or more sessions, opens one issue in <agent dir>/learning/issues. A key that has an issue only adds evidence. Merged fixes are watched: 3 clean sessions on builds with the fix close the issue; the key on such a build reopens it. --all includes closed issues."),
+    #[cfg(feature = "learning")]
+    CommandSpec::new(
+        &["learning", "show"],
+        "learning show <id> [--json]",
+        "Show an issue: evidence, fix attempts, verification, reviews and history",
+    ),
+    #[cfg(feature = "learning")]
+    CommandSpec::new(
+        &["learning", "fix"],
+        "learning fix <id> [options]",
+        "Run a fixer session for an issue in its own worktree, then verify its commits",
+    )
+    .description("Creates the worktree with `wt switch --create fix-<id> --base <base> --path <repo>.fix-<id> --no-cd`, gives it its own CARGO_TARGET_DIR, and runs a headless session as the prime-agent-fixer teammate (written to <agent dir>/agents when missing). The fixer commits a failing test first, then the fix. The verifier then runs that test on the first commit (it must fail) and at the tip (it must pass), checks that no assertion was removed, and runs fmt, clippy -D warnings and the tests of every package the branch changed. The fixer never merges or installs; the issue waits for your review. One fixer at a time.")
+    .options(&[
+        "--repo <dir>         The prime-agent checkout (default: the one holding the working directory)",
+        "--base <branch>      Branch the fix starts from (default: the checkout's branch)",
+        "--worktree <dir>     Where the worktree goes (default: <repo>.fix-<id>)",
+        "--target-dir <dir>   The fix's cargo target directory (default: ~/.cargo-targets/prime-agent-fix-<id>)",
+        "--model <id>         The fixer's model (default: yours)",
+        "--thinking <level>   The fixer's reasoning level (default: yours)",
+        "--force              Start even if another fixer runs or a fix waits for review",
+    ]),
+    #[cfg(feature = "learning")]
+    CommandSpec::new(
+        &["learning", "accept"],
+        "learning accept <id>",
+        "Fast-forward a verified fix into its base; prints the install command",
+    )
+    .description("Only a fix whose verification passed, and only as a fast-forward of the base it started from. Nothing is installed: install the merged build yourself."),
+    #[cfg(feature = "learning")]
+    CommandSpec::new(
+        &["learning", "reject"],
+        "learning reject <id> --reason <text>",
+        "Reject a fix; every later fixer reads the reason as a rule",
+    ),
     // The rule store (pa-rules), present only with its feature.
     #[cfg(feature = "rules")]
     CommandSpec::new(

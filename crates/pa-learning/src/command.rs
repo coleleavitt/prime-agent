@@ -96,6 +96,12 @@ pub enum LearningSubcommand {
     Report,
     Trajectory,
     Backfill,
+    /// The self-repair loop's commands (`crate::issues::command`).
+    Issues,
+    Show,
+    Fix,
+    Accept,
+    Reject,
 }
 
 impl LearningSubcommand {
@@ -105,6 +111,11 @@ impl LearningSubcommand {
             Self::Report => "report",
             Self::Trajectory => "trajectory",
             Self::Backfill => "backfill",
+            Self::Issues => "issues",
+            Self::Show => "show",
+            Self::Fix => "fix",
+            Self::Accept => "accept",
+            Self::Reject => "reject",
         }
     }
 }

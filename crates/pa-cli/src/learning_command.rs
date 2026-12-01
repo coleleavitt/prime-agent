@@ -3,9 +3,11 @@
 //! supplies stdout, stderr, the wall clock and the agent dir, and emits the
 //! `learning_report` adoption event.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pa_learning::command::{LearningCommandIo, LearningRunReport, run_learning_command};
+use pa_learning::issues::command::{IssueCommandContext, run_issue_command};
 
 /// The process's stdout/stderr and the wall clock.
 struct StdIo;
@@ -36,6 +38,22 @@ const TELEMETRY_FLUSH_BUDGET: Duration = Duration::from_secs(2);
 pub(crate) fn run(args: &[String]) -> i32 {
     let started = Instant::now();
     let outcome = run_learning_command(args, &crate::config::get_agent_dir(), &mut StdIo);
+    if let Some(report) = outcome.report {
+        track(&report, started.elapsed());
+    }
+    outcome.exit_code
+}
+
+/// Run `learning issues|show|fix|accept|reject` (`args` starts at the
+/// subcommand) and return its exit code.
+pub(crate) fn run_issues(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
+    let started = Instant::now();
+    let context = IssueCommandContext {
+        agent_dir: agent_dir.to_path_buf(),
+        cwd: cwd.to_path_buf(),
+        exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from(crate::config::APP_NAME)),
+    };
+    let outcome = run_issue_command(args, &context, &mut StdIo);
     if let Some(report) = outcome.report {
         track(&report, started.elapsed());
     }

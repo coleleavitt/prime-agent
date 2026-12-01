@@ -776,7 +776,8 @@ pub(super) const WORKFLOW_RUN_AGENT: EventRule = EventRule {
 
 /// `learning_report` (v4): one parsed `prime-agent learning` invocation (the
 /// fork's `pa-learning` feature): which report (or `backfill`, whose `days`
-/// counts the day files it wrote), how it ended (a p-value or a label
+/// counts the day files it wrote; or one of the self-repair loop's
+/// `issues`, `show`, `fix`, `accept`, `reject`, additive), how it ended (a p-value or a label
 /// reported, everything withheld, or an error), how many sealed days it read
 /// and sealed, whether backfill was folded in, and the duration — never
 /// a fingerprint, a path, a rate, or a p-value.
@@ -787,7 +788,17 @@ pub(super) const LEARNING_REPORT: EventRule = EventRule {
         (
             "subcommand",
             required(enum_rule(
-                &["report", "trajectory", "backfill", "unknown"],
+                &[
+                    "report",
+                    "trajectory",
+                    "backfill",
+                    "issues",
+                    "show",
+                    "fix",
+                    "accept",
+                    "reject",
+                    "unknown",
+                ],
                 "unknown",
             )),
         ),

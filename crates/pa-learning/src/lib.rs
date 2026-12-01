@@ -16,6 +16,7 @@ pub mod command;
 mod feature;
 mod fs;
 mod index;
+pub mod issues;
 mod js;
 mod json;
 mod prompt;
