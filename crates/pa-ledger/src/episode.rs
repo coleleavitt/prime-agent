@@ -20,6 +20,8 @@ const MAX_FIX_HUNKS: usize = 4;
 const MAX_FIX_CHARS: usize = 1200;
 /// The hunks a pending failure collects before the bound applies.
 const MAX_COLLECTED_HUNKS: usize = 24;
+/// The longest failing command line an episode keeps (characters).
+const MAX_COMMAND_CHARS: usize = 300;
 /// The keys one session record keeps.
 pub const MAX_RECORD_KEYS: usize = 50;
 /// The fix hunk path of a fix that was a command, not an edit.
@@ -79,6 +81,11 @@ pub struct Episode {
     pub project: String,
     pub build: BuildId,
     pub at: String,
+    /// The `bash()` command line that first failed with the key, clipped;
+    /// none for a failure a cell reported. A lesson built from the episode
+    /// shows it as the wrong form beside the fix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 /// What one session ran and met: the outer loop's denominator.
@@ -115,6 +122,7 @@ struct Pending {
     first_cell: u64,
     last_cell: u64,
     hunks: Vec<FixHunk>,
+    command: Option<String>,
 }
 
 /// What made a pending failure go away in the current cell.
@@ -222,7 +230,8 @@ impl EpisodeTracker {
         }
     }
 
-    fn fail(&mut self, error: &KeyedError) {
+    /// `command` is the `bash()` line that reported the failure, when one did.
+    fn fail(&mut self, error: &KeyedError, command: Option<&str>) {
         let cell = self.cell;
         self.closing.retain(|closing| closing.key != error.key);
         let pending = self
@@ -234,6 +243,7 @@ impl EpisodeTracker {
                 first_cell: cell,
                 last_cell: cell,
                 hunks: Vec::new(),
+                command: command.map(|command| clip_chars(command.trim(), MAX_COMMAND_CHARS)),
             });
         pending.failed_runs += 1;
         pending.last_cell = cell;
@@ -278,7 +288,7 @@ impl EpisodeTracker {
         }
         self.note_run(kinds, errors);
         for error in errors {
-            self.fail(error);
+            self.fail(error, Some(command));
         }
         self.close_absent(kinds, errors, exit_ok, Some(command));
     }
@@ -289,7 +299,7 @@ impl EpisodeTracker {
     pub fn observe_cell(&mut self, cell: &CellObservation, now: &str) -> Vec<Episode> {
         self.note_run(&cell.kinds, &cell.errors);
         for error in &cell.errors {
-            self.fail(error);
+            self.fail(error, None);
         }
         self.close_absent(&cell.kinds, &cell.errors, true, None);
         let closing: HashSet<String> = self
@@ -337,6 +347,7 @@ impl EpisodeTracker {
                 project: self.project.clone(),
                 build: self.build.clone(),
                 at: now.to_string(),
+                command: pending.command,
             };
             self.recorded.push(episode.clone());
             episodes.push(episode);
@@ -528,6 +539,10 @@ error: could not compile `pa-ledger` (lib) due to 1 previous error
         assert_eq!(episodes[0].key, "cli:unlace:unknown-flag:--raw-image");
         assert_eq!(episodes[0].fix[0].path, COMMAND_FIX_PATH);
         assert_eq!(episodes[0].fix[0].diff, "unlace disassemble --raw fw.bin");
+        assert_eq!(
+            episodes[0].command.as_deref(),
+            Some("unlace disassemble --raw-image fw.bin")
+        );
     }
 
     #[test]

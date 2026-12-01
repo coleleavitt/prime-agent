@@ -98,7 +98,7 @@ Fork-only (no TS counterpart):
 
 - `<agentDir>/episodes/<basename>.<sha256(project)[:16]>.json`: `{version: 1, project, episodes, sessions}` for the
   git worktree holding the session's cwd, else the cwd itself; the newest 200 episodes (`key`, `kind`, `excerpt`,
-  `fix` hunks, `failedRuns`, `session`, `project`, `build`, `at`) and 200 session records (`session`, `build`,
+  `fix` hunks, `failedRuns`, `session`, `project`, `build`, `at`, and for a `bash()` failure the first failing `command`, clipped to 300 characters) and 200 session records (`session`, `build`,
   `startedAt`, `updatedAt`, `kinds`, `keys`), written like the resolution store (0600, temp file + rename, the same
   lock). `pa-learning`'s consolidation pass reads every project's file.
 

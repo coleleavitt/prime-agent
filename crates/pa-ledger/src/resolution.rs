@@ -625,6 +625,7 @@ mod tests {
             project: "/repo".to_string(),
             build: crate::episode::BuildId::default(),
             at: "t".to_string(),
+            command: None,
         };
         let text = format_episode_hint(&episode, ResolutionOrigin::Store);
         assert_eq!(

@@ -168,6 +168,7 @@ fn a_qualifying_key_opens_one_issue_and_later_evidence_attaches_to_it() {
         project: "/home/u/other".to_string(),
         build: build("aaa"),
         at: "2026-12-01T02:00:00.000Z".to_string(),
+        command: None,
     });
     let report = consolidate(&dir.0, "t2", &Table(Vec::new())).expect("pass");
     let id = issue_id(STALE);

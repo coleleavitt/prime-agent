@@ -188,6 +188,7 @@ mod tests {
             project: "/repo".to_string(),
             build: BuildId::default(),
             at: "2026-12-01T00:00:00.000Z".to_string(),
+            command: None,
         }
     }
 
