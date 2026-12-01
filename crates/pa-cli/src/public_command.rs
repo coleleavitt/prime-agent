@@ -10,7 +10,6 @@ use crate::command_registry::{
     format_top_level_help,
     get_child_command_specs,
     get_command_spec,
-    is_help_command_request,
     public_command_names,
 };
 use crate::config::APP_NAME;
@@ -108,13 +107,11 @@ pub fn handle_public_command(args: &[String]) -> PublicCommandResult {
     let removed: HashSet<&str> = REMOVED_COMMAND_NAMES.iter().copied().collect();
     let args = rotate_global_flags_before_command(args, &public, &removed);
 
-    if args.first().map(String::as_str) == Some("help")
-        && let Some(help_path) = extract_help_command_path(&args, 1)
-    {
-        let help_path_ref: Vec<&str> = help_path.iter().map(String::as_str).collect();
-        if is_help_command_request(&help_path_ref) {
-            return print_requested_help(&help_path);
-        }
+    // `help ...` always prints help and never runs as a message: an unknown
+    // or mistyped path in a script would otherwise start an unattended
+    // session. A message that begins with "help" is sent quoted.
+    if args.first().map(String::as_str) == Some("help") {
+        return print_requested_help(&extract_help_command_path(&args, 1).unwrap_or_default());
     }
 
     let Some(command) = args.first() else {
@@ -278,17 +275,20 @@ fn print_requested_help(path: &[String]) -> PublicCommandResult {
         .map(|spec| spec.path[spec.path.len() - 1])
         .collect();
     let suggestion = find_command_suggestion(&path[path.len() - 1], &candidates);
-    let mut message = format!("Unknown command: {}", path.join(" "));
-    let hint = suggestion.map(|suggestion| {
-        let mut full = parent.clone();
-        full.push(suggestion);
-        format!("Did you mean \"{APP_NAME} help {}\"?", full.join(" "))
-    });
-    if suggestion.is_none() {
-        // The exact TS message includes no hint when there is no suggestion.
-        message = format!("Unknown command: {}", path.join(" "));
-    }
-    fail(message, hint)
+    let hint = suggestion.map_or_else(
+        || {
+            format!(
+                "To send it as a message instead, quote it: {APP_NAME} \"help {}\"",
+                path.join(" ")
+            )
+        },
+        |suggestion| {
+            let mut full = parent.clone();
+            full.push(suggestion);
+            format!("Did you mean \"{APP_NAME} help {}\"?", full.join(" "))
+        },
+    );
+    fail(format!("Unknown command: {}", path.join(" ")), Some(hint))
 }
 
 fn get_command_path(args: &[String]) -> Vec<String> {

@@ -14,6 +14,8 @@ recorded in the [TypeScript changelog](https://github.com/PrimeIntellect-ai/prim
 - Inbox: `prime-agent inbox` lists everything waiting on the user (approvals and questions in running agents, proposals, unread routine results) and answers approvals and questions from the command line.
 - `prime-agent recipe` builds and launches a project from its `recipe.toml` (build and launch steps, secret references by name only); `prime-agent webhook` serves a token-gated local HTTP trigger that runs a headless session per request, optionally as a teammate.
 - `rlm.ask_user` accepts a question with no options: the user types the answer.
+- `prime-agent help ...` always prints help: an unknown or mistyped path is an error with a suggestion, instead of running as a message (which, from a script, started an unattended session). A message that begins with "help" is sent quoted: `prime-agent "help me with X"`.
+- A session shows, when it opens, what waits for the user outside it (proposed changes, unread routine results).
 - The brain keeps every version of a memory in a chain and `brain.get` shows its lineage; a refinement's learned-skill writes appear in the refinement history.
 
 ## [0.10.3] - 2026-11-11

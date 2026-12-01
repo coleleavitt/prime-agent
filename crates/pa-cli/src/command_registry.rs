@@ -1017,25 +1017,6 @@ pub fn get_child_command_specs(path: &[&str]) -> Vec<&'static CommandSpec> {
         .collect()
 }
 
-/// True when a `help <path>` request resolves to help rather than a message.
-pub fn is_help_command_request(path: &[&str]) -> bool {
-    if path.is_empty() || get_command_spec(path).is_some() {
-        return true;
-    }
-    if REMOVED_COMMAND_NAMES.contains(&path[0]) {
-        return true;
-    }
-    if get_command_spec(&path[..1]).is_some() {
-        return true;
-    }
-    let parent = &path[..path.len() - 1];
-    let candidates: Vec<&str> = get_child_command_specs(parent)
-        .into_iter()
-        .map(|spec| spec.path[spec.path.len() - 1])
-        .collect();
-    find_command_suggestion(path[path.len() - 1], &candidates).is_some()
-}
-
 /// Suggest the closest candidate command name (the shared edit-distance
 /// heuristic in `pa_types::slash_commands`).
 pub fn find_command_suggestion<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a str> {
