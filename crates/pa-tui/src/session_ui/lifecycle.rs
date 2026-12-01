@@ -105,6 +105,7 @@ impl SessionUi {
             attach_event_sequence: 0,
             last_event_sequence: 0,
             attach_cursor_present: false,
+            inbox_notice: None,
             session_name: None,
             cwd: options.cwd.clone(),
             session_dir: options.session_dir.clone(),
@@ -483,6 +484,7 @@ impl SessionUi {
         // keeps a cursor-less attach from stashing a handoff.
         self.last_event_sequence = reconstructed.last_event_sequence;
         self.attach_cursor_present = reconstructed.cursor_present;
+        self.inbox_notice.clone_from(&reconstructed.inbox_notice);
         self.connection
             .on(crate::interactive::reconnect::ConnectionEvent::Attached);
         self.session_name.clone_from(&reconstructed.session_name);

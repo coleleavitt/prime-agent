@@ -186,6 +186,9 @@ pub(crate) struct SessionUi {
     /// Whether the attach supplied the resume cursor: a cursor-less attach stashes
     /// nothing — its collapsed empty/zero key could alias across attaches of the same entry count.
     pub(crate) attach_cursor_present: bool,
+    /// The open-time line naming what waits on the user (proposals,
+    /// unread routine results); shown once when the session opens.
+    pub(crate) inbox_notice: Option<String>,
     session_name: Option<String>,
     cwd: PathBuf,
     session_dir: Option<PathBuf>,

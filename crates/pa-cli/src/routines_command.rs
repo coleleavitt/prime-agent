@@ -15,10 +15,13 @@ const CHECKIN_PROMPT: &str = "Check whether anything needs the user's attention 
     clippy::struct_excessive_bools,
     reason = "one field per command-line switch"
 )]
+#[derive(Clone)]
 struct Flags {
     cron: Option<String>,
     prompt: Option<String>,
     teammate: Option<String>,
+    model: Option<String>,
+    thinking: Option<String>,
     cwd: Option<PathBuf>,
     only_if_found: bool,
     notify: bool,
@@ -35,6 +38,8 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
         cron: None,
         prompt: None,
         teammate: None,
+        model: None,
+        thinking: None,
         cwd: None,
         only_if_found: false,
         notify: false,
@@ -49,7 +54,14 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
         let value = args.get(index + 1).cloned();
         let takes_value = matches!(
             args[index].as_str(),
-            "--cron" | "--prompt" | "--teammate" | "--cwd" | "--at" | "--every-hours"
+            "--cron"
+                | "--prompt"
+                | "--teammate"
+                | "--model"
+                | "--thinking"
+                | "--cwd"
+                | "--at"
+                | "--every-hours"
         );
         if takes_value && value.is_none() {
             return usage(&format!("{} needs a value", args[index]));
@@ -58,6 +70,8 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
             "--cron" => flags.cron = value,
             "--prompt" => flags.prompt = value,
             "--teammate" => flags.teammate = value,
+            "--model" => flags.model = value,
+            "--thinking" => flags.thinking = value,
             "--cwd" => flags.cwd = value.map(PathBuf::from),
             "--at" => flags.at = value,
             "--every-hours" => match value
@@ -184,6 +198,8 @@ fn add(
         prompt: prompt.to_string(),
         cron: cron.to_string(),
         teammate: flags.teammate.clone(),
+        model: flags.model.clone(),
+        thinking: flags.thinking.clone(),
         cwd: run_dir,
         paused: None,
         delivery,
@@ -225,14 +241,8 @@ fn brief(agent_dir: &Path, cwd: &Path, flags: &Flags) -> i32 {
     let flags = Flags {
         notify: true,
         quiet: false,
-        cron: None,
-        prompt: None,
-        at: None,
-        every_hours: None,
-        all: false,
-        teammate: flags.teammate.clone(),
-        cwd: flags.cwd.clone(),
         only_if_found: true,
+        ..flags.clone()
     };
     add(
         agent_dir,
@@ -255,14 +265,8 @@ fn checkin(agent_dir: &Path, cwd: &Path, flags: &Flags) -> i32 {
     let flags = Flags {
         notify: true,
         quiet: true,
-        cron: None,
-        prompt: None,
-        at: None,
-        every_hours: None,
-        all: false,
-        teammate: flags.teammate.clone(),
-        cwd: flags.cwd.clone(),
         only_if_found: true,
+        ..flags.clone()
     };
     add(
         agent_dir,

@@ -150,6 +150,8 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     )
     .options(&[
         "--teammate <name>  Run it as a teammate",
+        "--model <id>       The model it runs on (default: yours)",
+        "--thinking <lvl>   Its reasoning level (default: yours)",
         "--cwd <dir>        Where it runs (default: here)",
         "--only-if-found    Keep a result only when it found something",
         "--notify           Raise a desktop notification with the result",
@@ -157,12 +159,12 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     ]),
     CommandSpec::new(
         &["routines", "brief"],
-        "routines brief [--at HH:MM]",
+        "routines brief [--at HH:MM] [--model <id>] [--thinking <lvl>]",
         "Add the morning brief: what needs you today, when the quiet hours end",
     ),
     CommandSpec::new(
         &["routines", "checkin"],
-        "routines checkin [--every-hours N]",
+        "routines checkin [--every-hours N] [--model <id>] [--thinking <lvl>]",
         "Add check-ins: only what cannot wait, never during the quiet hours",
     ),
     CommandSpec::new(

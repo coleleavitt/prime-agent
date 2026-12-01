@@ -165,40 +165,23 @@ fn list(agent_dir: &Path) -> i32 {
         waiting += proposals.len();
     }
     let book = pa_core::routines::RoutineBook::load(agent_dir);
-    let unread: Vec<_> = book
-        .routines
-        .iter()
-        .filter(|routine| !routine.unread.is_empty())
-        .collect();
-    if !unread.is_empty() {
-        println!("Routine results you have not read:");
-        for routine in &unread {
-            println!(
-                "  {}  {} unread  (prime-agent routines log {})",
-                routine.name,
-                routine.unread.len(),
-                routine.name
-            );
+    let routines: Vec<_> = pa_core::routines::awaiting_user(&book).collect();
+    if !routines.is_empty() {
+        println!("Routines waiting on you:");
+        for routine in &routines {
+            match routine.paused.as_deref() {
+                Some(why) if routine.unread.is_empty() => {
+                    println!("  {}  paused itself: {why}", routine.name);
+                }
+                _ => println!(
+                    "  {}  {} unread  (prime-agent routines log {})",
+                    routine.name,
+                    routine.unread.len(),
+                    routine.name
+                ),
+            }
         }
-        waiting += unread.len();
-    }
-    let paused: Vec<_> = book
-        .routines
-        .iter()
-        .filter(|routine| {
-            routine
-                .paused
-                .as_deref()
-                .is_some_and(|why| why.starts_with("nobody read"))
-        })
-        .collect();
-    for routine in &paused {
-        println!(
-            "  {} paused itself: {}",
-            routine.name,
-            routine.paused.as_deref().unwrap_or_default()
-        );
-        waiting += 1;
+        waiting += routines.len();
     }
     if waiting == 0 {
         println!("Nothing is waiting on you.");

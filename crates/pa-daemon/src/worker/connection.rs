@@ -951,6 +951,7 @@ impl Worker {
         let last_event_sequence = core.last_event_sequence;
         let generation = core.generation.clone();
         let active_session_id = core.active_session_id.clone();
+        let top_level = core.rlm_depth == 0;
         drop(core);
         let replay =
             create_daemon_replay_info(resume_cursor.as_ref(), last_event_sequence, &generation);
@@ -970,6 +971,18 @@ impl Worker {
             "children": [],
         });
         snapshot["messages"] = Value::Array(messages);
+        // What waits on the user outside this session (`prime-agent
+        // inbox`): the client says so when the session opens.
+        if top_level {
+            let agent_dir = &self.config.agent_dir;
+            let proposals = pa_core::definitions::proposals::list(agent_dir).len();
+            let routines =
+                pa_core::routines::awaiting_user(&pa_core::routines::RoutineBook::load(agent_dir))
+                    .count();
+            if proposals + routines > 0 {
+                snapshot["inboxWaiting"] = json!({ "proposals": proposals, "routines": routines });
+            }
+        }
         if let Some(entry_id) = history_before_entry_id {
             snapshot["historyBeforeEntryId"] = json!(entry_id);
             if let Some(last_user_prompt_ms) = last_user_prompt_ms {

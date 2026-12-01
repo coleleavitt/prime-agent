@@ -29,6 +29,8 @@ pub const MIN_INTERVAL_MINUTES: i64 = 5;
 pub const UNREAD_PAUSE_DAYS: i64 = 7;
 /// What a session answers when an only-if-found routine found nothing.
 pub const NOTHING: &str = "NOTHING";
+/// How the pause reason of a routine nobody read begins.
+pub const UNREAD_PAUSE: &str = "nobody read its results";
 /// A run that takes longer is stopped.
 const RUN_TIMEOUT: Duration = Duration::from_mins(30);
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -56,6 +58,12 @@ pub struct Routine {
     /// The teammate it runs as (`--agent`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teammate: Option<String>,
+    /// The model it runs on (`--model`); the user's default when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The reasoning level (`--thinking`); the user's default when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     /// The directory the session runs in.
     pub cwd: PathBuf,
     /// Why it is paused; `None` while active.
@@ -237,6 +245,18 @@ pub fn unread_too_long(routine: &Routine, now: i64) -> bool {
         && now - routine.last_read_ms.unwrap_or(routine.created_ms) > UNREAD_PAUSE_DAYS * DAY_MS
 }
 
+/// The routines waiting on the user: results not read yet, or paused
+/// because nobody read them.
+pub fn awaiting_user(book: &RoutineBook) -> impl Iterator<Item = &Routine> {
+    book.routines.iter().filter(|routine| {
+        !routine.unread.is_empty()
+            || routine
+                .paused
+                .as_deref()
+                .is_some_and(|why| why.starts_with(UNREAD_PAUSE))
+    })
+}
+
 /// The prompt a run sends.
 #[must_use]
 pub fn run_prompt(routine: &Routine) -> String {
@@ -266,14 +286,23 @@ pub struct RunOutcome {
 /// The session could not start, or the output could not be written.
 pub async fn run(agent_dir: &Path, exe: &Path, routine: &Routine) -> anyhow::Result<RunOutcome> {
     let mut command = tokio::process::Command::new(exe);
+    // The result is kept in the routine's own output file, so the run
+    // leaves no saved session behind.
     command
         .arg("-p")
         .arg(run_prompt(routine))
+        .arg("--no-session")
         .current_dir(&routine.cwd)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     if let Some(teammate) = &routine.teammate {
         command.arg("--agent").arg(teammate);
+    }
+    if let Some(model) = &routine.model {
+        command.arg("--model").arg(model);
+    }
+    if let Some(thinking) = &routine.thinking {
+        command.arg("--thinking").arg(thinking);
     }
     let output = tokio::time::timeout(RUN_TIMEOUT, command.output())
         .await
@@ -417,7 +446,7 @@ pub async fn run_due(agent_dir: &Path, exe: &Path) -> anyhow::Result<DuePass> {
         routine.next_run_ms = expr::next_fire(&routine.cron, now, &zone);
         if unread_too_long(routine, now) {
             routine.paused = Some(format!(
-                "nobody read its results for {UNREAD_PAUSE_DAYS} days; read them with `prime-agent routines log {}`, then resume it",
+                "{UNREAD_PAUSE} for {UNREAD_PAUSE_DAYS} days; read them with `prime-agent routines log {}`, then resume it",
                 routine.name
             ));
             pass.paused.push(routine.name.clone());
@@ -459,6 +488,8 @@ mod tests {
             prompt: "Say hi".to_string(),
             cron: cron.to_string(),
             teammate: None,
+            model: None,
+            thinking: None,
             cwd: std::env::temp_dir(),
             paused: None,
             delivery: Delivery::Always,
@@ -505,6 +536,23 @@ mod tests {
         assert!(unread_too_long(&routine, now));
         mark_read(&mut routine, now);
         assert!(!unread_too_long(&routine, now));
+    }
+
+    #[test]
+    fn unread_results_and_unread_pauses_wait_on_the_user() {
+        let now = now_ms();
+        let mut unread = routine("unread", "0 9 * * *", now);
+        unread.unread.push(PathBuf::from("/x.md"));
+        let mut paused = routine("paused", "0 9 * * *", now);
+        paused.paused = Some(format!("{UNREAD_PAUSE} for 7 days"));
+        let mut by_hand = routine("by-hand", "0 9 * * *", now);
+        by_hand.paused = Some("paused by hand".to_string());
+        let book = RoutineBook {
+            quiet_hours: None,
+            routines: vec![unread, paused, by_hand, routine("quiet", "0 9 * * *", now)],
+        };
+        let names: Vec<&str> = awaiting_user(&book).map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["unread", "paused"]);
     }
 
     #[test]

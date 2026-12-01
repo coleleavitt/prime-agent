@@ -42,6 +42,9 @@ pub struct AttachClient {
 #[derive(Debug, Clone, Default)]
 pub struct Reconstructed {
     pub chat: Vec<ChatEntry>,
+    /// What waits on the user outside the session (`snapshot.inboxWaiting`),
+    /// as the line shown when the session opens.
+    pub inbox_notice: Option<String>,
     /// Current model id (`state.model.id`), when the session reports one.
     pub model_id: Option<String>,
     /// The current model's provider (`state.model.provider`): the
@@ -429,6 +432,7 @@ pub fn reconstruct(attach: &AttachData) -> Reconstructed {
         });
     Reconstructed {
         chat: messages,
+        inbox_notice: snapshot.get("inboxWaiting").and_then(inbox_notice),
         model_id,
         model_provider,
         thinking_suffix,
@@ -447,6 +451,30 @@ pub fn reconstruct(attach: &AttachData) -> Reconstructed {
         history_before_entry_id,
         backfill_seam,
     }
+}
+
+/// The open-time line for `snapshot.inboxWaiting`; `None` when nothing waits.
+fn inbox_notice(waiting: &Value) -> Option<String> {
+    let count = |key: &str| waiting.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let plural = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let parts: Vec<String> = [
+        (count("proposals"), "proposed change", "proposed changes"),
+        (
+            count("routines"),
+            "routine with unread results",
+            "routines with unread results",
+        ),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| plural(n, one, many))
+    .collect();
+    (!parts.is_empty()).then(|| {
+        format!(
+            "Waiting on you: {}. Run `prime-agent inbox` to see them.",
+            parts.join(" and ")
+        )
+    })
 }
 
 /// One message's wall-clock timestamp (unix ms): the wire's numeric
@@ -576,3 +604,28 @@ pub use tool_fold::{
     stored_abort_text,
 };
 mod tool_fold;
+
+#[cfg(test)]
+mod inbox_notice_tests {
+    use serde_json::json;
+
+    use super::inbox_notice;
+
+    #[test]
+    fn the_notice_names_what_waits() {
+        assert_eq!(
+            inbox_notice(&json!({ "proposals": 2, "routines": 1 })).as_deref(),
+            Some(
+                "Waiting on you: 2 proposed changes and 1 routine with unread results. Run `prime-agent inbox` to see them."
+            )
+        );
+        assert_eq!(
+            inbox_notice(&json!({ "proposals": 1, "routines": 0 })).as_deref(),
+            Some("Waiting on you: 1 proposed change. Run `prime-agent inbox` to see them.")
+        );
+        assert_eq!(
+            inbox_notice(&json!({ "proposals": 0, "routines": 0 })),
+            None
+        );
+    }
+}

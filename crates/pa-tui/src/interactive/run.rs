@@ -417,6 +417,13 @@ async fn fold_opened_session(
     // screen hides any pre-TUI stderr print, so the row is the only
     // shape the user actually sees.
     session.maybe_show_telemetry_notice(view);
+    if let Some(notice) = session.inbox_notice.take() {
+        view.push_entry(crate::chat::ChatEntry::Status {
+            text: notice,
+            kind: crate::chat::StatusKind::Info,
+        });
+        session.dirty = true;
+    }
     // TS `restorePromptStashOnOpen`: a draft stashed on the way out (a
     // previous chat view of this session left via the agents view or a
     // switch) returns to the editor when its chat reopens.
