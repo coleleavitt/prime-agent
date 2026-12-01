@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use pa_core::definitions::{self, DefinitionKind};
 use pa_core::routines::{Delivery, Routine};
 
-use super::verify::verify_fix;
+use super::verify::{uv_environment, verify_fix};
 use super::{
     FixAttempt,
     Issue,
@@ -139,8 +139,10 @@ impl FixerHost for WorktreeFixerHost {
 
     fn run_fixer(&self, run: &FixerRun) -> Result<FixerOutcome, String> {
         // The session and every command it runs inherit the fix's own
-        // target directory (this process exits when the fix ends).
+        // target directory and uv environment (this process exits when the
+        // fix ends).
         pa_types::env::set_var("CARGO_TARGET_DIR", &run.target_dir);
+        pa_types::env::set_var("UV_PROJECT_ENVIRONMENT", uv_environment(&run.target_dir));
         let routine = Routine {
             name: format!("fix-{}", run.issue_id),
             prompt: run.prompt.clone(),

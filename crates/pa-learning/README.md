@@ -73,11 +73,14 @@ on `perf/session-catalog-resume` (key commits `5fdd7f6dc`, `24bf91607`, `4c99bf8
     headless `-p --no-session` run, 30 minutes at most) as the `prime-agent-fixer` teammate
     (`issues/fixer.md`, saved to `<agentDir>/agents/` through `pa_core::definitions::save` when missing). Its prompt
     carries the key, the evidence, the rules from rejected fixes and the earlier attempts.
-  - *Verifier* (`verify_fix`): the commits since the base; the `#[test]`s the first commit adds must fail there and
-    pass at the tip (`cargo test -p <package> -- <name>`, at least one test run); no assertion line removed unless it
-    moved; a clean worktree; then `cargo fmt --check`, `cargo clippy --no-deps --all-targets -- -D warnings` and
-    `cargo test` on every changed package (and `uv run ruff check src` when the runtime changed). The issue goes to
-    `review` when the fixer committed, else back to `open`, or `escalated` after 2 failed or rejected fixes.
+  - *Verifier* (`verify_fix`): the commits since the base; the tests the first commit adds must fail there and pass
+    at the tip, at least one test run: a Rust `#[test]` (`cargo test -p <package> -- <name>`) or a `def test_` in a
+    Python test file (`uv run --project prime-agent-runtime python <file>`); no assertion line (Rust or Python) removed
+    unless it moved; a clean worktree; then `cargo fmt --check`, `cargo clippy --no-deps --all-targets -- -D warnings`
+    and `cargo test` on every changed package, and `uv run --project prime-agent-runtime ruff check <files>` on the
+    changed runtime and skill Python. Every command runs with the fix's `CARGO_TARGET_DIR`, `UV_PROJECT_ENVIRONMENT`
+    beside it (no `.venv` in the worktree) and the repository's `clippy.toml`. The issue goes to `review` when the
+    fixer committed, else back to `open`, or `escalated` after 2 failed or rejected fixes.
   - *Review* (`accept_issue`, `reject_issue`): accept needs a passed verification and a fast-forward of the base (a
     `merge --ff-only` in the worktree that has the base checked out, else a compare-and-swap `update-ref`), records
     the merge and prints the install command; nothing is installed. Reject needs a reason; every later fixer's prompt

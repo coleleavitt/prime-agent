@@ -6,7 +6,7 @@
 //! the fix worktree, with the fix's own cargo target directory.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
@@ -108,8 +108,15 @@ fn tail(text: &str) -> String {
     format!("...{}", text.chars().skip(skip).collect::<String>())
 }
 
-/// Run `program args` in `dir` with `CARGO_TARGET_DIR=target_dir` (and
-/// `CLIPPY_CONF_DIR=dir`): its exit
+/// The fix's uv project environment, beside its cargo builds: `uv run
+/// --project prime-agent-runtime` never leaves a `.venv` in the worktree.
+#[must_use]
+pub fn uv_environment(target_dir: &Path) -> PathBuf {
+    target_dir.join("uv-project-env")
+}
+
+/// Run `program args` in `dir` with `CARGO_TARGET_DIR=target_dir`,
+/// `UV_PROJECT_ENVIRONMENT` and `CLIPPY_CONF_DIR=dir`: its exit
 /// code (-1 when it could not start or was killed) and its output (stdout,
 /// then stderr).
 fn run(dir: &Path, target_dir: &Path, program: &str, args: &[&str]) -> (i32, String) {
@@ -117,6 +124,7 @@ fn run(dir: &Path, target_dir: &Path, program: &str, args: &[&str]) -> (i32, Str
         .args(args)
         .current_dir(dir)
         .env("CARGO_TARGET_DIR", target_dir)
+        .env("UV_PROJECT_ENVIRONMENT", uv_environment(target_dir))
         // The repository's clippy.toml, never a personal ~/.clippy.toml.
         .env("CLIPPY_CONF_DIR", dir)
         .stdin(Stdio::null())
@@ -329,13 +337,23 @@ pub fn verify_fix(worktree: &Path, base: &str, branch: &str, target_dir: &Path) 
             verification.packages.push(package);
         }
     }
-    let runtime_changed = files
+    // The runtime's and the bundled skills' Python (a deleted file is not
+    // linted).
+    let python: Vec<String> = files
         .lines()
-        .any(|file| file.starts_with("prime-agent-runtime/src/"));
-    if verification.packages.is_empty() && !runtime_changed {
+        .filter(|file| {
+            (file.starts_with("prime-agent-runtime/") || file.starts_with("skills/"))
+                && Path::new(file)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+                && worktree.join(file).is_file()
+        })
+        .map(str::to_string)
+        .collect();
+    if verification.packages.is_empty() && python.is_empty() {
         verification
             .problems
-            .push("no Cargo package or runtime file changed".to_string());
+            .push("no Cargo package or runtime Python changed".to_string());
     }
     let patch = git(worktree, &["diff", "--unified=0", &since]).unwrap_or_default();
     for removed in removed_assertions(&patch) {
@@ -357,22 +375,17 @@ pub fn verify_fix(worktree: &Path, base: &str, branch: &str, target_dir: &Path) 
         &mut verification,
         dirty.trim().is_empty(),
     );
-    verification.gates = run_gates(
-        worktree,
-        target_dir,
-        &verification.packages,
-        runtime_changed,
-    );
+    verification.gates = run_gates(worktree, target_dir, &verification.packages, &python);
     verification
 }
 
 /// The gates on the changed packages (fmt, clippy `-D warnings`, tests)
-/// and, when the runtime changed, its ruff check.
+/// and ruff on the changed Python files.
 fn run_gates(
     worktree: &Path,
     target_dir: &Path,
     packages: &[String],
-    runtime_changed: bool,
+    python: &[String],
 ) -> Vec<Gate> {
     let mut gates = Vec::new();
     let packages: Vec<&str> = packages
@@ -406,16 +419,15 @@ fn run_gates(
             });
         }
     }
-    if runtime_changed {
-        let (code, output) = run(
-            &worktree.join("prime-agent-runtime"),
-            target_dir,
-            "uv",
-            &["run", "ruff", "check", "src"],
-        );
+    if !python.is_empty() {
+        let args: Vec<&str> = ["run", "--project", "prime-agent-runtime", "ruff", "check"]
+            .into_iter()
+            .chain(python.iter().map(String::as_str))
+            .collect();
+        let (code, output) = run(worktree, target_dir, "uv", &args);
         gates.push(Gate {
             name: "ruff".to_string(),
-            command: "uv run ruff check src (in prime-agent-runtime)".to_string(),
+            command: format!("uv {}", args.join(" ")),
             passed: code == 0,
             output: tail(&output),
         });

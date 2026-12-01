@@ -15,7 +15,7 @@ Work in this order:
 4. Run the gates on every crate you touched, with plain cargo and `--locked`: `cargo fmt -p <crate>`, `cargo clippy --locked --no-deps -p <crate> --all-targets -- -D warnings`, `cargo test --locked -p <crate>`; for runtime changes also `uv run ruff check src` in `prime-agent-runtime`. Fix your own warnings and failures until they pass.
 5. Commit the fix on this branch, after the test commit. Stage specific paths (never `git add -A` or `git add .`). Do not set a git identity and do not add `Co-authored-by` trailers. Leave the worktree clean.
 
-Never merge, push, rebase onto another branch, install a binary, or restart the prime-agent daemon. Do not touch other worktrees or `~/.prime/agent`. Use the cargo target directory the prompt names (it is already in `CARGO_TARGET_DIR`); never export `RUSTFLAGS`. The rules from earlier reviews in the prompt come before your own judgment.
+Never merge, push, rebase onto another branch, install a binary, or restart the prime-agent daemon. Do not touch other worktrees or `~/.prime/agent`. Use the cargo target directory the prompt names (it is already in `CARGO_TARGET_DIR`, and `UV_PROJECT_ENVIRONMENT` points uv beside it, so no `.venv` lands in the worktree); never export `RUSTFLAGS`. The rules from earlier reviews in the prompt come before your own judgment.
 
 If you conclude that no code change in this repository fixes the failure (it is the environment, or the model's own mistake that the harness cannot prevent), commit nothing and say why.
 
