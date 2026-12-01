@@ -127,6 +127,8 @@ pub(crate) fn run(args: &[String], agent_dir: &Path) -> i32 {
 
 fn list(agent_dir: &Path) -> i32 {
     let mut waiting = 0;
+    #[cfg(feature = "learning")]
+    bring_lessons_up_to_date(agent_dir);
     match connect().and_then(|mut client| session_items(&mut client)) {
         Ok(items) if !items.is_empty() => {
             println!("In your sessions:");
@@ -192,6 +194,23 @@ fn list(agent_dir: &Path) -> i32 {
         println!("Nothing is waiting on you.");
     }
     0
+}
+
+/// Run the lessons pass, so a proposal it makes to the user's skill is
+/// listed below with the others.
+#[cfg(feature = "learning")]
+fn bring_lessons_up_to_date(agent_dir: &Path) {
+    use pa_learning::lessons::{LessonEnv, consolidate_lessons};
+    let env = LessonEnv::from_environment(agent_dir, crate::learning_command::PROJECT_MEMORY);
+    let now = pa_core::session::manager::format_iso_now();
+    match consolidate_lessons(&env, &now) {
+        Ok(report) => {
+            for error in report.errors {
+                println!("(lessons: {error})");
+            }
+        }
+        Err(error) => println!("(the lessons pass could not run: {error})"),
+    }
 }
 
 /// prime-agent's own recurring failures (pa-learning's issue list), after

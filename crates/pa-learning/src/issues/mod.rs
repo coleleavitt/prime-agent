@@ -282,6 +282,18 @@ impl Issue {
     }
 }
 
+/// The worktrees fixers ran in. A fixer reproduces a key on purpose, so
+/// episodes recorded there are no recurrence and no lesson.
+pub(crate) fn fixer_worktrees<'a>(
+    issues: impl IntoIterator<Item = &'a Issue>,
+) -> std::collections::HashSet<String> {
+    issues
+        .into_iter()
+        .flat_map(|issue| issue.attempts.iter())
+        .map(|attempt| attempt.worktree.to_string_lossy().into_owned())
+        .collect()
+}
+
 /// The issue id of a key: the first 8 hex digits of its SHA-256, stable
 /// across runs and machines.
 #[must_use]

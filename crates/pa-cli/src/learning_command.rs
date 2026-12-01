@@ -8,6 +8,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pa_learning::command::{LearningCommandIo, LearningRunReport, run_learning_command};
 use pa_learning::issues::command::{IssueCommandContext, run_issue_command};
+use pa_learning::lessons::ProjectMemory;
+
+/// Where this build keeps a project's memory: the memory database when the
+/// `memory` feature is built (it is the store those files were imported
+/// into), else the files.
+pub(crate) const PROJECT_MEMORY: ProjectMemory = if cfg!(feature = "memory") {
+    ProjectMemory::Database
+} else {
+    ProjectMemory::Files
+};
 
 /// The process's stdout/stderr and the wall clock.
 struct StdIo;
@@ -44,7 +54,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     outcome.exit_code
 }
 
-/// Run `learning issues|consolidate|show|fix|accept|reject` (`args` starts at the
+/// Run `learning issues|consolidate|show|fix|accept|reject|lessons` (`args` starts at the
 /// subcommand) and return its exit code.
 pub(crate) fn run_issues(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
     let started = Instant::now();
@@ -52,6 +62,7 @@ pub(crate) fn run_issues(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
         agent_dir: agent_dir.to_path_buf(),
         cwd: cwd.to_path_buf(),
         exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from(crate::config::APP_NAME)),
+        project_memory: PROJECT_MEMORY,
     };
     let outcome = run_issue_command(args, &context, &mut StdIo);
     if let Some(report) = outcome.report {

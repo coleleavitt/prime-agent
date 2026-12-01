@@ -86,10 +86,45 @@ on `perf/session-catalog-resume` (key commits `5fdd7f6dc`, `24bf91607`, `4c99bf8
     `merge --ff-only` in the worktree that has the base checked out, else a compare-and-swap `update-ref`), records
     the merge and prints the install command; nothing is installed. Reject needs a reason; every later fixer's prompt
     lists the reasons as rules.
+- **Lessons** (`lessons`, plan parts A4 and A5, fork-only): the keys that are not the harness's fault, written to one
+  place each by `prime-agent learning lessons [--json]` (also run before `prime-agent inbox` lists proposals):
+  - *Evidence*: only a fixed episode counts (`pa-ledger` makes one only when a later run of the same kind came back
+    without the key), grouped by key across every project (a fixer's worktree excluded, a transient failure excluded:
+    a fix that was the same command run again, or an error naming the network, a timeout or a rate limit). Sessions
+    are counted, not occurrences; a worktree shares its repository's project.
+  - *Routing* (`lessons::destination`, a table in `lessons/route.rs`): a project or crate fact (rustc `E0432` `E0433`
+    `E0412` `E0425` `E0599` `E0609` `E0560` `E0603` `E0616` `E0624` `E0061`, git unknown revision or pathspec) goes to
+    that project's memory once 2 sessions of that one project fixed it; a CLI's unknown option or subcommand goes there
+    too, else (2 sessions in different projects) becomes a draft bash rule; a language habit (a clippy lint, any other
+    rustc code) goes to the companion skill once 2 sessions fixed it; everything else (rustfmt, test failures, panics,
+    missing programs, push and merge failures, the kernel's own refusals) is nothing.
+  - *Project memory*: `project_error_lessons.md` in the project's memory directory with a `MEMORY.md` line, one
+    trigger -> action fact per key with a provenance line (key, sessions, last seen), 30 facts at most. It is written
+    for prime-agent through the memory crate (`MemoryDb::tree_write` on the project scope after the project's files are
+    imported; plain files in a build without `memory`) and for Claude Code as a file in
+    `<claude memory root>/projects/<slug>/memory` (when its `projects` directory exists), which prime-agent mirrors
+    back. A repeat replaces the key's fact in place.
+  - *Companion skill*: `<agent dir>/skills/rust-lessons/SKILL.md`, `created_by: agent`, saved through
+    `definitions::save`. One line per key, ranked by sessions in the last 60 days, at most 25 (a new key pushes the
+    lowest line out; a habit seen in two crates is one key). A key the `rust` skill (`<agent dir>/skills/rust` or
+    `~/.claude/skills/rust`: `SKILL.md` and `references/`) already names (the lint or the error code as a word) is not
+    written, and a line the skill comes to name is removed. The skill's description tells the model to load it whenever
+    it loads `rust`; there is no `extends:` mechanism.
+  - *Proposals*: at most one per skill every 30 days, holding the habits with 3 or more sessions that the skill does
+    not name and no earlier proposal held, 10 lines at most, inserted at the end of the `Anti-slop quick pass` section
+    (else a heading about slop, lints or clippy) of the user's own `SKILL.md` as a `definitions::proposals` entry (the
+    section's text is the only change). It lands in `prime-agent proposals` and the inbox; `learning/lessons.json`
+    remembers when and which keys.
+  - *Draft rule*: `lesson-<program>-<option>`, a bash rule from the failing command (`bad`) and the command that then
+    ran clean (`good`), stored through `pa_rules::add_draft_rule`, so the rule store's self-test refuses an ambiguous
+    one.
+  - Every line is scanned (`definitions::scan`) before it is written; one with a secret is dropped. Running the pass
+    again changes nothing.
 - **`prime-agent learning issues [--all] [--json] | show <id> [--json] | fix <id> [--repo <dir>] [--base <branch>]
   [--worktree <dir>] [--target-dir <dir>] [--model <id>] [--thinking <level>] [--force] | accept <id> | reject <id>
-  --reason <text>`**: `pa-cli` dispatches them from `main_impl` (`issues::command::run_issue_command`); the inbox
-  lists open, escalated and waiting-for-review issues (`issues::command::awaiting_user`).
+  --reason <text> | lessons [--json]`**: `pa-cli` dispatches them from `main_impl` (`issues::command::run_issue_command`);
+  the inbox lists open, escalated and waiting-for-review issues (`issues::command::awaiting_user`) and first runs the
+  lessons pass, so a proposal it makes is listed with the others.
 
 ## Non-goals
 
@@ -128,6 +163,12 @@ Fork-only:
   `status`, `openedAt`, `updatedAt`, `sessions`, `occurrences`, `evidence`, `attempts` with their `verification`,
   `reviews`, `merged`, `outcome`, `log`), pretty JSON, temp file + fsync + rename, `0600` in a `0700` directory.
 - `<agentDir>/agents/prime-agent-fixer.md`, written once when missing (the user's edits stay).
+- `<agentDir>/learning/lessons.json`: when the user's skill last got a proposal and the keys every proposal held.
+
+The lessons pass also writes where its lessons go: `<agentDir>/skills/rust-lessons/SKILL.md`, a project's
+`project_error_lessons.md` and `MEMORY.md` (the memory database's project tree, or the auto-memory directory; and
+Claude Code's `<memory root>/projects/<slug>/memory`), `<agentDir>/rules/lesson-*.yaml` (drafts) and
+`<agentDir>/definition-proposals/`.
 
 Known, deliberate differences: `refinement.committed` lines are read in the TS shape (`proposalId`, `addressed`
 array) and in the shape `pa-ravo` records through `tracing` (`proposal_id`, `addressed` joined with commas).
@@ -139,7 +180,7 @@ ranking only fires for a state that stores them; the stable-gap lines always ren
 ## Telemetry
 
 `learning_report` (schema v4, emitted by `pa-cli` per parsed invocation): `subcommand` (`report` | `trajectory` |
-`backfill` | `issues` | `show` | `fix` | `accept` | `reject`), `outcome` (`reported` | `withheld` | `failed`), `days` (sealed days read; day files written for
+`backfill` | `issues` | `show` | `fix` | `accept` | `reject` | `lessons`), `outcome` (`reported` | `withheld` | `failed`), `days` (sealed days read; day files written for
 `backfill`), `sealed` (days this run sealed), `backfill`,
 `duration_ms`. Never a fingerprint, a path, a rate or a p-value.
 
@@ -148,7 +189,8 @@ ranking only fires for a state that stores them; the stable-gap lines always ren
 `LearningFeature` (`recurrence_filter`); `issues` (`Issue` and its parts, `classify`, `issue_id`, `list_issues`,
 `find_issue`, `save_issue`, `rejection_rules`, `consolidate`, `Ancestry`, `GitAncestry`, `fix_issue`, `FixOptions`,
 `FixerHost`, `WorktreeFixerHost`, `FixerRun`, `FixerOutcome`, `ensure_fixer_teammate`, `fixer_prompt`, `verify_fix`,
-`Verification`, `accept_issue`, `reject_issue`, and `issues::command`); `backfill` (`run_backfill`, `parse_backfill_args`, `BackfillOptions`,
+`Verification`, `accept_issue`, `reject_issue`, and `issues::command`); `lessons` (`consolidate_lessons`, `LessonEnv`,
+`LessonReport`, `ProjectMemory`, `Destination`, `Spread`, `destination`, and `lessons::command::run_lessons`); `backfill` (`run_backfill`, `parse_backfill_args`, `BackfillOptions`,
 `Corpus`, `error_tokens`, `parse_iso_ms`, `synthetic_fingerprint`, `BACKFILL_USAGE`); `command` (`run_learning_command`, `LearningCommandIo`,
 `LearningCommandOutcome`, `LearningRunReport`, `LearningSubcommand`, `LearningOutcome`, the help constants,
 `format_learning_report`, `format_significance`, `learning_chart_lines`, `build_trajectory_report`,

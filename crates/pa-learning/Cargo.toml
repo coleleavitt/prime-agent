@@ -8,7 +8,11 @@ description = "The continual-learning gate: the learning index over the structur
 [dependencies]
 pa-core = { path = "../pa-core" }
 pa-ledger = { path = "../pa-ledger" }
+# The lessons pass writes project facts through the memory database and
+# stores a tool-misuse episode's draft rule through the rule store.
+pa-memory = { path = "../pa-memory" }
 pa-ravo = { path = "../pa-ravo" }
+pa-rules = { path = "../pa-rules" }
 pa-trace = { path = "../pa-trace" }
 pa-types = { workspace = true }
 serde = { workspace = true }

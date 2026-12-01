@@ -347,11 +347,7 @@ pub fn consolidate(
         .into_iter()
         .map(|issue| (issue.id.clone(), issue))
         .collect();
-    let fixer_worktrees: HashSet<String> = issues
-        .values()
-        .flat_map(|issue| issue.attempts.iter())
-        .map(|attempt| attempt.worktree.to_string_lossy().into_owned())
-        .collect();
+    let fixer_worktrees = super::fixer_worktrees(issues.values());
     let mut report = ConsolidationReport::default();
     let mut dirty: BTreeSet<String> = BTreeSet::new();
     for (key, stats) in key_stats(&files, &fixer_worktrees) {

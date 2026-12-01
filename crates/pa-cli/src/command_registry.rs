@@ -786,6 +786,13 @@ and the interactive client does not ask again until that configuration changes."
         "learning reject <id> --reason <text>",
         "Reject a fix; every later fixer reads the reason as a rule",
     ),
+    #[cfg(feature = "learning")]
+    CommandSpec::new(
+        &["learning", "lessons"],
+        "learning lessons [--json]",
+        "Turn errors that were fixed in 2 or more sessions into lessons, in one place each",
+    )
+    .description("Runs the lessons pass over every project's error episodes (only a fix that ran clean counts; sessions are counted, not occurrences). A project or crate fact (a missing dependency, a moved path, a method a crate lacks, a CLI's unknown option, a git unknown ref) goes to that project's memory, for prime-agent and for Claude Code. A clippy lint or a rustc habit that your `rust` skill does not name goes to the agent-owned skill `rust-lessons` (25 lines at most), and in a batch to your own skill as a proposal (`prime-agent proposals`, at most one per 30 days). A CLI misused in several projects becomes a draft rule. Run it again and nothing changes."),
     // The rule store (pa-rules), present only with its feature.
     #[cfg(feature = "rules")]
     CommandSpec::new(

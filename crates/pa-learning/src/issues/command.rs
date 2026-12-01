@@ -29,7 +29,15 @@ use crate::command::{
 };
 
 /// The `learning` subcommands this module answers.
-pub const ISSUE_SUBCOMMANDS: &[&str] = &["issues", "consolidate", "show", "fix", "accept", "reject"];
+pub const ISSUE_SUBCOMMANDS: &[&str] = &[
+    "issues",
+    "consolidate",
+    "show",
+    "fix",
+    "accept",
+    "reject",
+    "lessons",
+];
 
 /// Where the commands run.
 #[derive(Debug, Clone)]
@@ -38,6 +46,8 @@ pub struct IssueCommandContext {
     pub cwd: PathBuf,
     /// This prime-agent binary (the fixer session runs it).
     pub exe: PathBuf,
+    /// Where this build keeps a project's memory (`learning lessons`).
+    pub project_memory: crate::lessons::ProjectMemory,
 }
 
 fn iso(io: &dyn LearningCommandIo) -> String {
@@ -88,10 +98,11 @@ pub fn run_issue_command(
         Some("fix") => run_fix(rest, context, io),
         Some("accept") => run_accept(rest, context, io),
         Some("reject") => run_reject(rest, context, io),
+        Some("lessons") => crate::lessons::command::run_lessons(rest, context, io),
         _ => usage_error(
             io,
             "unknown issue command",
-            "issues | consolidate | show <id> | fix <id> [--background] | accept <id> [--install] | reject <id> --reason <text>",
+            "issues | consolidate | show <id> | fix <id> [--background] | accept <id> [--install] | reject <id> --reason <text> | lessons [--json]",
         ),
     }
 }

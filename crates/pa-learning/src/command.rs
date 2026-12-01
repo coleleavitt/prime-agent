@@ -102,6 +102,8 @@ pub enum LearningSubcommand {
     Fix,
     Accept,
     Reject,
+    /// The lessons pass (`crate::lessons::command`).
+    Lessons,
 }
 
 impl LearningSubcommand {
@@ -116,6 +118,7 @@ impl LearningSubcommand {
             Self::Fix => "fix",
             Self::Accept => "accept",
             Self::Reject => "reject",
+            Self::Lessons => "lessons",
         }
     }
 }

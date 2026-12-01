@@ -19,6 +19,7 @@ mod index;
 pub mod issues;
 mod js;
 mod json;
+pub mod lessons;
 mod prompt;
 mod report;
 mod store;
