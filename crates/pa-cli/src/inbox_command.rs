@@ -1,7 +1,8 @@
 //! `prime-agent inbox`: everything waiting on you, in one place — the
 //! approvals and questions open in live sessions (answerable from here),
-//! the changes Claude proposed to your skills, teammates and rules, and routine
-//! results you have not read.
+//! the changes Claude proposed to your skills, teammates and rules, routine
+//! results you have not read, and (with the `learning` feature) prime-agent's
+//! own recurring failures and the fixes waiting for your review.
 
 use std::path::Path;
 
@@ -183,10 +184,34 @@ fn list(agent_dir: &Path) -> i32 {
         }
         waiting += routines.len();
     }
+    #[cfg(feature = "learning")]
+    {
+        waiting += list_learning_issues(agent_dir);
+    }
     if waiting == 0 {
         println!("Nothing is waiting on you.");
     }
     0
+}
+
+/// prime-agent's own recurring failures (pa-learning's issue list), after
+/// the consolidation pass brought it up to date: open and escalated issues,
+/// and fixes waiting for review. The count listed.
+#[cfg(feature = "learning")]
+fn list_learning_issues(agent_dir: &Path) -> usize {
+    use pa_learning::issues::{GitAncestry, consolidate};
+    let now = pa_core::session::manager::format_iso_now();
+    if let Err(error) = consolidate(agent_dir, &now, &GitAncestry::default()) {
+        println!("(the issue list could not be brought up to date: {error})");
+    }
+    let issues = pa_learning::issues::command::awaiting_user(agent_dir);
+    if !issues.is_empty() {
+        println!("prime-agent's own recurring failures:");
+        for (id, line) in &issues {
+            println!("  {id}  {line}");
+        }
+    }
+    issues.len()
 }
 
 fn answer(id: &str, allow: bool, always: bool, text: Option<&str>) -> i32 {

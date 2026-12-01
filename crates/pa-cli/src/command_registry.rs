@@ -207,7 +207,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         "inbox [allow <id> [--always] | deny <id> | answer <id> <text>]",
         "Show everything waiting on you, and answer it",
     )
-    .description("Lists approvals and questions open in running agents, changes proposed to your skills, teammates and rules, and unread routine results."),
+    .description("Lists approvals and questions open in running agents, changes proposed to your skills, teammates and rules, unread routine results, and prime-agent's own recurring failures (open issues, and fixes waiting for review; see `learning issues`)."),
     CommandSpec::new(
         &["inbox", "allow"],
         "inbox allow <id> [--always]",
