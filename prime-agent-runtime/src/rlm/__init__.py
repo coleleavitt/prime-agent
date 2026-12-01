@@ -697,22 +697,26 @@ async def send_user_message(
 
 
 async def ask_user(questions: list[dict[str, Any]]) -> dict[str, Any]:
-    """Ask the user 1-4 multiple-choice questions (Claude Code's AskUserQuestion).
+    """Ask the user 1-4 questions: multiple-choice or free-text (schema-driven
+    clarifying questions).
 
     ``questions`` is a list of 1-4 question dicts; each is
-    ``{"question": str, "header": str, "options": [...], "multiSelect": bool}``
-    where ``options`` is 2-4 ``{"label": str, "description": str, "preview": str}``
-    choices (``description`` and ``preview`` optional; ``preview`` is multiline
-    content shown when the option is focused). The user always also gets a
-    free-text "Other" choice. Returns ``{"status", "answers", "message"}`` (and
+    ``{"question": str, "header": str, "options": [...], "multiSelect": bool}``.
+    With ``options`` (2-4 ``{"label": str, "description": str, "preview": str}``
+    choices; ``description`` and ``preview`` optional, ``preview`` multiline
+    shown when focused) it is a choice question, and the user also gets a
+    free-text "Other" row. With ``options`` omitted (or empty) it is a
+    free-text question: the user types the answer directly. Returns
+    ``{"status", "answers", "message"}`` (and
     ``"annotations"``/``"response"`` when the user added them): ``status`` is
     ``"answered"`` or ``"timed_out"``. ``answers`` maps each question's text to
-    the chosen label (multi-select labels comma-joined); ``message`` is the
-    human-readable summary to act on.
+    the chosen label or the typed text (multi-select labels comma-joined);
+    ``message`` is the human-readable summary to act on.
 
     Raises when no interactive user can answer (print mode / no client), in a
     subagent, or when the user dismisses the questions. Use it only when the
-    user has a genuine decision with at least two distinct choices; otherwise
+    user has a genuine decision (at least two distinct choices, or a
+    free-text question when only they can supply the answer); otherwise
     state your approach and continue.
     """
     if isinstance(questions, dict):

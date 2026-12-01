@@ -1,9 +1,12 @@
 //! `rlm.ask_user`: the model asks the user multiple-choice questions,
-//! Claude Code's `AskUserQuestion` (2.1.309 tool `Wee` in `chunk-dfmm12cq`).
+//! Claude Code's `AskUserQuestion` (2.1.309 tool `Wee` in `chunk-dfmm12cq`),
+//! extended with free-text questions: a question without `options` is
+//! answered by typing (the question panel's Other row).
 //!
 //! The kernel sends `user.ask` with Claude Code's input shape (1-4
-//! questions, each with a `header` chip, 2-4 `options` of `label`,
-//! `description` and an optional `preview`, and `multiSelect`); the host
+//! questions, each with a `header` chip and either 2-4 `options` of
+//! `label`, `description` and an optional `preview` (a choice, with
+//! `multiSelect`), or no `options` at all (free text); the host
 //! validates it with Claude Code's rules and messages, puts it on the
 //! session's confirmation surface as an [`QUESTION_KIND_ASK_USER`] question
 //! (the TUI's question panel, which adds the free-text "Other" answer),
@@ -27,9 +30,10 @@ use crate::kernel::shared::{HostRequestHandlers, host_handler};
 /// The host request `rlm.ask_user` sends.
 pub const ASK_USER_REQUEST: &str = "user.ask";
 
-/// Claude Code's bounds: questions per call, options per question.
+/// Claude Code's bounds: questions per call, options per question. A
+/// question with no options is a free-text question (this extension);
+/// one option is the rejected non-decision.
 const MAX_QUESTIONS: usize = 4;
-const MIN_OPTIONS: usize = 2;
 const MAX_OPTIONS: usize = 4;
 /// Claude Code's answer limits (`chunk-dfmm12cq`): `P` caps one answer
 /// string, one multi-select label and the free response; `te` caps one
@@ -42,8 +46,9 @@ const MAX_COMBINED_CHARS: usize = 48_000;
 /// The answer a question with notes but no selection records.
 const NOTES_ONLY: &str = "(notes only)";
 
-/// Claude Code's steer for a question with fewer than two options.
-const TOO_FEW_OPTIONS: &str = "This call included a question with fewer than 2 options, so it was rejected and the person never saw it. A question with a single option has no decision in it. Do not retry this call and do not invent a filler second option. Instead, state the one path you were going to offer as the approach you are taking, then continue with the task. If this call also contained questions with 2 to 4 options (each with distinct labels), you may re-ask those questions alone in a new call. Ask a question only when the person has at least two genuinely distinct choices.";
+/// Claude Code's steer for a question with a single option (a question
+/// with no options is a free-text question and is fine).
+const TOO_FEW_OPTIONS: &str = "This call included a question with a single option, so it was rejected and the person never saw it. A question with one option has no decision in it. Do not retry this call and do not invent a filler second option. Instead, state the one path you were going to offer as the approach you are taking, then continue with the task. If this call also contained questions with 2 to 4 options (each with distinct labels), you may re-ask those questions alone in a new call, or re-ask it as a free-text question (no options) when you need the person to type an answer. Ask a choice question only when the person has at least two genuinely distinct choices.";
 
 /// Claude Code's uniqueness rule.
 const NOT_UNIQUE: &str =
@@ -105,12 +110,13 @@ fn string_field(object: &Map<String, Value>, key: &str, at: &str) -> anyhow::Res
     }
 }
 
-/// Validate `rlm.ask_user`'s questions with Claude Code's rules.
+/// Validate `rlm.ask_user`'s questions with Claude Code's rules, plus the
+/// free-text extension: a question without `options` is answered by typing.
 ///
 /// # Errors
 ///
-/// The message the model reads: the field at fault, Claude Code's
-/// fewer-than-two-options steer, or its uniqueness rule.
+/// The message the model reads: the field at fault, the single-option
+/// steer, or the uniqueness rule.
 pub fn parse_questions(payload: &Value) -> anyhow::Result<Vec<UserQuestion>> {
     let Some(raw) = payload.get("questions").and_then(Value::as_array) else {
         anyhow::bail!("questions must be a list of 1-4 questions");
@@ -122,12 +128,13 @@ pub fn parse_questions(payload: &Value) -> anyhow::Result<Vec<UserQuestion>> {
         );
     }
     // The steer wins over field errors, like Claude Code's
-    // `validationErrorSteer` over the schema's issues.
+    // `validationErrorSteer` over the schema's issues: a single option has
+    // no decision in it (no options at all is a free-text question).
     if raw.iter().any(|question| {
         question
             .get("options")
             .and_then(Value::as_array)
-            .is_some_and(|options| options.len() < MIN_OPTIONS)
+            .is_some_and(|options| options.len() == 1)
     }) {
         anyhow::bail!("{TOO_FEW_OPTIONS}");
     }
@@ -142,8 +149,12 @@ pub fn parse_questions(payload: &Value) -> anyhow::Result<Vec<UserQuestion>> {
             anyhow::bail!("{at}.question must not be empty");
         }
         let header = string_field(object, "header", &at)?;
-        let Some(raw_options) = object.get("options").and_then(Value::as_array) else {
-            anyhow::bail!("{at}.options must be a list of 2-4 options");
+        // No options at all: a free-text question the user answers by
+        // typing (the panel's Other row).
+        let raw_options = match object.get("options") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(raw_options)) => raw_options.clone(),
+            Some(_) => anyhow::bail!("{at}.options must be a list of options"),
         };
         if raw_options.len() > MAX_OPTIONS {
             anyhow::bail!(
@@ -182,6 +193,11 @@ pub fn parse_questions(payload: &Value) -> anyhow::Result<Vec<UserQuestion>> {
             Some(Value::Bool(multi)) => *multi,
             Some(_) => anyhow::bail!("{at}.multiSelect must be a boolean"),
         };
+        if multi_select && options.is_empty() {
+            anyhow::bail!(
+                "{at}.multiSelect needs options (a question without options is free text)"
+            );
+        }
         questions.push(UserQuestion {
             question: text,
             header,
@@ -612,4 +628,82 @@ pub(crate) fn register_host_handlers(
             }
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn payload(questions: Value) -> Value {
+        let mut object = Map::new();
+        object.insert("questions".to_string(), questions);
+        Value::Object(object)
+    }
+
+    #[test]
+    fn a_question_without_options_is_free_text() {
+        let questions = parse_questions(&payload(json!([
+            { "question": "What should the service be called?", "header": "Name" },
+            {
+                "question": "Which database?",
+                "header": "DB",
+                "options": [
+                    { "label": "sqlite", "description": "embedded" },
+                    { "label": "postgres", "description": "server" }
+                ]
+            }
+        ])))
+        .unwrap();
+        assert!(questions[0].options.is_empty());
+        assert!(!questions[0].multi_select);
+        assert_eq!(questions[1].options.len(), 2);
+    }
+
+    #[test]
+    fn a_single_option_is_still_the_no_decision_steer() {
+        let error = parse_questions(&payload(json!([
+            { "question": "Proceed?", "header": "Go", "options": [ { "label": "yes" } ] }
+        ])))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("single option"), "{error}");
+    }
+
+    #[test]
+    fn multi_select_without_options_is_rejected() {
+        let error = parse_questions(&payload(json!([
+            { "question": "Pick?", "header": "Pick", "multiSelect": true }
+        ])))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("multiSelect needs options"), "{error}");
+    }
+
+    #[test]
+    fn an_empty_options_list_is_free_text_too() {
+        let questions = parse_questions(&payload(
+            json!([ { "question": "Path?", "header": "Path", "options": [] } ]),
+        ))
+        .unwrap();
+        assert!(questions[0].options.is_empty());
+    }
+
+    #[test]
+    fn a_typed_answer_is_admitted_for_a_text_question() {
+        let questions = parse_questions(&payload(json!([
+            { "question": "What should the service be called?", "header": "Name" }
+        ])))
+        .unwrap();
+        let answer = admit_answer(
+            &questions,
+            &json!({ "answers": { "What should the service be called?": "kestrel" } }),
+        )
+        .unwrap();
+        assert_eq!(
+            answer.answers["What should the service be called?"],
+            "kestrel"
+        );
+    }
 }

@@ -24,7 +24,8 @@ use super::confirm::{
 };
 
 /// The model's multiple-choice questions (`payload`: `{title?, questions}`
-/// in Claude Code's `AskUserQuestion` shape).
+/// in Claude Code's `AskUserQuestion` shape, extended with free-text
+/// questions: a question without `options` is answered by typing).
 pub const QUESTION_KIND_ASK_USER: &str = "ask_user";
 /// The plan approval (`payload`: `{plan, planFilePath}`); the answer is
 /// `{choice: "acceptEdits" | "default" | "keepPlanning", feedback?, plan?}`.
