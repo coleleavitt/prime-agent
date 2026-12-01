@@ -131,8 +131,7 @@ fn show(agent_dir: &Path, cwd: &Path, name: &str) -> i32 {
     if let Some(memory) = &agent.memory {
         println!("memory:      {memory}");
     }
-    if let Some(isolation) = agent.isolation {
-        let _ = isolation;
+    if agent.isolation.is_some() {
         println!("isolation:   worktree");
     }
     if let Some(mode) = &agent.permission_mode {
@@ -197,7 +196,7 @@ fn create(
     }
     frontmatter.push_str("---\n\n");
     let body = format!(
-        "You are {name}, {description}.
+        "You are the {name} teammate. Your role: {description}
 
 You stay the same teammate across sessions: sessions spawn you with
 rlm.spawn(agent=\"{name}\", name=...) and follow-ups reach you in the same

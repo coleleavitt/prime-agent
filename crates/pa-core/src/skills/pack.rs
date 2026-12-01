@@ -87,39 +87,56 @@ pub fn install(
     agent_dir: &Path,
     force: bool,
 ) -> io::Result<Vec<InstalledSkill>> {
-    let scratch = temp_dir()?;
-    let root = match source {
+    match source {
+        PackSource::Directory(path) => install_from(path, agent_dir, force),
         PackSource::Tarball(path) => {
-            let file = fs::File::open(path)
-                .map_err(|error| io::Error::other(format!("open {}: {error}", path.display())))?;
-            let decoder = flate2::read::GzDecoder::new(file);
-            let mut archive = tar::Archive::new(decoder);
-            archive
-                .unpack(&scratch)
-                .map_err(|error| io::Error::other(format!("unpack {}: {error}", path.display())))?;
-            scratch
+            let scratch = temp_dir()?;
+            let result =
+                unpack(path, &scratch).and_then(|()| install_from(&scratch, agent_dir, force));
+            let _ = fs::remove_dir_all(&scratch);
+            result
         }
-        PackSource::Directory(path) => path.clone(),
         PackSource::Git(url) => {
+            let scratch = temp_dir()?;
             let repo = scratch.join("repo");
-            let output = Command::new("git")
-                .arg("clone")
-                .arg("--depth")
-                .arg("1")
-                .arg(url)
-                .arg(&repo)
-                .output()
-                .map_err(|error| io::Error::other(format!("run git clone: {error}")))?;
-            if !output.status.success() {
-                return Err(io::Error::other(format!(
-                    "git clone {url} failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )));
-            }
-            repo
+            let result = clone(url, &repo).and_then(|()| install_from(&repo, agent_dir, force));
+            let _ = fs::remove_dir_all(&scratch);
+            result
         }
-    };
-    let found = load_skills_from_dir(&root, "user");
+    }
+}
+
+fn unpack(path: &Path, into: &Path) -> io::Result<()> {
+    let file = fs::File::open(path)
+        .map_err(|error| io::Error::other(format!("open {}: {error}", path.display())))?;
+    tar::Archive::new(flate2::read::GzDecoder::new(file))
+        .unpack(into)
+        .map_err(|error| io::Error::other(format!("unpack {}: {error}", path.display())))
+}
+
+fn clone(url: &str, into: &Path) -> io::Result<()> {
+    let output = Command::new("git")
+        .arg("clone")
+        .arg("--depth")
+        .arg("1")
+        .arg(url)
+        .arg(into)
+        .output()
+        .map_err(|error| io::Error::other(format!("run git clone: {error}")))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "git clone {url} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+}
+
+/// Install every skill under `root`. Collisions are checked before anything
+/// is copied, so a refused install leaves the skills directory unchanged.
+fn install_from(root: &Path, agent_dir: &Path, force: bool) -> io::Result<Vec<InstalledSkill>> {
+    let found = load_skills_from_dir(root, "user");
     if found.skills.is_empty() {
         return Err(io::Error::other(format!(
             "no SKILL.md found under {}",
@@ -127,18 +144,23 @@ pub fn install(
         )));
     }
     let target_root = agent_dir.join("skills");
+    if !force
+        && let Some(skill) = found
+            .skills
+            .iter()
+            .find(|skill| target_root.join(&skill.name).exists())
+    {
+        return Err(io::Error::other(format!(
+            "skill \"{}\" already exists at {} (use --force to replace it)",
+            skill.name,
+            target_root.join(&skill.name).display()
+        )));
+    }
     fs::create_dir_all(&target_root)?;
     let mut installed = Vec::new();
     for skill in &found.skills {
         let target = target_root.join(&skill.name);
         if target.exists() {
-            if !force {
-                return Err(io::Error::other(format!(
-                    "skill \"{}\" already exists at {} (use --force to replace it)",
-                    skill.name,
-                    target.display()
-                )));
-            }
             replace_dir(&skill.base_dir, &target)?;
         } else {
             copy_dir(&skill.base_dir, &target)?;
@@ -173,14 +195,20 @@ fn replace_dir(source: &Path, target: &Path) -> io::Result<()> {
     fs::rename(&staged, target)
 }
 
-/// Recursively copy a directory, preserving file modes.
+/// Recursively copy a directory, preserving file modes. Symlinks are
+/// skipped (a shared pack must not pull in files it points at), and so is
+/// a `.git` directory (a cloned repository whose root is the skill).
 fn copy_dir(source: &Path, target: &Path) -> io::Result<()> {
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
+        let kind = entry.file_type()?;
         let from = entry.path();
         let to = target.join(entry.file_name());
-        if from.is_dir() {
+        if kind.is_symlink() || entry.file_name() == ".git" {
+            continue;
+        }
+        if kind.is_dir() {
             copy_dir(&from, &to)?;
         } else {
             fs::copy(&from, &to)?;
@@ -289,6 +317,41 @@ mod tests {
                 .join("SKILL.md")
                 .is_file()
         );
+
+        fs::remove_dir_all(&source).ok();
+        fs::remove_dir_all(&agent).ok();
+    }
+
+    #[test]
+    fn a_refused_install_copies_nothing() {
+        let source = scratch("partial");
+        write_skill(&source, "partial-a");
+        write_skill(&source, "partial-b");
+        let agent = scratch("agent-partial");
+        write_skill(&agent.join("skills"), "partial-b");
+
+        let result = install(&PackSource::Directory(source.clone()), &agent, false);
+        assert!(result.is_err());
+        assert!(!agent.join("skills").join("partial-a").exists());
+
+        fs::remove_dir_all(&source).ok();
+        fs::remove_dir_all(&agent).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_in_a_pack_are_not_followed() {
+        let source = scratch("links");
+        write_skill(&source, "linked-skill");
+        let outside = source.join("outside-secret.txt");
+        fs::write(&outside, "secret\n").unwrap();
+        std::os::unix::fs::symlink(&outside, source.join("linked-skill").join("leak.txt")).unwrap();
+
+        let agent = scratch("agent-links");
+        install(&PackSource::Directory(source.clone()), &agent, false).unwrap();
+        let target = agent.join("skills").join("linked-skill");
+        assert!(target.join("SKILL.md").is_file());
+        assert!(!target.join("leak.txt").exists());
 
         fs::remove_dir_all(&source).ok();
         fs::remove_dir_all(&agent).ok();

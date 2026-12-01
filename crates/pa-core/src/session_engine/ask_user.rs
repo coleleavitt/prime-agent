@@ -46,8 +46,9 @@ const MAX_COMBINED_CHARS: usize = 48_000;
 /// The answer a question with notes but no selection records.
 const NOTES_ONLY: &str = "(notes only)";
 
-/// Claude Code's steer for a question with a single option (a question
-/// with no options is a free-text question and is fine).
+/// The steer for a question with a single option, adapted from Claude
+/// Code's fewer-than-two-options steer (a question with no options is a
+/// free-text question and is fine).
 const TOO_FEW_OPTIONS: &str = "This call included a question with a single option, so it was rejected and the person never saw it. A question with one option has no decision in it. Do not retry this call and do not invent a filler second option. Instead, state the one path you were going to offer as the approach you are taking, then continue with the task. If this call also contained questions with 2 to 4 options (each with distinct labels), you may re-ask those questions alone in a new call, or re-ask it as a free-text question (no options) when you need the person to type an answer. Ask a choice question only when the person has at least two genuinely distinct choices.";
 
 /// Claude Code's uniqueness rule.

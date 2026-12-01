@@ -224,7 +224,7 @@ async fn handle(request: &Request, state: &ServerState) -> Vec<u8> {
     let Ok(permit) = state.permits.acquire().await else {
         return respond(500, r#"{"error":"server shutting down"}"#);
     };
-    let run = run_headless(prompt, cwd.as_deref(), model, state.timeout);
+    let run = run_headless(prompt, cwd.as_deref(), model);
     let Ok(outcome) = tokio::time::timeout(state.timeout, run).await else {
         drop(permit);
         return respond(
@@ -246,29 +246,31 @@ async fn handle(request: &Request, state: &ServerState) -> Vec<u8> {
             });
             respond(200, &payload.to_string())
         }
-        Err(error) => respond(500, &format!(r#"{{"error":"{error}"}}"#)),
+        Err(error) => respond(
+            500,
+            &serde_json::json!({ "error": error.to_string() }).to_string(),
+        ),
     }
 }
 
-/// Spawn this binary as a headless run and collect its output.
+/// Spawn this binary as a headless run and collect its output. The child
+/// is killed when the future is dropped, so the caller's timeout ends the
+/// run instead of orphaning it.
 async fn run_headless(
     prompt: &str,
     cwd: Option<&Path>,
     model: Option<&str>,
-    timeout: Duration,
 ) -> anyhow::Result<(i32, String, String)> {
     let exe = std::env::current_exe()?;
     let mut command = tokio::process::Command::new(exe);
-    command.arg("-p").arg(prompt);
+    command.arg("-p").arg(prompt).kill_on_drop(true);
     if let Some(model) = model {
         command.arg("--model").arg(model);
     }
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    let output = tokio::time::timeout(timeout, command.output())
-        .await
-        .map_err(|_| anyhow::anyhow!("the headless run timed out"))??;
+    let output = command.output().await?;
     Ok((
         output.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&output.stdout).trim().to_string(),
