@@ -24,6 +24,7 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
     let mut file: Option<PathBuf> = None;
     let mut description: Option<String> = None;
     let mut show_version: Option<u32> = None;
+    let mut limit = 20usize;
     let mut positional: Vec<String> = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -67,6 +68,13 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
                 }
                 None => return usage("--description needs text"),
             },
+            "--limit" => match args.get(index + 1).and_then(|value| value.parse().ok()) {
+                Some(value) => {
+                    limit = value;
+                    index += 2;
+                }
+                None => return usage("--limit needs a number"),
+            },
             "--show" => match args
                 .get(index + 1)
                 .and_then(|value| value.trim_start_matches('v').parse().ok())
@@ -98,6 +106,7 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
             definitions_cli::print_pending_footer(agent_dir);
             exit
         }
+        "learned" => learned(agent_dir, limit),
         "show" => match rest.first() {
             Some(name) => show(agent_dir, &project_dir, name),
             None => usage("show needs a skill name"),
@@ -216,6 +225,149 @@ fn list(skills: &[Skill], query: Option<&str>, cwd: &Path) -> i32 {
             query.map_or(String::new(), |q| format!(" matching {q:?}")),
             cwd.display()
         );
+    }
+    0
+}
+
+/// One learned definition, for `skills learned`.
+struct Learned {
+    kind: &'static str,
+    name: String,
+    /// When it was last saved (frontmatter `updated_at`, else the file time).
+    at: String,
+    /// The refinement that last wrote it, when the frontmatter says.
+    refinement: Option<String>,
+    versions: usize,
+    description: String,
+}
+
+/// The frontmatter value of `key`, unquoted.
+fn frontmatter_value(text: &str, key: &str) -> Option<String> {
+    let body = text.strip_prefix("---\n")?;
+    let end = body.find("\n---")?;
+    body[..end].lines().find_map(|line| {
+        let value = line.strip_prefix(key)?.strip_prefix(':')?.trim();
+        let value = value.trim_matches('"');
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+fn modified_stamp(path: &Path) -> String {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| {
+            pa_core::session::manager::format_iso(
+                i64::try_from(since.as_millis()).unwrap_or(i64::MAX),
+            )
+        })
+        .unwrap_or_default()
+}
+
+fn learned_entry(
+    agent_dir: &Path,
+    kind: &'static str,
+    path: &Path,
+    fallback_name: &str,
+) -> Option<Learned> {
+    let text = std::fs::read_to_string(path).ok()?;
+    if frontmatter_value(&text, "created_by").as_deref() != Some("agent") {
+        return None;
+    }
+    let name = frontmatter_value(&text, "name").unwrap_or_else(|| fallback_name.to_string());
+    let definition_kind = if kind == "skill" {
+        DefinitionKind::Skill
+    } else {
+        DefinitionKind::Teammate
+    };
+    Some(Learned {
+        kind,
+        at: frontmatter_value(&text, "updated_at").unwrap_or_else(|| modified_stamp(path)),
+        refinement: frontmatter_value(&text, "refinement"),
+        versions: pa_core::definitions::history::versions(agent_dir, definition_kind, &name).len(),
+        description: frontmatter_value(&text, "description").unwrap_or_default(),
+        name,
+    })
+}
+
+/// `skills learned`: what refinement learned (skills and teammates it
+/// wrote, newest first) and what it proposed for review.
+fn learned(agent_dir: &Path, limit: usize) -> i32 {
+    let mut found: Vec<Learned> = Vec::new();
+    for entry in std::fs::read_dir(agent_dir.join("skills"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(item) = learned_entry(agent_dir, "skill", &entry.path().join("SKILL.md"), &name)
+        {
+            found.push(item);
+        }
+    }
+    for entry in std::fs::read_dir(agent_dir.join("agents"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "md") {
+            let stem = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if let Some(item) = learned_entry(agent_dir, "teammate", &path, &stem) {
+                found.push(item);
+            }
+        }
+    }
+    found.sort_by(|a, b| b.at.cmp(&a.at));
+    if found.is_empty() {
+        println!(
+            "nothing learned yet: refinement writes a skill when a session shows a reusable procedure or a correction"
+        );
+    } else {
+        println!("Learned by refinement (newest first, UTC):");
+        for item in found.iter().take(limit) {
+            let when: String = item.at.replace('T', " ").chars().take(16).collect();
+            let versions = if item.versions > 0 {
+                format!(
+                    "  {} version{}",
+                    item.versions,
+                    if item.versions == 1 { "" } else { "s" }
+                )
+            } else {
+                String::new()
+            };
+            let by = item
+                .refinement
+                .as_deref()
+                .map_or(String::new(), |refinement| format!("  [{refinement}]"));
+            println!(
+                "  {when:<16}  {:<8}  {:<36}  {}{versions}{by}",
+                item.kind,
+                item.name,
+                one_line(&item.description, 56)
+            );
+        }
+        if found.len() > limit {
+            println!("  ... {} more (--limit N)", found.len() - limit);
+        }
+    }
+    let proposals = pa_core::definitions::proposals::list(agent_dir);
+    if !proposals.is_empty() {
+        println!("\nProposed for your review ({}):", proposals.len());
+        for proposal in &proposals {
+            println!(
+                "  {:<34} {:<9} {:<28} {}",
+                proposal.id,
+                proposal.kind.as_str(),
+                proposal.name,
+                proposal.source
+            );
+        }
+        println!("  prime-agent proposals show ID / accept ID / reject ID");
     }
     0
 }
@@ -553,5 +705,41 @@ fn usage(message: &str) -> i32 {
 fn print_help() {
     if let Some(help) = crate::command_registry::format_command_help(&["skills"]) {
         println!("{help}");
+    }
+}
+
+#[cfg(test)]
+mod learned_tests {
+    use super::{frontmatter_value, learned_entry};
+
+    #[test]
+    fn frontmatter_values_are_read_unquoted() {
+        let text = "---\nname: deploys\ndescription: \"Use when: deploying\"\ncreated_by: agent\n---\n\nBody: not frontmatter\n";
+        assert_eq!(frontmatter_value(text, "name").as_deref(), Some("deploys"));
+        assert_eq!(
+            frontmatter_value(text, "description").as_deref(),
+            Some("Use when: deploying")
+        );
+        assert_eq!(frontmatter_value(text, "Body"), None);
+        assert_eq!(frontmatter_value("no frontmatter", "name"), None);
+    }
+
+    #[test]
+    fn only_definitions_refinement_wrote_are_learned() {
+        let dir = std::env::temp_dir().join(format!("pa-learned-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let learned = dir.join("learned.md");
+        std::fs::write(&learned, "---\nname: ci-reader\ndescription: Reads CI\ncreated_by: agent\nupdated_at: \"2026-12-01T01:02:03.000Z\"\nrefinement: \"refine_1\"\n---\n\nX\n").unwrap();
+        let mine = dir.join("mine.md");
+        std::fs::write(&mine, "---\nname: mine\ndescription: Mine\n---\n\nX\n").unwrap();
+        let item = learned_entry(&dir, "teammate", &learned, "fallback").unwrap();
+        assert_eq!(
+            (item.name.as_str(), item.at.as_str()),
+            ("ci-reader", "2026-12-01T01:02:03.000Z")
+        );
+        assert_eq!(item.refinement.as_deref(), Some("refine_1"));
+        assert!(learned_entry(&dir, "teammate", &mine, "mine").is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

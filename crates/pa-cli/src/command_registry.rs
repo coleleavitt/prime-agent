@@ -274,6 +274,11 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         "List skills whose name or description match",
     ),
     CommandSpec::new(
+        &["skills", "learned"],
+        "skills learned [--limit N]",
+        "List the skills and teammates refinement learned, newest first, and what it proposed",
+    ),
+    CommandSpec::new(
         &["skills", "show"],
         "skills show <name>",
         "Show one skill's state, file and what it can do",
