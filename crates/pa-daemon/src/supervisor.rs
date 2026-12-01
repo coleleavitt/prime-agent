@@ -479,6 +479,10 @@ impl Supervisor {
         // so no signal can land with the default disposition still active.
         tokio::spawn(crate::signal_drain::install(Arc::clone(&self)));
 
+        // Routines (`prime-agent routines`): once a minute, a due routine
+        // starts a `routines run-due` process.
+        crate::routines_ticker::spawn(Arc::clone(&self));
+
         // The boot reap (the operator's same-socket predecessor rule): leftover workers of a
         // dead predecessor — alive, still holding their session leases — die here, and a
         // wedged predecessor supervisor dies with them; workers on OTHER sockets are never touched.

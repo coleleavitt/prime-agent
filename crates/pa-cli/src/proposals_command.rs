@@ -53,6 +53,7 @@ fn kind_label(kind: DefinitionKind) -> &'static str {
     match kind {
         DefinitionKind::Skill => "skill",
         DefinitionKind::Teammate => "teammate",
+        DefinitionKind::Rule => "rule",
     }
 }
 

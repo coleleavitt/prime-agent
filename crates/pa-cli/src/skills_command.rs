@@ -243,6 +243,15 @@ fn show(agent_dir: &Path, cwd: &Path, name: &str) -> i32 {
     if let Some(when_to_use) = &skill.when_to_use {
         println!("when-to-use: {}", one_line(when_to_use, usize::MAX));
     }
+    if let Some(dir) = skill.file_path.parent() {
+        let labels = pack::trust_labels(dir);
+        if labels.is_empty() {
+            println!("trust:       instructions only");
+        }
+        for label in labels {
+            println!("trust:       {label}");
+        }
+    }
     0
 }
 
@@ -315,6 +324,17 @@ fn install(agent_dir: &Path, cwd: &Path, source: &str, force: bool) -> i32 {
         Ok(installed) => {
             for skill in &installed {
                 println!("{} installed to {}", skill.name, skill.dir.display());
+                if skill.trust.is_empty() {
+                    println!("  instructions only: it runs no code of its own");
+                } else {
+                    for label in &skill.trust {
+                        println!("  ! {label}");
+                    }
+                    println!(
+                        "  review it with `prime-agent skills show {}`; `skills disable {}` turns it off",
+                        skill.name, skill.name
+                    );
+                }
             }
             0
         }

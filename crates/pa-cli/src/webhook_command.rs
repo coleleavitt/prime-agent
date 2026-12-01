@@ -1,7 +1,8 @@
 //! `prime-agent webhook`: a token-gated local HTTP trigger that starts a
 //! headless session per request. `POST /hook/<token>` with
-//! `{"prompt": ..., "cwd": ..., "model": ...?}` spawns
-//! `prime-agent -p <prompt>` (this binary) and answers with the run's
+//! `{"prompt": ..., "cwd": ..., "model": ...?, "teammate": ...?}` spawns
+//! `prime-agent -p <prompt>` (this binary; as the named teammate, else the
+//! `--teammate` default — the primary teammate) and answers with the run's
 //! stdout as JSON - so scripts, cron jobs and CI can drive sessions the
 //! way a person's `prime-agent -p` does. Binds 127.0.0.1 only by default;
 //! the token lives in `<agent dir>/webhook-token` (created 0600 on first
@@ -31,6 +32,7 @@ pub(crate) fn run(args: &[String], agent_dir: &Path) -> i32 {
     let mut token_arg: Option<String> = None;
     let mut max_parallel = 2usize;
     let mut timeout_secs = 600u64;
+    let mut teammate: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -61,6 +63,13 @@ pub(crate) fn run(args: &[String], agent_dir: &Path) -> i32 {
                     index += 2;
                 }
                 _ => return usage("--max-parallel needs a positive number"),
+            },
+            "--teammate" => match args.get(index + 1) {
+                Some(value) => {
+                    teammate = Some(value.clone());
+                    index += 2;
+                }
+                None => return usage("--teammate needs a teammate name"),
             },
             "--timeout" => match args.get(index + 1).and_then(|v| v.parse().ok()) {
                 Some(value) if value > 0 => {
@@ -99,6 +108,7 @@ pub(crate) fn run(args: &[String], agent_dir: &Path) -> i32 {
         token,
         permits: Semaphore::new(max_parallel),
         timeout: Duration::from_secs(timeout_secs),
+        teammate,
     });
     let outcome = runtime.block_on(serve(&address, state));
     match outcome {
@@ -114,6 +124,8 @@ struct ServerState {
     token: String,
     permits: Semaphore,
     timeout: Duration,
+    /// The teammate a request without its own `teammate` runs as.
+    teammate: Option<String>,
 }
 
 /// One parsed HTTP request.
@@ -221,10 +233,15 @@ async fn handle(request: &Request, state: &ServerState) -> Vec<u8> {
         .get("model")
         .and_then(|v| v.as_str())
         .filter(|model| !model.trim().is_empty());
+    let teammate = body
+        .get("teammate")
+        .and_then(|v| v.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .or(state.teammate.as_deref());
     let Ok(permit) = state.permits.acquire().await else {
         return respond(500, r#"{"error":"server shutting down"}"#);
     };
-    let run = run_headless(prompt, cwd.as_deref(), model);
+    let run = run_headless(prompt, cwd.as_deref(), model, teammate);
     let Ok(outcome) = tokio::time::timeout(state.timeout, run).await else {
         drop(permit);
         return respond(
@@ -260,12 +277,16 @@ async fn run_headless(
     prompt: &str,
     cwd: Option<&Path>,
     model: Option<&str>,
+    teammate: Option<&str>,
 ) -> anyhow::Result<(i32, String, String)> {
     let exe = std::env::current_exe()?;
     let mut command = tokio::process::Command::new(exe);
     command.arg("-p").arg(prompt).kill_on_drop(true);
     if let Some(model) = model {
         command.arg("--model").arg(model);
+    }
+    if let Some(teammate) = teammate {
+        command.arg("--agent").arg(teammate);
     }
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
@@ -335,6 +356,7 @@ fn print_help() {
     println!(
         "usage: prime-agent webhook [--port N] [--bind HOST] [--token TEXT]
                               [--max-parallel N] [--timeout SECS]
+                              [--teammate NAME]
 
 A local HTTP trigger for headless sessions:
 
@@ -344,7 +366,9 @@ A local HTTP trigger for headless sessions:
 
 The token comes from <agent dir>/webhook-token (created 0600 on first
 start) or --token. Each request runs `prime-agent -p` as this binary and
-answers with the run's stdout as JSON. Binds 127.0.0.1 only unless
+answers with the run's stdout as JSON. A request's \"teammate\" runs it as
+that teammate; --teammate sets the default (a primary teammate such as one
+made with `teammates create lead --template chief-of-staff`). Binds 127.0.0.1 only unless
 --bind changes it; a non-local bind is the operator's trust decision."
     );
 }

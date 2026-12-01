@@ -17,6 +17,75 @@ pub struct InstalledSkill {
     pub name: String,
     /// The installed skill directory.
     pub dir: PathBuf,
+    /// What the skill can do beyond instructions, for the user to judge
+    /// ([`trust_labels`]).
+    pub trust: Vec<String>,
+}
+
+/// What a skill directory can do beyond being read: code that runs, tools
+/// it pre-approves. Empty for an instructions-only skill.
+#[must_use]
+pub fn trust_labels(dir: &Path) -> Vec<String> {
+    let mut labels = Vec::new();
+    let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
+    let (frontmatter, _) = crate::skills::frontmatter::parse_frontmatter(&text);
+    if let Some(tools) = frontmatter.get("allowed-tools") {
+        let tools = tools
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| tools.to_string());
+        labels.push(format!(
+            "Can run code without asking (pre-approves: {tools})"
+        ));
+    }
+    if dir.join("pyproject.toml").is_file() || dir.join("src").is_dir() {
+        labels.push("Runs its own Python code in your session's kernel".to_string());
+    }
+    let mut scripts = Vec::new();
+    collect_scripts(dir, dir, &mut scripts);
+    if !scripts.is_empty() {
+        scripts.sort();
+        scripts.truncate(5);
+        labels.push(format!("Ships scripts: {}", scripts.join(", ")));
+    }
+    if text.contains("http://") || text.contains("https://") {
+        labels.push("Mentions web addresses (may fetch from the internet)".to_string());
+    }
+    labels
+}
+
+fn collect_scripts(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_scripts(root, &path, out);
+            continue;
+        }
+        let script = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| matches!(ext, "sh" | "bash" | "py" | "js" | "ts" | "rb" | "pl"));
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt as _;
+            entry
+                .metadata()
+                .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+        };
+        #[cfg(not(unix))]
+        let executable = false;
+        if script || executable {
+            out.push(
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string(),
+            );
+        }
+    }
 }
 
 /// Where `skills install` reads skills from.
@@ -207,6 +276,7 @@ fn install_from(root: &Path, agent_dir: &Path, force: bool) -> io::Result<Vec<In
         }
         installed.push(InstalledSkill {
             name: skill.name.clone(),
+            trust: trust_labels(&target),
             dir: target,
         });
     }
@@ -268,7 +338,11 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("pa-pack-test-{name}-{unique}"));
+        let dir = std::env::temp_dir().join(format!(
+            "pa-pack-test-{name}-{}-{unique}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -393,6 +467,48 @@ mod tests {
         assert!(target.join("SKILL.md").is_file());
         assert!(!target.join("leak.txt").exists());
 
+        fs::remove_dir_all(&source).ok();
+        fs::remove_dir_all(&agent).ok();
+    }
+
+    #[test]
+    fn installs_report_what_a_skill_can_do() {
+        let source = scratch("trust");
+        write_skill(&source, "plain-skill");
+        fs::remove_file(source.join("plain-skill").join("helper.sh")).unwrap();
+        write_skill(&source, "tool-skill");
+        let tool = source.join("tool-skill");
+        let text = fs::read_to_string(tool.join("SKILL.md")).unwrap().replacen(
+            "---\n",
+            "---\nallowed-tools: Bash\n",
+            1,
+        );
+        fs::write(tool.join("SKILL.md"), text).unwrap();
+        fs::write(tool.join("run.sh"), "echo hi\n").unwrap();
+        let agent = scratch("agent-trust");
+        let installed = install(&PackSource::Directory(source.clone()), &agent, false).unwrap();
+        let labels = |name: &str| {
+            installed
+                .iter()
+                .find(|skill| skill.name == name)
+                .unwrap()
+                .trust
+                .clone()
+        };
+        assert!(labels("plain-skill").is_empty());
+        let tool_labels = labels("tool-skill");
+        assert!(
+            tool_labels
+                .iter()
+                .any(|label| label.starts_with("Can run code without asking (pre-approves: Bash)")),
+            "{tool_labels:?}"
+        );
+        assert!(
+            tool_labels
+                .iter()
+                .any(|label| label == "Ships scripts: helper.sh, run.sh"),
+            "{tool_labels:?}"
+        );
         fs::remove_dir_all(&source).ok();
         fs::remove_dir_all(&agent).ok();
     }

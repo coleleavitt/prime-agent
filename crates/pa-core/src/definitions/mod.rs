@@ -9,7 +9,9 @@
 pub mod diff;
 pub mod history;
 pub mod proposals;
+pub mod rules;
 pub mod scan;
+pub mod templates;
 
 use std::path::Path;
 
@@ -23,6 +25,8 @@ use serde_json::Value;
 pub enum DefinitionKind {
     Skill,
     Teammate,
+    /// The user's standing rules ([`rules`]).
+    Rule,
 }
 
 impl DefinitionKind {
@@ -31,6 +35,7 @@ impl DefinitionKind {
         match self {
             Self::Skill => "skill",
             Self::Teammate => "teammate",
+            Self::Rule => "rule",
         }
     }
 }

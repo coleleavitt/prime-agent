@@ -185,6 +185,7 @@ pub(crate) fn remove(
                 match kind {
                     DefinitionKind::Skill => "skills",
                     DefinitionKind::Teammate => "teammates",
+                    DefinitionKind::Rule => "user-rules",
                 }
             );
             0
@@ -201,7 +202,7 @@ pub(crate) fn print_pending_footer(agent_dir: &Path) {
     let pending = pa_core::definitions::proposals::list(agent_dir).len();
     if pending > 0 {
         println!(
-            "\n{pending} proposed change{} to your skills or teammates wait{} for review: prime-agent proposals",
+            "\n{pending} proposed change{} to your skills, teammates or rules wait{} for review: prime-agent proposals",
             if pending == 1 { "" } else { "s" },
             if pending == 1 { "s" } else { "" }
         );

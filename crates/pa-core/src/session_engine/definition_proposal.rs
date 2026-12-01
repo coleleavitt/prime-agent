@@ -95,7 +95,37 @@ fn existing_path(
                 })
                 .map(|agent| agent.path.clone())
         }
+        DefinitionKind::Rule => Some(crate::definitions::rules::path(agent_dir)),
     }
+}
+
+/// A proposed standing rule: the rules file with `rule` appended.
+///
+/// # Errors
+///
+/// The rule is refused ([`definitions::rules::refusal`]) or already there.
+pub fn resolve_rule(rule: &str, agent_dir: &Path) -> anyhow::Result<Resolved> {
+    use crate::definitions::rules;
+    if let Some(why) = rules::refusal(rule) {
+        anyhow::bail!(why);
+    }
+    let path = rules::path(agent_dir);
+    let current = std::fs::read_to_string(&path).ok();
+    let mut list = current.as_deref().map(rules::parse).unwrap_or_default();
+    if list
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(rule.trim()))
+    {
+        anyhow::bail!("the user already has that rule");
+    }
+    list.push(rule.trim().to_string());
+    Ok(Resolved {
+        kind: DefinitionKind::Rule,
+        name: rules::RULES_NAME.to_string(),
+        path,
+        current,
+        text: rules::render(&list),
+    })
 }
 
 /// Resolve a proposal: validate the name, build the whole file text.
@@ -112,6 +142,9 @@ pub fn resolve(
     cwd: &Path,
     agent_dir: &Path,
 ) -> anyhow::Result<Resolved> {
+    if kind == DefinitionKind::Rule {
+        return resolve_rule(content, agent_dir);
+    }
     if !valid_name(name) {
         anyhow::bail!(
             "`{name}` is not a valid name: lowercase letters, digits and single hyphens, at most 64 characters"
@@ -127,6 +160,7 @@ pub fn resolve(
     let path = existing.unwrap_or_else(|| match kind {
         DefinitionKind::Skill => agent_dir.join("skills").join(name).join("SKILL.md"),
         DefinitionKind::Teammate => agent_dir.join("agents").join(format!("{name}.md")),
+        DefinitionKind::Rule => crate::definitions::rules::path(agent_dir),
     });
     let text = if content.trim_start().starts_with("---") {
         let (frontmatter, _) = parse_frontmatter(content);
@@ -166,6 +200,15 @@ fn question_text(resolved: &Resolved) -> String {
             format!("Save \"{}\" as a new teammate?", resolved.name)
         }
         (DefinitionKind::Teammate, true) => format!("Update your \"{}\" teammate?", resolved.name),
+        (DefinitionKind::Rule, _) => resolved
+            .text
+            .lines()
+            .rev()
+            .find_map(|line| line.split_once(". ").map(|(_, rule)| rule.to_string()))
+            .map_or_else(
+                || "Add this rule?".to_string(),
+                |rule| format!("Add this rule? \"{rule}\""),
+            ),
     }
 }
 
@@ -250,6 +293,7 @@ pub async fn propose(
             "header": match resolved.kind {
                 DefinitionKind::Skill => "Skill",
                 DefinitionKind::Teammate => "Teammate",
+                DefinitionKind::Rule => "Rule",
             },
             "options": [
                 {
@@ -342,7 +386,8 @@ pub(crate) fn register_host_handlers(handlers: &mut HostRequestHandlers, context
                 let kind = match data.get("kind").and_then(Value::as_str) {
                     Some("skill") => DefinitionKind::Skill,
                     Some("teammate") => DefinitionKind::Teammate,
-                    _ => anyhow::bail!("kind must be \"skill\" or \"teammate\""),
+                    Some("rule") => DefinitionKind::Rule,
+                    _ => anyhow::bail!("kind must be \"skill\", \"teammate\" or \"rule\""),
                 };
                 let text = |key: &str| data.get(key).and_then(Value::as_str);
                 let name = text("name").unwrap_or_default();

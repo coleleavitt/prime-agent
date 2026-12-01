@@ -15,7 +15,7 @@ use pa_core::agents::{
     discover_agents,
     memory_request,
 };
-use pa_core::definitions::DefinitionKind;
+use pa_core::definitions::{DefinitionKind, templates};
 
 use crate::definitions_cli;
 
@@ -26,6 +26,7 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
     let mut description: Option<String> = None;
     let mut model: Option<String> = None;
     let mut memory: Option<String> = None;
+    let mut template: Option<String> = None;
     let mut file: Option<PathBuf> = None;
     let mut show_version: Option<u32> = None;
     let mut positional: Vec<String> = Vec::new();
@@ -64,6 +65,17 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
                 }
                 None => return usage("--file needs a path"),
             },
+            "--template" => match args.get(index + 1) {
+                Some(value) => {
+                    template = Some(value.clone());
+                    index += 2;
+                }
+                None => {
+                    return usage(
+                        "--template needs a template id (prime-agent teammates templates)",
+                    );
+                }
+            },
             "--show" => match args
                 .get(index + 1)
                 .and_then(|value| value.trim_start_matches('v').parse().ok())
@@ -94,17 +106,36 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
             None => usage("show needs an agent name"),
         },
         "create" => match rest.first() {
-            Some(name) => create(
-                agent_dir,
-                cwd,
-                name,
-                project,
-                description.as_deref(),
-                model.as_deref(),
-                memory.as_deref(),
-            ),
+            Some(name) => {
+                let template = match template.as_deref().map(|id| (id, templates::find(id))) {
+                    Some((id, None)) => {
+                        return usage(&format!(
+                            "no template {id:?} (prime-agent teammates templates)"
+                        ));
+                    }
+                    Some((_, Some(template))) => Some(template),
+                    None => None,
+                };
+                create(
+                    agent_dir,
+                    cwd,
+                    name,
+                    project,
+                    description.as_deref().or(template.map(|t| t.description)),
+                    model.as_deref(),
+                    memory.as_deref().or(template.and_then(|t| t.memory)),
+                    template.map(|t| t.instructions),
+                )
+            }
             None => usage("create needs an agent name"),
         },
+        "templates" => {
+            for template in templates::TEMPLATES {
+                println!("{:<16} {}", template.id, template.description);
+            }
+            println!("\nprime-agent teammates create NAME --template ID");
+            0
+        }
         "edit" => match rest.first() {
             Some(name) => edit(agent_dir, cwd, name, file.as_deref()),
             None => usage("edit needs a teammate name"),
@@ -334,6 +365,7 @@ fn create(
     description: Option<&str>,
     model: Option<&str>,
     memory: Option<&str>,
+    instructions: Option<&str>,
 ) -> i32 {
     use std::fmt::Write as _;
     if !valid_name(name) {
@@ -365,7 +397,10 @@ fn create(
         return 1;
     }
     let description = description.unwrap_or("A persistent teammate; say when to use it");
-    let mut frontmatter = format!("---\nname: {name}\ndescription: {description}\n");
+    let mut frontmatter = format!(
+        "---\nname: {name}\ndescription: {}\n",
+        serde_json::Value::String(description.to_string())
+    );
     if let Some(model) = model {
         let _ = writeln!(frontmatter, "model: {model}");
     }
@@ -373,12 +408,17 @@ fn create(
         let _ = writeln!(frontmatter, "memory: {memory}");
     }
     frontmatter.push_str("---\n\n");
-    let body = format!(
-        "You are the {name} teammate. Your role: {description}
+    let body = instructions.map_or_else(
+        || {
+            format!(
+                "You are the {name} teammate. Your role: {description}
 
 You stay the same teammate across sessions: sessions spawn you with
 rlm.spawn(agent=\"{name}\", name=...) and follow-ups reach you in the same
 context. Do the work you are given and report what you found."
+            )
+        },
+        |instructions| format!("{instructions}\n"),
     );
     let file = format!("{frontmatter}{body}");
     let exit = definitions_cli::save_and_report(
@@ -435,6 +475,9 @@ fn print_help() {
   list [QUERY]              the teammates this directory's sessions can spawn
   show NAME                 one teammate's definition and instructions
   create NAME               scaffold a teammate definition file
+                            (--template ID starts from a template)
+  templates                 the templates: researcher, reviewer, triager,
+                            writer, chief-of-staff
   edit NAME                 edit a teammate in $EDITOR, or replace it with --file
   rm NAME                   remove a teammate (kept in the history's trash)
   history NAME [--show N]   the teammate's saved versions, or one version's text

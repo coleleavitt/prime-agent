@@ -79,6 +79,7 @@ pub mod prune;
 pub mod recipe;
 pub mod refinement;
 pub mod resources;
+pub mod routines;
 pub mod session;
 pub mod session_engine;
 pub mod settings;

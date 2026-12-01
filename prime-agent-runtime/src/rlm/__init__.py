@@ -758,6 +758,17 @@ async def propose_skill(
     return await _propose("skill", name, content, description, reason)
 
 
+async def propose_rule(rule: str, reason: str | None = None) -> dict[str, Any]:
+    """Propose a standing rule: one line saying what you must not do or when to ask.
+
+    The user approves it before it is added to the rules every session loads
+    (``prime-agent user-rules``). A rule cannot let you pay, delete, sign or
+    agree to anything without asking. Returns ``{"status": "saved" |
+    "declined" | "pending", "message": str}``.
+    """
+    return await _propose("rule", "standing-rules", rule, None, reason)
+
+
 async def propose_teammate(
     name: str, instructions: str, description: str | None = None, reason: str | None = None
 ) -> dict[str, Any]:
@@ -1451,6 +1462,9 @@ class _RLMNamespace:
     ) -> dict[str, Any]:
         return await propose_teammate(name, instructions, description, reason)
 
+    async def propose_rule(self, rule: str, reason: str | None = None) -> dict[str, Any]:
+        return await propose_rule(rule, reason)
+
     async def enter_plan_mode(self) -> dict[str, Any]:
         return await enter_plan_mode()
 
@@ -1607,6 +1621,7 @@ __all__ = [
     "WebSearchResult",
     "active_bash_commands",
     "ask_user",
+    "propose_rule",
     "propose_skill",
     "propose_teammate",
     "bash",

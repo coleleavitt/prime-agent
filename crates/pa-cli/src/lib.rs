@@ -35,6 +35,7 @@ pub(crate) mod factory_command;
 pub(crate) mod file_processor;
 pub(crate) mod global_flags;
 pub(crate) mod hook_command;
+pub(crate) mod inbox_command;
 pub(crate) mod incident;
 pub(crate) mod initial_message;
 pub(crate) mod installer_update;
@@ -56,6 +57,7 @@ pub(crate) mod prune_command;
 pub(crate) mod public_command;
 pub(crate) mod recipe_command;
 pub(crate) mod resume_selector;
+pub(crate) mod routines_command;
 #[cfg(feature = "rules")]
 pub(crate) mod rules_command;
 pub(crate) mod self_update;
@@ -67,6 +69,7 @@ pub(crate) mod tailscale;
 pub(crate) mod teammates_command;
 pub(crate) mod telemetry_notice;
 pub(crate) mod traces_login;
+pub(crate) mod user_rules_command;
 pub(crate) mod webhook_command;
 pub(crate) mod workspace_trust_gate;
 pub(crate) mod worktree_launch;
@@ -176,6 +179,32 @@ fn main_impl(args: &[String], runtime: &dyn mode::Runtime) -> Result<i32, String
         crate::config::require_agent_dir()?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         return Ok(crate::teammates_command::run(
+            &args,
+            &crate::config::get_agent_dir(),
+            &cwd,
+        ));
+    }
+
+    if args.first().map(String::as_str) == Some("user-rules") {
+        crate::config::require_agent_dir()?;
+        return Ok(crate::user_rules_command::run(
+            &args,
+            &crate::config::get_agent_dir(),
+        ));
+    }
+
+    if args.first().map(String::as_str) == Some("inbox") {
+        crate::config::require_agent_dir()?;
+        return Ok(crate::inbox_command::run(
+            &args,
+            &crate::config::get_agent_dir(),
+        ));
+    }
+
+    if args.first().map(String::as_str) == Some("routines") {
+        crate::config::require_agent_dir()?;
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        return Ok(crate::routines_command::run(
             &args,
             &crate::config::get_agent_dir(),
             &cwd,
