@@ -121,13 +121,7 @@ fn usage(message: &str) -> i32 {
 }
 
 fn print_help() {
-    println!(
-        "usage: prime-agent user-rules [list | add TEXT | rm N | history [--show N] | rollback [VERSION]]
-
-Your standing rules: what Claude must not do and when to ask, loaded into
-every session from <agent dir>/{}. Claude proposes rules with
-rlm.propose_rule (you approve each one); safety checks come first, and no
-rule lets Claude pay, delete, sign or agree without asking.",
-        rules::RULES_FILE
-    );
+    if let Some(help) = crate::command_registry::format_command_help(&["user-rules"]) {
+        println!("{help}");
+    }
 }

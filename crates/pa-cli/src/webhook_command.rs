@@ -353,22 +353,7 @@ fn usage(message: &str) -> i32 {
 }
 
 fn print_help() {
-    println!(
-        "usage: prime-agent webhook [--port N] [--bind HOST] [--token TEXT]
-                              [--max-parallel N] [--timeout SECS]
-                              [--teammate NAME]
-
-A local HTTP trigger for headless sessions:
-
-  curl -X POST http://127.0.0.1:{DEFAULT_PORT}/hook/<token> \
-       -H 'Content-Type: application/json' \
-       -d '{{\"prompt\": \"summarize the repo\", \"cwd\": \"/path\", \"model\": \"...\"}}'
-
-The token comes from <agent dir>/webhook-token (created 0600 on first
-start) or --token. Each request runs `prime-agent -p` as this binary and
-answers with the run's stdout as JSON. A request's \"teammate\" runs it as
-that teammate; --teammate sets the default (a primary teammate such as one
-made with `teammates create lead --template chief-of-staff`). Binds 127.0.0.1 only unless
---bind changes it; a non-local bind is the operator's trust decision."
-    );
+    if let Some(help) = crate::command_registry::format_command_help(&["webhook"]) {
+        println!("{help}");
+    }
 }

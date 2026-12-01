@@ -476,31 +476,7 @@ fn usage(message: &str) -> i32 {
 }
 
 fn print_help() {
-    println!(
-        "usage: prime-agent routines <command> [args]
-
-  list                        the routines, their next run and unread results
-  add NAME --cron EXPR --prompt TEXT
-                              a prompt that runs on a schedule (local time)
-      [--teammate NAME]       run it as a teammate
-      [--cwd DIR]             where it runs (default: here)
-      [--only-if-found]       keep a result only when it found something
-      [--notify]              raise a desktop notification with the result
-      [--quiet-hours]         skip runs during the quiet hours
-  brief [--at HH:MM]          the morning brief: what needs you today, sent
-                              when the quiet hours end (default 08:00)
-  checkin [--every-hours N]   check-ins: only what cannot wait (default every
-                              2 hours, never during the quiet hours)
-  quiet-hours [HH:MM-HH:MM|off]  show or set the quiet hours
-  pause NAME / resume NAME / rm NAME
-  run NAME                    run it now and print the result
-  log NAME [--all]            read its unread results (or the latest)
-  run-due                     run what is due (the daemon does this every
-                              minute; use it from a system timer otherwise)
-
-Each run is a fresh `prime-agent -p` session; results are kept in
-<agent dir>/routines/NAME. A schedule may not run more often than every 5
-minutes, a missed run fires once, and a routine whose results nobody reads
-for a week pauses itself."
-    );
+    if let Some(help) = crate::command_registry::format_command_help(&["routines"]) {
+        println!("{help}");
+    }
 }

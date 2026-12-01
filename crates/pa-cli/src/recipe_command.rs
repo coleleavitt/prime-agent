@@ -137,19 +137,7 @@ fn usage(message: &str) -> i32 {
 }
 
 fn print_help() {
-    println!(
-        "usage: prime-agent recipe <show|validate|build|launch|run> [args]
-
-  show                       the recipe this directory's project carries
-  validate                   parse the recipe and report problems
-  build                      run the build step (after checking secrets)
-  launch                     run the idempotent launch step
-  run                        build, then launch
-  --project DIR              the project to read (default: the cwd)
-
-A recipe is a recipe.toml at the project root: [build] script, [launch]
-script with an optional check that reports the environment already up, and
-[secrets] env listing environment variables the scripts need (values are
-never stored)."
-    );
+    if let Some(help) = crate::command_registry::format_command_help(&["recipe"]) {
+        println!("{help}");
+    }
 }

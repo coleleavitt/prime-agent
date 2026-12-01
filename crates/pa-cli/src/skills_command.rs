@@ -551,34 +551,7 @@ fn usage(message: &str) -> i32 {
 }
 
 fn print_help() {
-    println!(
-        "usage: prime-agent skills <command> [args]
-
-  list [QUERY]              the skills this directory's sessions see
-  search QUERY              skills whose name or description match
-  show NAME                 one skill's state and file
-  enable NAME               show the skill again
-  disable NAME              hide the skill from sessions (kept on disk)
-  new NAME                  create a skill (--description, --file, --project)
-  edit NAME                 edit a skill in $EDITOR, or replace it with --file
-  rm NAME                   remove a skill (kept in the history's trash)
-  history NAME [--show N]   the skill's saved versions, or one version's text
-  rollback NAME [VERSION]   restore a version (the previous one by default)
-  export NAME [--out FILE]  write the skill as a shareable tarball
-  install SOURCE [--force]  install skills from a tarball, git URL, or
-                            directory into the user skills
-  --project DIR             scope enable/disable to a project; new creates
-                            the skill in DIR's .prime/agent/skills
-  --note TEXT               why, kept with the registry entry
-  --description TEXT        the new skill's description (when to load it)
-  --file PATH               text to save: a whole SKILL.md, or a body
-  --out FILE                where export writes (default NAME.skill.tgz)
-  --force                   replace an installed skill that already exists
-
-Every save is scanned (secrets, invisible characters and instruction
-overrides block it; risky commands warn) and kept as a version under
-<agent dir>/definition-history. Changes proposed by Claude wait in
-`prime-agent proposals`. The registry lives at
-<agent dir>/skill-registry.json."
-    );
+    if let Some(help) = crate::command_registry::format_command_help(&["skills"]) {
+        println!("{help}");
+    }
 }

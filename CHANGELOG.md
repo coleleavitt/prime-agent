@@ -3,6 +3,19 @@
 Release notes for Prime Agent. Historical TypeScript release notes are
 recorded in the [TypeScript changelog](https://github.com/PrimeIntellect-ai/prime-agent/blob/v0.9.8/packages/coding-agent/CHANGELOG.md).
 
+## [Unreleased]
+
+- Skills: `prime-agent skills list|search|show|enable|disable` hides a skill from sessions (globally or per project, with a note) without deleting it; `skills new|edit|rm|history|rollback` edits skills with every saved text kept as a version; `skills export|install` shares skills as tarballs, git URLs or directories. Every save and install is scanned: secrets, invisible characters and instruction overrides block it, risky commands warn, and an install reports what each skill can do (pre-approved tools, its own code, shipped scripts).
+- Teammates: `prime-agent teammates list|show|create|edit|rm|history|rollback|reset|templates` manages named agents (Claude Code agent definitions) that any session spawns with `rlm.spawn(agent=NAME)`. `create --template` starts from researcher, reviewer, triager, writer or chief-of-staff; `reset` clears a teammate's own memory.
+- Proposals: the model proposes skills, teammates and standing rules with `rlm.propose_skill`, `rlm.propose_teammate` and `rlm.propose_rule`; the user sees the whole text or the diff on the question panel before anything is saved. With no one to ask, or when a refinement learns something about a skill or teammate the user wrote, the change waits in `prime-agent proposals` (14-day expiry).
+- Skill learning: refinement creates and revises its own skills directly (with version history), proposes changes to the user's skills, and creates and improves teammates through a new `teammate` kind that takes over the old `subagent` specs nothing could spawn.
+- Standing rules: `prime-agent user-rules` keeps one-line rules (what Claude must not do and when to ask) that every session loads; the model names the rule it acts under. A rule that would let it pay, delete, sign or agree without asking is refused.
+- Routines: `prime-agent routines` runs prompts on a schedule as fresh sessions, optionally as a teammate, and keeps their results; `routines brief` and `routines checkin` add a morning brief and check-ins that respect quiet hours and report only what needs the user. The background service starts due runs once a minute.
+- Inbox: `prime-agent inbox` lists everything waiting on the user (approvals and questions in running agents, proposals, unread routine results) and answers approvals and questions from the command line.
+- `prime-agent recipe` builds and launches a project from its `recipe.toml` (build and launch steps, secret references by name only); `prime-agent webhook` serves a token-gated local HTTP trigger that runs a headless session per request, optionally as a teammate.
+- `rlm.ask_user` accepts a question with no options: the user types the answer.
+- The brain keeps every version of a memory in a chain and `brain.get` shows its lineage; a refinement's learned-skill writes appear in the refinement history.
+
 ## [0.10.3] - 2026-11-11
 
 - Concurrent OAuth credential lookups now keep the refresh flight reserved until the refreshed credential is committed and reloaded, preventing a second lookup from reusing the expired refresh token between fetch and persistence.

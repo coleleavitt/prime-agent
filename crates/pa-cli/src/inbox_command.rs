@@ -283,16 +283,7 @@ fn answer(id: &str, allow: bool, always: bool, text: Option<&str>) -> i32 {
 }
 
 fn print_help() {
-    println!(
-        "usage: prime-agent inbox [allow ID [--always] | deny ID | answer ID TEXT]
-
-  (no arguments)        everything waiting on you: approvals and questions
-                        in live sessions, proposed changes to your skills,
-                        teammates and rules, unread routine results
-  allow ID [--always]   allow a session's pending action (--always also
-                        remembers the rule it offers)
-  deny ID               refuse it (or dismiss a question)
-  answer ID TEXT        answer a session's question with an option label
-                        or your own text"
-    );
+    if let Some(help) = crate::command_registry::format_command_help(&["inbox"]) {
+        println!("{help}");
+    }
 }

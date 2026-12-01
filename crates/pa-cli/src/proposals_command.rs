@@ -127,17 +127,7 @@ fn usage(message: &str) -> i32 {
 }
 
 fn print_help() {
-    println!(
-        "usage: prime-agent proposals [list|show|accept|reject] [ID] [--force]
-
-  list                      the changes waiting for your answer
-  show ID                   one proposal: why, and the change as a diff
-  accept ID [--force]       save it (scanned, kept as a version); --force
-                            replaces a file that changed since
-  reject ID                 drop it; nothing changes
-
-Claude proposes changes to the skills and teammates you own (from a
-session, or when a refinement learns something) instead of editing them.
-A proposal waits 14 days, then expires."
-    );
+    if let Some(help) = crate::command_registry::format_command_help(&["proposals"]) {
+        println!("{help}");
+    }
 }

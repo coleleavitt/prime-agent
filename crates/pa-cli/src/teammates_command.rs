@@ -469,31 +469,7 @@ fn usage(message: &str) -> i32 {
 }
 
 fn print_help() {
-    println!(
-        "usage: prime-agent teammates <command> [args]
-
-  list [QUERY]              the teammates this directory's sessions can spawn
-  show NAME                 one teammate's definition and instructions
-  create NAME               scaffold a teammate definition file
-                            (--template ID starts from a template)
-  templates                 the templates: researcher, reviewer, triager,
-                            writer, chief-of-staff
-  edit NAME                 edit a teammate in $EDITOR, or replace it with --file
-  rm NAME                   remove a teammate (kept in the history's trash)
-  history NAME [--show N]   the teammate's saved versions, or one version's text
-  rollback NAME [VERSION]   restore a version (the previous one by default)
-  reset NAME                clear the teammate's own memory (kept in the trash)
-  --project                 create in .prime/agents of this project
-  --description TEXT        the listing line (when to use the teammate)
-  --model SELECTOR          a model the teammate always runs on
-  --memory SCOPE            persistent memory: user, project or local
-  --file PATH               the whole definition file to save
-
-Definitions are Markdown files with frontmatter (Claude Code's
-agents shape): user scope lives in <agent dir>/agents, project scope in
-.prime/agents or .claude/agents. A teammate spawned with
-rlm.spawn(agent=NAME) runs its instructions and keeps its own memory.
-Every save is scanned and kept as a version; changes Claude proposes wait
-in `prime-agent proposals`."
-    );
+    if let Some(help) = crate::command_registry::format_command_help(&["teammates"]) {
+        println!("{help}");
+    }
 }

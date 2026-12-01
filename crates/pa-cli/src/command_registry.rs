@@ -106,6 +106,9 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         &["schedule"],
         "schedule <list|add|cancel>",
         "Manage prompts that run later or on a recurring schedule",
+    )
+    .description(
+        "A scheduled prompt is sent to an agent that is already running. To run a prompt as a fresh session and keep its results, use `routines`.",
     ),
     CommandSpec::new(
         &["schedule", "list"],
@@ -124,6 +127,341 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         "schedule cancel <job-id>",
         "Cancel a scheduled prompt",
     ),
+    CommandSpec::new(
+        &["routines"],
+        "routines <command> [args]",
+        "Run prompts on a schedule as fresh sessions and keep their results",
+    )
+    .description("Each run is a fresh headless session (optionally as a teammate); results are kept in <agent dir>/routines/NAME and listed in `inbox` until read. A schedule may not run more often than every 5 minutes, a missed run fires once, and a routine whose results nobody reads for a week pauses itself. The background service starts due runs once a minute. To send a prompt to an agent that is already running, use `schedule`.")
+    .examples(&[
+        "routines brief",
+        "routines checkin --every-hours 3",
+        "routines add standup --cron \"0 9 * * 1-5\" --prompt \"Summarize yesterday's commits\" --teammate writer",
+    ]),
+    CommandSpec::new(
+        &["routines", "list"],
+        "routines list",
+        "List routines, their next run and unread results",
+    ),
+    CommandSpec::new(
+        &["routines", "add"],
+        "routines add <name> --cron <expr> --prompt <text> [options]",
+        "Add a routine",
+    )
+    .options(&[
+        "--teammate <name>  Run it as a teammate",
+        "--cwd <dir>        Where it runs (default: here)",
+        "--only-if-found    Keep a result only when it found something",
+        "--notify           Raise a desktop notification with the result",
+        "--quiet-hours      Skip runs during the quiet hours",
+    ]),
+    CommandSpec::new(
+        &["routines", "brief"],
+        "routines brief [--at HH:MM]",
+        "Add the morning brief: what needs you today, when the quiet hours end",
+    ),
+    CommandSpec::new(
+        &["routines", "checkin"],
+        "routines checkin [--every-hours N]",
+        "Add check-ins: only what cannot wait, never during the quiet hours",
+    ),
+    CommandSpec::new(
+        &["routines", "quiet-hours"],
+        "routines quiet-hours [HH:MM-HH:MM|off]",
+        "Show or set the quiet hours",
+    ),
+    CommandSpec::new(
+        &["routines", "pause"],
+        "routines pause <name>",
+        "Pause a routine",
+    ),
+    CommandSpec::new(
+        &["routines", "resume"],
+        "routines resume <name>",
+        "Resume a paused routine",
+    ),
+    CommandSpec::new(
+        &["routines", "rm"],
+        "routines rm <name>",
+        "Remove a routine (its past results stay)",
+    ),
+    CommandSpec::new(
+        &["routines", "run"],
+        "routines run <name>",
+        "Run a routine now and print the result",
+    ),
+    CommandSpec::new(
+        &["routines", "log"],
+        "routines log <name> [--all]",
+        "Read a routine's unread results (or the latest)",
+    ),
+    CommandSpec::new(
+        &["routines", "run-due"],
+        "routines run-due",
+        "Run what is due now (for a system timer when the background service is off)",
+    ),
+    CommandSpec::new(
+        &["inbox"],
+        "inbox [allow <id> [--always] | deny <id> | answer <id> <text>]",
+        "Show everything waiting on you, and answer it",
+    )
+    .description("Lists approvals and questions open in running agents, changes proposed to your skills, teammates and rules, and unread routine results."),
+    CommandSpec::new(
+        &["inbox", "allow"],
+        "inbox allow <id> [--always]",
+        "Allow an agent's pending action (--always also remembers the rule it offers)",
+    ),
+    CommandSpec::new(
+        &["inbox", "deny"],
+        "inbox deny <id>",
+        "Refuse an agent's pending action, or dismiss its question",
+    ),
+    CommandSpec::new(
+        &["inbox", "answer"],
+        "inbox answer <id> <text>",
+        "Answer an agent's question with an option label or your own text",
+    ),
+    CommandSpec::new(
+        &["proposals"],
+        "proposals [list|show|accept|reject] [id] [--force]",
+        "Review changes Claude proposed to your skills, teammates and rules",
+    )
+    .description("Claude proposes changes to what you own (from a session, or when a refinement learns something) instead of editing it. A proposal waits 14 days, then expires."),
+    CommandSpec::new(
+        &["proposals", "list"],
+        "proposals list",
+        "List the proposals waiting for your answer",
+    ),
+    CommandSpec::new(
+        &["proposals", "show"],
+        "proposals show <id>",
+        "Show one proposal: why, and the change as a diff",
+    ),
+    CommandSpec::new(
+        &["proposals", "accept"],
+        "proposals accept <id> [--force]",
+        "Save a proposal (scanned, kept as a version); --force replaces a file that changed since",
+    ),
+    CommandSpec::new(
+        &["proposals", "reject"],
+        "proposals reject <id>",
+        "Drop a proposal; nothing changes",
+    ),
+    CommandSpec::new(
+        &["skills"],
+        "skills <command> [args]",
+        "Manage, edit, share and install skills",
+    )
+    .description("Every save is scanned (secrets, invisible characters and instruction overrides block it; risky commands warn) and kept as a version under <agent dir>/definition-history. A disabled skill stays on disk and out of sessions; a removed one moves to the history's trash. The enable/disable registry is <agent dir>/skill-registry.json.")
+    .options(&[
+        "--project <dir>       Scope enable/disable to a project; `new` creates the skill in <dir>/.prime/agent/skills",
+        "--note <text>         Why, kept with the registry entry",
+        "--description <text>  A new skill's description (when to load it)",
+        "--file <path>         Text to save: a whole SKILL.md, or a body",
+        "--out <file>          Where export writes (default NAME.skill.tgz)",
+        "--force               Replace an installed skill that already exists",
+    ]),
+    CommandSpec::new(
+        &["skills", "list"],
+        "skills list [query]",
+        "List the skills this directory's sessions see",
+    ),
+    CommandSpec::new(
+        &["skills", "search"],
+        "skills search <query>",
+        "List skills whose name or description match",
+    ),
+    CommandSpec::new(
+        &["skills", "show"],
+        "skills show <name>",
+        "Show one skill's state, file and what it can do",
+    ),
+    CommandSpec::new(
+        &["skills", "enable"],
+        "skills enable <name> [--project <dir>]",
+        "Show a skill to sessions again",
+    ),
+    CommandSpec::new(
+        &["skills", "disable"],
+        "skills disable <name> [--project <dir>] [--note <text>]",
+        "Hide a skill from sessions (kept on disk)",
+    ),
+    CommandSpec::new(
+        &["skills", "new"],
+        "skills new <name> [--description <text>] [--file <path>] [--project <dir>]",
+        "Create a skill",
+    ),
+    CommandSpec::new(
+        &["skills", "edit"],
+        "skills edit <name> [--file <path>]",
+        "Edit a skill in $EDITOR, or replace it with --file",
+    ),
+    CommandSpec::new(
+        &["skills", "rm"],
+        "skills rm <name>",
+        "Remove a skill (kept in the history's trash)",
+    ),
+    CommandSpec::new(
+        &["skills", "history"],
+        "skills history <name> [--show N]",
+        "List a skill's saved versions, or print one",
+    ),
+    CommandSpec::new(
+        &["skills", "rollback"],
+        "skills rollback <name> [version]",
+        "Restore a version (the previous one by default)",
+    ),
+    CommandSpec::new(
+        &["skills", "export"],
+        "skills export <name> [--out <file>]",
+        "Write a skill as a shareable tarball",
+    ),
+    CommandSpec::new(
+        &["skills", "install"],
+        "skills install <tarball|git-url|dir> [--force]",
+        "Install skills, after a safety scan, and report what they can do",
+    ),
+    CommandSpec::new(
+        &["teammates"],
+        "teammates <command> [args]",
+        "Manage teammates: named agents any session spawns by name",
+    )
+    .description("A teammate is a Markdown agent definition (Claude Code's agents format): user scope in <agent dir>/agents, project scope in .prime/agents or .claude/agents. Sessions run one with rlm.spawn(agent=NAME); it keeps its own memory. Every save is scanned and kept as a version; changes Claude proposes wait in `proposals`.")
+    .options(&[
+        "--project              Create in this project's .prime/agents",
+        "--template <id>        Start from a template (see `teammates templates`)",
+        "--description <text>   The listing line: when to use the teammate",
+        "--model <selector>     A model the teammate always runs on",
+        "--memory <scope>       Persistent memory: user, project or local",
+        "--file <path>          The whole definition file to save",
+    ])
+    .examples(&[
+        "teammates create lead --template chief-of-staff",
+    ]),
+    CommandSpec::new(
+        &["teammates", "list"],
+        "teammates list [query]",
+        "List the teammates this directory's sessions can spawn",
+    ),
+    CommandSpec::new(
+        &["teammates", "show"],
+        "teammates show <name>",
+        "Show one teammate's definition and instructions",
+    ),
+    CommandSpec::new(
+        &["teammates", "create"],
+        "teammates create <name> [--template <id>] [options]",
+        "Create a teammate",
+    ),
+    CommandSpec::new(
+        &["teammates", "templates"],
+        "teammates templates",
+        "List the templates: researcher, reviewer, triager, writer, chief-of-staff",
+    ),
+    CommandSpec::new(
+        &["teammates", "edit"],
+        "teammates edit <name> [--file <path>]",
+        "Edit a teammate in $EDITOR, or replace it with --file",
+    ),
+    CommandSpec::new(
+        &["teammates", "rm"],
+        "teammates rm <name>",
+        "Remove a teammate (kept in the history's trash)",
+    ),
+    CommandSpec::new(
+        &["teammates", "history"],
+        "teammates history <name> [--show N]",
+        "List a teammate's saved versions, or print one",
+    ),
+    CommandSpec::new(
+        &["teammates", "rollback"],
+        "teammates rollback <name> [version]",
+        "Restore a version (the previous one by default)",
+    ),
+    CommandSpec::new(
+        &["teammates", "reset"],
+        "teammates reset <name>",
+        "Clear the teammate's own memory (kept in the trash)",
+    ),
+    CommandSpec::new(
+        &["user-rules"],
+        "user-rules [list|add|rm|history|rollback] [args]",
+        "Manage your standing rules: what Claude must not do and when to ask",
+    )
+    .description("Rules load into every session from <agent dir>/rules/standing-rules.md. Claude proposes rules with rlm.propose_rule, and you approve each one. Safety checks come first, and no rule can let Claude pay, delete, sign or agree without asking."),
+    CommandSpec::new(
+        &["user-rules", "list"],
+        "user-rules list",
+        "List your standing rules",
+    ),
+    CommandSpec::new(
+        &["user-rules", "add"],
+        "user-rules add <text>",
+        "Add a rule",
+    ),
+    CommandSpec::new(
+        &["user-rules", "rm"],
+        "user-rules rm <number>",
+        "Remove a rule",
+    ),
+    CommandSpec::new(
+        &["user-rules", "history"],
+        "user-rules history [--show N]",
+        "List the rules file's saved versions, or print one",
+    ),
+    CommandSpec::new(
+        &["user-rules", "rollback"],
+        "user-rules rollback [version]",
+        "Restore a version (the previous one by default)",
+    ),
+    CommandSpec::new(
+        &["recipe"],
+        "recipe <show|validate|build|launch|run> [--project <dir>]",
+        "Build and launch a project from its recipe.toml",
+    )
+    .description("A recipe.toml at the project root holds a [build] script, a [launch] script with an optional check that says the environment is already up, and [secrets] env: the environment variables the scripts need (values are never stored)."),
+    CommandSpec::new(
+        &["recipe", "show"],
+        "recipe show",
+        "Show the project's recipe",
+    ),
+    CommandSpec::new(
+        &["recipe", "validate"],
+        "recipe validate",
+        "Parse the recipe and report problems",
+    ),
+    CommandSpec::new(
+        &["recipe", "build"],
+        "recipe build",
+        "Run the build step (after checking secrets)",
+    ),
+    CommandSpec::new(
+        &["recipe", "launch"],
+        "recipe launch",
+        "Run the launch step, unless its check says it is already up",
+    ),
+    CommandSpec::new(
+        &["recipe", "run"],
+        "recipe run",
+        "Build, then launch",
+    ),
+    CommandSpec::new(
+        &["webhook"],
+        "webhook [options]",
+        "Serve a local HTTP trigger that runs a headless session per request",
+    )
+    .description("POST /hook/<token> with {\"prompt\", \"cwd\"?, \"model\"?, \"teammate\"?} runs `prime-agent -p` and answers with its output as JSON. The token is in <agent dir>/webhook-token (created 0600) unless --token is given. It binds 127.0.0.1 unless --bind changes it.")
+    .options(&[
+        "--port <n>           Port (default 7901)",
+        "--bind <host>        Address to bind (default 127.0.0.1)",
+        "--token <text>       The token (default: <agent dir>/webhook-token)",
+        "--teammate <name>    The teammate a request without one runs as",
+        "--max-parallel <n>   Runs at once (default 2)",
+        "--timeout <secs>     Stop a run after this long (default 600)",
+    ])
+    .examples(&[
+        "webhook --teammate lead",
+    ]),
     CommandSpec::new(
         &["status"],
         "status [--json]",
