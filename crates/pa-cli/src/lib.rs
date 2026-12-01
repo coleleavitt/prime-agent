@@ -62,6 +62,7 @@ pub(crate) mod sessions_table_format;
 pub(crate) mod skills_command;
 pub(crate) mod subscription_login;
 pub(crate) mod tailscale;
+pub(crate) mod teammates_command;
 pub(crate) mod telemetry_notice;
 pub(crate) mod traces_login;
 pub(crate) mod workspace_trust_gate;
@@ -166,6 +167,16 @@ fn main_impl(args: &[String], runtime: &dyn mode::Runtime) -> Result<i32, String
     if args.first().map(String::as_str) == Some("recipe") {
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         return Ok(crate::recipe_command::run(&args, &cwd));
+    }
+
+    if args.first().map(String::as_str) == Some("teammates") {
+        crate::config::require_agent_dir()?;
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        return Ok(crate::teammates_command::run(
+            &args,
+            &crate::config::get_agent_dir(),
+            &cwd,
+        ));
     }
 
     let parsed = args::parse_args(&args);
