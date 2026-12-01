@@ -53,6 +53,11 @@ pub struct ResolutionRecord {
     pub fingerprint_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exception_class: Option<String>,
+    /// The names the raw exception message quoted (`re` of `name 're' is
+    /// not defined`), which the fingerprint folds away; a hint needs them
+    /// to match, so one `NameError`'s fix is not offered for another's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     /// Source of the cell that ran clean after the failure.
     pub fix: String,
     /// Source of the cell that produced the failure.
@@ -79,6 +84,7 @@ impl ResolutionRecord {
         let known = [
             "fingerprintId",
             "exceptionClass",
+            "detail",
             "fix",
             "failed",
             "failedAtCell",
@@ -88,6 +94,7 @@ impl ResolutionRecord {
         Some(Self {
             fingerprint_id: string("fingerprintId")?,
             exception_class: string("exceptionClass"),
+            detail: string("detail"),
             fix: string("fix")?,
             failed: string("failed")?,
             failed_at_cell: number("failedAtCell")?,
@@ -169,6 +176,7 @@ impl Default for ResolutionIndexOptions {
 
 struct PendingFailure {
     fingerprint: FailureFingerprint,
+    detail: Option<String>,
     code: String,
     tokens: HashSet<String>,
     cell: u64,
@@ -190,6 +198,23 @@ static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new("[A-Za-z_][A-Za-z0-9_]*")
         .unwrap_or_else(|error| panic!("identifier pattern: {error}"))
 });
+
+static QUOTED_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"'([^'\s]{1,80})'|"([^"\s]{1,80})""#)
+        .unwrap_or_else(|error| panic!("quoted-name pattern: {error}"))
+});
+
+/// The names an exception message quotes (`re` of `name 're' is not
+/// defined`), at most three, comma-joined; `None` when it quotes none.
+fn quoted_detail(message: &str) -> Option<String> {
+    let names: Vec<&str> = QUOTED_NAME
+        .captures_iter(message)
+        .filter_map(|captures| captures.get(1).or_else(|| captures.get(2)))
+        .map(|name| name.as_str())
+        .take(3)
+        .collect();
+    (!names.is_empty()).then(|| names.join(","))
+}
 
 /// Python keywords plus the builtins common enough that sharing one says
 /// nothing about two cells being about the same thing.
@@ -278,16 +303,17 @@ impl ResolutionIndex {
     pub fn observe(&mut self, cell: ResolutionCell<'_>) -> Option<ResolutionHint> {
         let index = self.cells;
         self.cells += 1;
-        let fingerprint = self.fingerprint_of(cell);
-        let hint = fingerprint
-            .as_ref()
-            .and_then(|fingerprint| self.hint_for(fingerprint, cell.code));
-        self.settle_pending(cell, index, fingerprint.as_ref().map(|fp| fp.id.as_str()));
-        if let Some(fingerprint) = fingerprint {
+        let failure = self.fingerprint_of(cell);
+        let hint = failure.as_ref().and_then(|(fingerprint, detail)| {
+            self.hint_for(fingerprint, detail.as_deref(), cell.code)
+        });
+        self.settle_pending(cell, index, failure.as_ref().map(|(fp, _)| fp.id.as_str()));
+        if let Some((fingerprint, detail)) = failure {
             let id = fingerprint.id.clone();
             self.pending.insert(
                 id,
                 PendingFailure {
+                    detail,
                     code: clip_cell(cell.code, self.max_cell_chars),
                     tokens: significant_tokens(cell.code),
                     cell: index,
@@ -298,7 +324,12 @@ impl ResolutionIndex {
         hint
     }
 
-    fn hint_for(&mut self, fingerprint: &FailureFingerprint, code: &str) -> Option<ResolutionHint> {
+    fn hint_for(
+        &mut self,
+        fingerprint: &FailureFingerprint,
+        detail: Option<&str>,
+        code: &str,
+    ) -> Option<ResolutionHint> {
         let session = self.resolutions.get(&fingerprint.id).cloned();
         let origin = if session.is_some() {
             ResolutionOrigin::Session
@@ -306,6 +337,9 @@ impl ResolutionIndex {
             ResolutionOrigin::Store
         };
         let record = session.or_else(|| self.stored(&fingerprint.id))?;
+        if record.detail.as_deref() != detail {
+            return None;
+        }
         // The recorded fix is the cell that just failed, so it never was one;
         // a stale durable fix goes too, or every later session repeats it.
         if record.fix == clip_cell(code, self.max_cell_chars) {
@@ -365,6 +399,7 @@ impl ResolutionIndex {
             self.record(ResolutionRecord {
                 fingerprint_id: id,
                 exception_class: failure.fingerprint.exception_class,
+                detail: failure.detail,
                 fix,
                 failed: failure.code,
                 failed_at_cell: Number::from(failure.cell),
@@ -391,23 +426,28 @@ impl ResolutionIndex {
     }
 
     /// Same shape as the failure ledger's tool-result observation, so the
-    /// ids match.
-    fn fingerprint_of(&self, cell: ResolutionCell<'_>) -> Option<FailureFingerprint> {
+    /// ids match, with the exception message's quoted names beside it.
+    fn fingerprint_of(
+        &self,
+        cell: ResolutionCell<'_>,
+    ) -> Option<(FailureFingerprint, Option<String>)> {
         if let Some(traceback) = parse_python_traceback(cell.output) {
-            return Some(fingerprint_failure(
+            let fingerprint = fingerprint_failure(
                 FailureKind::PythonException,
                 Some(traceback.skill_name.as_deref().unwrap_or(&self.source)),
                 Some(&traceback.exception_class),
                 &traceback.message,
-            ));
+            );
+            return Some((fingerprint, quoted_detail(&traceback.message)));
         }
         cell.is_error.then(|| {
-            fingerprint_failure(
+            let fingerprint = fingerprint_failure(
                 FailureKind::ToolError,
                 Some(&self.source),
                 None,
                 tool_error_text(cell.output),
-            )
+            );
+            (fingerprint, None)
         })
     }
 }
@@ -460,6 +500,49 @@ pub fn format_resolution_hint(record: &ResolutionRecord, origin: ResolutionOrigi
     .join("\n")
 }
 
+/// The `<error_resolution_hint>` block for a key that failed before: the
+/// earlier episode's fix (its edits, or the command or cell that ran clean).
+#[must_use]
+pub fn format_episode_hint(episode: &crate::episode::Episode, origin: ResolutionOrigin) -> String {
+    use crate::episode::{CELL_FIX_PATH, COMMAND_FIX_PATH};
+    let place = match origin {
+        ResolutionOrigin::Store => "an earlier session",
+        ResolutionOrigin::Session => "this session",
+    };
+    let runs = if episode.failed_runs == 1 {
+        "1 failed run".to_string()
+    } else {
+        format!("{} failed runs", episode.failed_runs)
+    };
+    let mut lines = vec![
+        "<error_resolution_hint>".to_string(),
+        format!(
+            "You hit `{}` before ({runs}, in {place}); this fixed it:",
+            episode.key
+        ),
+    ];
+    for hunk in &episode.fix {
+        match hunk.path.as_str() {
+            COMMAND_FIX_PATH => {
+                lines.push("the command that then ran clean:".to_string());
+                lines.push("```sh".to_string());
+            }
+            CELL_FIX_PATH => {
+                lines.push("the cell that then ran clean:".to_string());
+                lines.push("```python".to_string());
+            }
+            path => {
+                lines.push(format!("{path}:"));
+                lines.push("```diff".to_string());
+            }
+        }
+        lines.push(hunk.diff.trim_end().to_string());
+        lines.push("```".to_string());
+    }
+    lines.push("</error_resolution_hint>".to_string());
+    lines.join("\n")
+}
+
 /// Keep a store bounded whatever the writer's own limits were: the newest
 /// [`DEFAULT_MAX_RESOLUTIONS`] records, cells clipped.
 pub(crate) fn bound_records(records: Vec<ResolutionRecord>) -> Vec<ResolutionRecord> {
@@ -479,4 +562,74 @@ pub(crate) fn bound_records(records: Vec<ResolutionRecord>) -> Vec<ResolutionRec
             ..record
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name_error(name: &str) -> String {
+        format!(
+            "Traceback (most recent call last):\n  File \"<cell-1>\", line 1, in <module>\nNameError: name '{name}' is not defined"
+        )
+    }
+
+    fn cell<'a>(code: &'a str, output: &'a str, is_error: bool) -> ResolutionCell<'a> {
+        ResolutionCell {
+            code,
+            output,
+            is_error,
+        }
+    }
+
+    #[test]
+    fn a_hint_needs_the_same_quoted_name() {
+        let mut index = ResolutionIndex::default();
+        let missing_re = name_error("re");
+        assert!(
+            index
+                .observe(cell("re.match(p, s)", &missing_re, true))
+                .is_none()
+        );
+        assert!(
+            index
+                .observe(cell("import re\nre.match(p, s)", "", false))
+                .is_none()
+        );
+        // Same fingerprint (the name is folded), another name: no hint.
+        let missing_os = name_error("os");
+        assert!(
+            index
+                .observe(cell("os.listdir(d)", &missing_os, true))
+                .is_none()
+        );
+        let hint = index
+            .observe(cell("re.search(p, s)", &missing_re, true))
+            .expect("the same name is hinted");
+        assert!(hint.text.contains("import re"));
+        assert_eq!(hint.record.detail.as_deref(), Some("re"));
+    }
+
+    #[test]
+    fn the_episode_hint_shows_each_kind_of_fix() {
+        let episode = crate::episode::Episode {
+            key: "cli:unlace:unknown-flag:--raw-image".to_string(),
+            kind: "exec:unlace".to_string(),
+            excerpt: "error: unexpected argument '--raw-image' found".to_string(),
+            fix: vec![crate::episode::FixHunk {
+                path: crate::episode::COMMAND_FIX_PATH.to_string(),
+                diff: "unlace disassemble --raw fw.bin".to_string(),
+            }],
+            failed_runs: 3,
+            session: "s1".to_string(),
+            project: "/repo".to_string(),
+            build: crate::episode::BuildId::default(),
+            at: "t".to_string(),
+        };
+        let text = format_episode_hint(&episode, ResolutionOrigin::Store);
+        assert_eq!(
+            text,
+            "<error_resolution_hint>\nYou hit `cli:unlace:unknown-flag:--raw-image` before (3 failed runs, in an earlier session); this fixed it:\nthe command that then ran clean:\n```sh\nunlace disassemble --raw fw.bin\n```\n</error_resolution_hint>"
+        );
+    }
 }

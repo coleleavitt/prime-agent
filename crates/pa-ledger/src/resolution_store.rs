@@ -40,6 +40,11 @@ fn basename(path: &str) -> &str {
 /// basename keeps `[A-Za-z0-9._-]` and maps every other UTF-16 unit to `_`.
 #[must_use]
 pub fn resolution_store_path(repo_dir: &str, agent_dir: &Path) -> PathBuf {
+    resolution_dir(agent_dir).join(repo_store_file_name(repo_dir))
+}
+
+/// `<basename>.<sha256(repoDir)[:16]>.json`: one store file per repo.
+pub(crate) fn repo_store_file_name(repo_dir: &str) -> String {
     let hash = hex(&Sha256::digest(repo_dir.as_bytes())[..8]);
     let mut name = String::new();
     for ch in basename(repo_dir).chars() {
@@ -52,7 +57,7 @@ pub fn resolution_store_path(repo_dir: &str, agent_dir: &Path) -> PathBuf {
     if name.is_empty() {
         name.push_str("repo");
     }
-    resolution_dir(agent_dir).join(format!("{name}.{hash}.json"))
+    format!("{name}.{hash}.json")
 }
 
 /// The worktree directory holding `cwd` (TS `findGitPaths(cwd).repoDir`):
@@ -94,6 +99,64 @@ pub fn open_resolution_store(cwd: &Path, agent_dir: &Path) -> Option<FileResolut
         resolution_store_path(&repo, agent_dir),
         repo,
     ))
+}
+
+/// Run `write` holding the `proper-lockfile`-compatible `<path>.lock`
+/// directory (the store's directory created owner-only first). `Ok(false)`
+/// when another writer held the lock through every attempt.
+pub(crate) fn with_store_lock(
+    path: &Path,
+    write: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<bool> {
+    if let Some(dir) = path.parent() {
+        pa_core::platform::perms::create_dir_all_private(dir)
+            .and_then(|()| pa_core::platform::restrict_dir(dir))?;
+    }
+    for attempt in 0..STORE_LOCK_ATTEMPTS {
+        match pa_core::platform::LockDir::acquire(path, STORE_LOCK_STALE) {
+            Ok(_lock) => {
+                write()?;
+                return Ok(true);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if attempt + 1 < STORE_LOCK_ATTEMPTS {
+                    std::thread::sleep(STORE_LOCK_RETRY);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
+/// `JSON.stringify(value, null, 2) + "\n"` to `path`: a private temp file,
+/// fsynced, renamed over it, mode 0600.
+pub(crate) fn write_private_json(path: &Path, value: &Value) -> std::io::Result<()> {
+    let text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(value).map_err(std::io::Error::other)?
+    );
+    let mut suffix = [0u8; 4];
+    getrandom::fill(&mut suffix).map_err(std::io::Error::other)?;
+    let mut temp = path.as_os_str().to_os_string();
+    temp.push(format!(".{}.{}.tmp", std::process::id(), hex(&suffix)));
+    let temp = PathBuf::from(temp);
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        pa_core::platform::set_private_mode(&mut options);
+        let mut handle = options.open(&temp)?;
+        handle.write_all(text.as_bytes())?;
+        handle.sync_all()?;
+        drop(handle);
+        pa_core::platform::rename_onto(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result?;
+    // The create mode is masked by the umask, so pin it after the rename.
+    pa_core::platform::restrict_file(path)
 }
 
 #[derive(Clone)]
@@ -178,88 +241,30 @@ impl FileResolutionStore {
     }
 
     fn mutate(&self, update: impl FnOnce(Vec<ResolutionRecord>) -> Option<Vec<ResolutionRecord>>) {
-        let Some(dir) = self.path.parent() else {
-            return;
-        };
-        if let Err(error) = pa_core::platform::perms::create_dir_all_private(dir)
-            .and_then(|()| pa_core::platform::restrict_dir(dir))
-        {
-            self.warn(
-                "resolution store write failed; hint stays session-local",
-                Some(&error.to_string()),
-            );
-            return;
-        }
-        let mut lock = None;
-        for attempt in 0..STORE_LOCK_ATTEMPTS {
-            match pa_core::platform::LockDir::acquire(&self.path, STORE_LOCK_STALE) {
-                Ok(acquired) => {
-                    lock = Some(acquired);
-                    break;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if attempt + 1 < STORE_LOCK_ATTEMPTS {
-                        std::thread::sleep(STORE_LOCK_RETRY);
-                    }
-                }
-                Err(error) => {
-                    self.warn(
-                        "resolution store write failed; hint stays session-local",
-                        Some(&error.to_string()),
-                    );
-                    return;
-                }
-            }
-        }
-        let Some(_lock) = lock else {
-            tracing::warn!(path = %self.path.display(), "resolution store is locked by another session; hint not persisted");
-            return;
-        };
-        // Re-read under the lock: the cache may predate another session's write.
-        let Some(next) = update(self.read()) else {
-            return;
-        };
-        if let Err(error) = self.write(&bound_records(next)) {
-            self.warn(
-                "resolution store write failed; hint stays session-local",
-                Some(&error.to_string()),
-            );
-        }
-    }
-
-    fn write(&self, records: &[ResolutionRecord]) -> std::io::Result<()> {
-        let file = serde_json::json!({
-            "version": STORE_VERSION,
-            "repo": self.repo,
-            "records": records,
+        let written = with_store_lock(&self.path, || {
+            // Re-read under the lock: the cache may predate another session's write.
+            let Some(next) = update(self.read()) else {
+                return Ok(());
+            };
+            let file = serde_json::json!({
+                "version": STORE_VERSION,
+                "repo": self.repo,
+                "records": bound_records(next),
+            });
+            write_private_json(&self.path, &file)?;
+            *self.cache() = None;
+            Ok(())
         });
-        let text = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?
-        );
-        let mut suffix = [0u8; 4];
-        getrandom::fill(&mut suffix).map_err(std::io::Error::other)?;
-        let mut temp = self.path.as_os_str().to_os_string();
-        temp.push(format!(".{}.{}.tmp", std::process::id(), hex(&suffix)));
-        let temp = PathBuf::from(temp);
-        let result = (|| {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            pa_core::platform::set_private_mode(&mut options);
-            let mut handle = options.open(&temp)?;
-            handle.write_all(text.as_bytes())?;
-            handle.sync_all()?;
-            drop(handle);
-            pa_core::platform::rename_onto(&temp, &self.path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
+        match written {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(path = %self.path.display(), "resolution store is locked by another session; hint not persisted");
+            }
+            Err(error) => self.warn(
+                "resolution store write failed; hint stays session-local",
+                Some(&error.to_string()),
+            ),
         }
-        result?;
-        // The create mode is masked by the umask, so pin it after the rename.
-        pa_core::platform::restrict_file(&self.path)?;
-        *self.cache() = None;
-        Ok(())
     }
 
     fn warn(&self, message: &str, error: Option<&str>) {

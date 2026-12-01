@@ -9,6 +9,10 @@
 //! [`FailureLedgerFeature`] behind its `ledger` Cargo feature. RAVO builds
 //! on the pure ledger API and on [`LedgerHandle`] / [`LedgerObserver`].
 
+mod episode;
+mod episode_hooks;
+mod episode_store;
+mod error_key;
 mod extract;
 mod feature;
 mod fingerprint;
@@ -20,6 +24,38 @@ mod resolution;
 mod resolution_store;
 mod silent_failure;
 
+pub use episode::{
+    BuildId,
+    CELL_FIX_PATH,
+    COMMAND_FIX_PATH,
+    CellObservation,
+    Episode,
+    EpisodeTracker,
+    FixHunk,
+    MAX_RECORD_KEYS,
+    SeenKey,
+    SessionRecord,
+};
+pub use episode_store::{
+    EPISODES_DIR_NAME,
+    EpisodeFile,
+    EpisodeStore,
+    MAX_STORED_EPISODES,
+    MAX_STORED_SESSIONS,
+    episode_project,
+    episodes_dir,
+    load_episode_files,
+};
+pub use error_key::{
+    CellFacts,
+    KeyedError,
+    MAX_KEY_EXCERPT_CHARS,
+    command_errors,
+    command_kinds,
+    kernel_cell_errors,
+    kernel_cell_kinds,
+    runs_formatter,
+};
 pub use extract::{IPYTHON_TOOL_NAME, extract_failures, observe_message, tool_result_text};
 pub use feature::{
     FailureLedgerFeature,
@@ -109,6 +145,7 @@ pub use resolution::{
     ResolutionOrigin,
     ResolutionRecord,
     ResolutionStore,
+    format_episode_hint,
     format_resolution_hint,
 };
 pub use resolution_store::{

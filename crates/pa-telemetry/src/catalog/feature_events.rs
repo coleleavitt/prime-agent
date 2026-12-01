@@ -70,18 +70,26 @@ pub(super) const COMPUTER_USE_SESSION_STARTED: EventRule = EventRule {
     )],
 };
 
-/// `failure_resolution_hint` (v4): an `ipython` result carried the cell that
-/// fixed the same failure before (the fork's `pa-ledger` resolution index,
-/// wired by pa-cli behind its `ledger` feature; the native build never sends
-/// it). Whether the fix came from this session or the repo's store only —
-/// never the fingerprint, the cell source, the exception class, or a path.
+/// `failure_resolution_hint` (v4): a tool result carried the fix of the
+/// same failure before (the fork's `pa-ledger`, wired by pa-cli behind its
+/// `ledger` feature; the native build never sends it): the cell that fixed a
+/// Python exception (`source` `cell`), or an error episode's edits for a
+/// keyed failure of a command or the kernel (`episode`, additive). Whether
+/// the fix came from this session or the project's store, and its source
+/// only — never the fingerprint, the key, the fix, or a path.
 pub(super) const FAILURE_RESOLUTION_HINT: EventRule = EventRule {
     name: "failure_resolution_hint",
     since: 4,
-    properties: &[(
-        "origin",
-        required(enum_rule(&["session", "store", "unknown"], "unknown")),
-    )],
+    properties: &[
+        (
+            "origin",
+            required(enum_rule(&["session", "store", "unknown"], "unknown")),
+        ),
+        (
+            "source",
+            required(enum_rule(&["cell", "episode", "unknown"], "unknown")),
+        ),
+    ],
 };
 
 /// `ravo_gate_decision` (v4): one refinement the fork's RAVO gate judged

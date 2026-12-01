@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use pa_agent::types::{AgentMessage, Message};
 use pa_core::features::{
     FeatureFuture,
+    HostRequestObservation,
+    HostRequestOutcome,
     SessionFeature,
     SessionFeatureContext,
     ToolResultObservation,
@@ -26,6 +28,13 @@ use pa_telemetry::Properties;
 use pa_types::trace_context::SPAN_ATTRIBUTES_TARGET;
 use serde_json::Value;
 
+use crate::episode_hooks::{
+    CellInput,
+    EpisodeSession,
+    flush_record,
+    observe_cell,
+    observe_command,
+};
 use crate::extract::{observe_message, tool_result_text};
 use crate::fingerprint::fingerprint_tool_result_text;
 use crate::harness::{
@@ -48,7 +57,13 @@ use crate::ledger::{
     observation_ordinal,
     update_failure_ledger,
 };
-use crate::resolution::{ResolutionCell, ResolutionIndex, ResolutionIndexOptions, ResolutionStore};
+use crate::resolution::{
+    ResolutionCell,
+    ResolutionIndex,
+    ResolutionIndexOptions,
+    ResolutionOrigin,
+    ResolutionStore,
+};
 use crate::resolution_store::open_resolution_store;
 
 /// The adoption event of the resolution index: a hint was appended.
@@ -64,6 +79,9 @@ pub struct LedgerOptions {
     pub recurrence_threshold: u64,
     /// Append resolution hints to `ipython` results.
     pub resolution_index: bool,
+    /// Key the failures of `bash()` commands and cells, record error
+    /// episodes per project, and hint a key's earlier fix.
+    pub error_episodes: bool,
 }
 
 impl Default for LedgerOptions {
@@ -72,6 +90,7 @@ impl Default for LedgerOptions {
             global_ledger: None,
             recurrence_threshold: DEFAULT_RECURRENCE_THRESHOLD,
             resolution_index: true,
+            error_episodes: true,
         }
     }
 }
@@ -187,6 +206,8 @@ enum Job {
         through: u64,
     },
     Flush(Arc<Mutex<SessionLedger>>, FlushScope),
+    /// Write a session's episode record when it changed.
+    EpisodeRecord(Arc<Mutex<EpisodeSession>>),
     Barrier(Sender<()>),
 }
 
@@ -204,10 +225,11 @@ struct Inner {
     observers: Vec<Arc<dyn LedgerObserver>>,
     sessions: Mutex<HashMap<String, Arc<Mutex<SessionLedger>>>>,
     resolutions: Mutex<HashMap<String, Arc<Mutex<ResolutionIndex>>>>,
+    episodes: Mutex<HashMap<String, Arc<Mutex<EpisodeSession>>>>,
     worker: Mutex<Option<Sender<Job>>>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -247,6 +269,7 @@ impl FailureLedgerFeature {
                 observers,
                 sessions: Mutex::new(HashMap::new()),
                 resolutions: Mutex::new(HashMap::new()),
+                episodes: Mutex::new(HashMap::new()),
                 worker: Mutex::new(None),
             }),
         }
@@ -522,6 +545,15 @@ impl Inner {
         }
     }
 
+    fn episode_session(&self, context: &SessionFeatureContext) -> Arc<Mutex<EpisodeSession>> {
+        let mut episodes = lock(&self.episodes);
+        Arc::clone(
+            episodes
+                .entry(context.session_id.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(EpisodeSession::new(context)))),
+        )
+    }
+
     fn resolution_index(&self, context: &SessionFeatureContext) -> Arc<Mutex<ResolutionIndex>> {
         let mut resolutions = lock(&self.resolutions);
         Arc::clone(
@@ -562,6 +594,7 @@ fn run_worker(inner: &std::sync::Weak<Inner>, receiver: &Receiver<Job>) {
                 through,
             } => inner.boundary(&session, observations, turn, through),
             Job::Flush(session, scope) => inner.flush(&session, scope),
+            Job::EpisodeRecord(session) => flush_record(&session),
             Job::Barrier(done) => {
                 let _ = done.send(());
             }
@@ -599,6 +632,17 @@ fn executed_cell(details: &Value) -> Option<bool> {
         "ok" => Some(false),
         "error" | "aborted" => Some(true),
         _ => None,
+    }
+}
+
+/// The adoption event of a hint: where its fix came from, and whether it
+/// was a Python cell's fix (`cell`) or an error episode's (`episode`).
+fn track_hint(context: &SessionFeatureContext, origin: ResolutionOrigin, source: &str) {
+    if let Some(telemetry) = &context.telemetry {
+        let mut properties = Properties::new();
+        properties.set("origin", Value::from(origin.as_str()));
+        properties.set("source", Value::from(source));
+        telemetry.track(RESOLUTION_HINT_EVENT, &properties);
     }
 }
 
@@ -668,37 +712,94 @@ impl SessionFeature for FailureLedgerFeature {
                 failure.fingerprint = fingerprint.id.as_str()
             );
         }
-        let code = result.args.get("code").and_then(Value::as_str);
-        let (true, Some(code), Some(is_error)) = (
-            self.inner.options.resolution_index
-                && pa_types::ai::is_python_tool_name(&result.tool_name),
-            code,
-            executed_cell(&result.details),
-        ) else {
+        let python = pa_types::ai::is_python_tool_name(&result.tool_name);
+        let Some(code) = result
+            .args
+            .get("code")
+            .and_then(Value::as_str)
+            .filter(|_| python)
+        else {
             return Box::pin(async { None });
         };
-        let code = code.to_string();
+        let executed = executed_cell(&result.details);
+        let resolution = self.inner.options.resolution_index && executed.is_some();
+        let episodes = self.inner.options.error_episodes;
+        if !resolution && !episodes {
+            return Box::pin(async { None });
+        }
+        let cell = CellInput {
+            code: code.to_string(),
+            details: result.details.clone(),
+            text,
+            is_error: result.is_error,
+            host_facts: result.host_facts.clone(),
+        };
         let inner = Arc::clone(&self.inner);
         let context = Arc::clone(context);
         Box::pin(async move {
             let observed = tokio::task::spawn_blocking(move || {
-                let index = inner.resolution_index(&context);
-                let hint = lock(&index).observe(ResolutionCell {
-                    code: &code,
-                    output: &text,
-                    is_error,
+                let hint = executed.filter(|_| resolution).and_then(|is_error| {
+                    let index = inner.resolution_index(&context);
+                    lock(&index).observe(ResolutionCell {
+                        code: &cell.code,
+                        output: &cell.text,
+                        is_error,
+                    })
                 });
-                (hint, context)
+                let episode_hints = if episodes {
+                    let session = inner.episode_session(&context);
+                    observe_cell(&session, &cell, hint.is_some())
+                } else {
+                    Vec::new()
+                };
+                (hint, episode_hints, context)
             })
             .await;
-            let (hint, context) = observed.ok()?;
-            let hint = hint?;
-            if let Some(telemetry) = &context.telemetry {
-                let mut properties = Properties::new();
-                properties.set("origin", Value::from(hint.origin.as_str()));
-                telemetry.track(RESOLUTION_HINT_EVENT, &properties);
+            let (hint, episode_hints, context) = observed.ok()?;
+            let mut texts = Vec::new();
+            if let Some(hint) = hint {
+                track_hint(&context, hint.origin, "cell");
+                texts.push(hint.text);
             }
-            Some(hint.text)
+            for hint in episode_hints {
+                track_hint(&context, hint.origin, "episode");
+                texts.push(hint.text);
+            }
+            (!texts.is_empty()).then(|| texts.join("\n"))
+        })
+    }
+
+    fn after_host_request(
+        &self,
+        context: &Arc<SessionFeatureContext>,
+        request: &HostRequestObservation,
+        outcome: HostRequestOutcome<'_>,
+    ) -> FeatureFuture<Option<String>> {
+        let (true, "bash.run" | "bash.follow", Ok(reply)) = (
+            self.inner.options.error_episodes,
+            request.request_type.as_str(),
+            outcome,
+        ) else {
+            return Box::pin(async { None });
+        };
+        let session = self.inner.episode_session(context);
+        let finished = lock(&session).finished_command(&request.request_type, &request.data, reply);
+        let Some(finished) = finished else {
+            return Box::pin(async { None });
+        };
+        let context = Arc::clone(context);
+        Box::pin(async move {
+            let hints = tokio::task::spawn_blocking(move || observe_command(&session, finished))
+                .await
+                .ok()?;
+            let texts: Vec<String> = hints
+                .into_iter()
+                .map(|hint| {
+                    track_hint(&context, hint.origin, "episode");
+                    hint.text
+                })
+                .collect();
+            (!texts.is_empty()).then(|| texts.join("\n"))
         })
     }
 
@@ -706,15 +807,23 @@ impl SessionFeature for FailureLedgerFeature {
         if let Some(session) = self.inner.existing(&context.session_id) {
             self.inner.submit(Job::Flush(session, FlushScope::All));
         }
+        let episodes = lock(&self.inner.episodes).get(&context.session_id).cloned();
+        if let Some(episodes) = episodes {
+            self.inner.submit(Job::EpisodeRecord(episodes));
+        }
     }
 
     fn flush(&self, deadline: Instant) {
         let sessions: Vec<_> = lock(&self.inner.sessions).values().cloned().collect();
-        if lock(&self.inner.worker).is_none() {
+        let episodes: Vec<_> = lock(&self.inner.episodes).values().cloned().collect();
+        if lock(&self.inner.worker).is_none() && episodes.is_empty() {
             return;
         }
         for session in sessions {
             self.inner.submit(Job::Flush(session, FlushScope::All));
+        }
+        for session in episodes {
+            self.inner.submit(Job::EpisodeRecord(session));
         }
         if !self.inner.wait_idle(deadline) {
             tracing::debug!("failure ledger flush abandoned at the exit deadline");
