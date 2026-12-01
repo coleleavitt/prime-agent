@@ -154,6 +154,9 @@ pub(crate) fn attach_capabilities() -> Vec<pa_types::daemon::DaemonClientCapabil
         "slim_attach".to_string(),
         "elide_snapshot_images".to_string(),
         "windowed_snapshot".to_string(),
+        // The view drops the events its attach already holds (`SessionUi::event_cursor`), so
+        // the daemon may subscribe it before the snapshot and replay to it on reconnect.
+        pa_types::daemon::EVENT_REPLAY_CAPABILITY.to_string(),
     ]
 }
 
@@ -179,10 +182,11 @@ pub(crate) struct SessionUi {
     /// The event sequence of this run's attach: the handoff's ADOPT keys on the next attach's value
     /// — a match means the re-entry rebuilt the handoff's exact entries.
     pub(crate) attach_event_sequence: u64,
-    /// The LATEST event sequence — the attach's value, then the max over every event's
-    /// `meta.sequence` — the handoff's STASH key, so a turn during the run advances it past the
-    /// run's attach sequence.
-    pub(crate) last_event_sequence: u64,
+    /// The cursor of the newest session event this view holds: the attach's cursor, then each
+    /// applied event's `meta.cursor`. An event at or below it in the same generation is a
+    /// duplicate and drops; a reconnect resumes from it; the handoff's STASH keys on it, so a
+    /// turn during the run advances it past the run's attach sequence.
+    pub(crate) event_cursor: Option<pa_types::daemon::DaemonEventCursor>,
     /// Whether the attach supplied the resume cursor: a cursor-less attach stashes
     /// nothing — its collapsed empty/zero key could alias across attaches of the same entry count.
     pub(crate) attach_cursor_present: bool,
@@ -247,6 +251,9 @@ pub(crate) struct SessionUi {
     catalog_updates: mpsc::UnboundedSender<ModelCatalogUpdate>,
     heartbeat_updates: mpsc::UnboundedSender<HeartbeatsUpdate>,
     pending_snapshot: Option<Vec<ChatEntry>>,
+    /// The attach's in-progress assistant message (`summary.streamingMessage`): the rebuild
+    /// shows it as the open streaming row.
+    pending_streaming_message: Option<Value>,
     /// One-shot: free the heap of the first frame rendered after an attach fold — the
     /// frame's visible-window materialization is its own, bigger transient.
     trim_after_frame: bool,
@@ -545,6 +552,14 @@ pub(crate) enum ModelSwitchScope {
 pub(crate) enum ReattachOutcome {
     Attached,
     AttachBudgetExceeded,
+}
+
+/// How a re-attach after a lost connection landed ([`SessionUi::resume_session`]).
+pub(crate) enum Resumed {
+    /// The daemon replayed the events the view missed; the view is current.
+    Replayed,
+    /// The daemon answered a snapshot: the caller rebuilds the view from it.
+    Snapshot,
 }
 
 pub(crate) enum RebuildKind {

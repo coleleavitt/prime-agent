@@ -16,6 +16,7 @@ use pa_types::daemon::{
     DaemonCommand,
     DaemonCommandEnvelope,
     DaemonCommandFrameType,
+    DaemonEventCursor,
     DaemonProtocolInfo,
     DaemonResponse,
     is_session_plane_daemon_command,
@@ -72,12 +73,12 @@ pub struct DaemonClosingUpdate {
 
 #[derive(Debug, Clone)]
 pub enum DaemonClientEvent {
-    /// `session_event`: one streamed event, with the frame's
-    /// `meta.sequence` (the worker's monotonic counter).
+    /// `session_event`: one streamed event, with the frame's event cursor
+    /// (`meta.cursor`: the generation and the worker's monotonic sequence).
     SessionEvent {
         active_session_id: String,
         event: Value,
-        meta_sequence: u64,
+        cursor: Option<DaemonEventCursor>,
     },
     SessionClosed {
         active_session_id: String,
@@ -142,14 +143,10 @@ pub(crate) fn client_event_from_value(value: &Value) -> Option<DaemonClientEvent
                 .unwrap_or_default()
                 .to_string(),
             event: value.get("event").cloned().unwrap_or(Value::Null),
-            meta_sequence: value
+            cursor: value
                 .get("meta")
-                .and_then(|meta| {
-                    meta.get("sequence")
-                        .or_else(|| meta.get("cursor").and_then(|cursor| cursor.get("sequence")))
-                })
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
+                .and_then(|meta| meta.get("cursor"))
+                .and_then(|cursor| serde_json::from_value(cursor.clone()).ok()),
         }),
         "session_closed" => Some(DaemonClientEvent::SessionClosed {
             active_session_id: value
@@ -877,5 +874,35 @@ impl DaemonClient {
         let (replacement, _) = mpsc::unbounded_channel::<String>();
         let writer = std::mem::replace(&mut self.writer, replacement);
         let _ = writer.send(String::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{DaemonClientEvent, client_event_from_value};
+
+    #[test]
+    fn a_session_event_carries_its_cursor() {
+        let frame = json!({
+            "type": "session_event",
+            "activeSessionId": "s1",
+            "event": { "type": "turn_start" },
+            "meta": {
+                "id": "s1:7",
+                "protocol": { "name": "prime-agent.daemon", "version": 8 },
+                "sequence": 7,
+                "cursor": { "generation": "g.1", "sequence": 7 },
+                "emittedAt": "2026-12-01T00:00:00Z",
+                "replayed": true
+            }
+        });
+        let Some(DaemonClientEvent::SessionEvent { cursor, .. }) = client_event_from_value(&frame)
+        else {
+            panic!("a session event");
+        };
+        let cursor = cursor.expect("the frame's cursor");
+        assert_eq!((cursor.generation.as_str(), cursor.sequence), ("g.1", 7));
     }
 }

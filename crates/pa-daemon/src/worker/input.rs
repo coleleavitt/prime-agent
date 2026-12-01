@@ -192,7 +192,7 @@ impl Worker {
             operation: "prompt_accepted",
         });
         if queued_behind_work {
-            let _ = self.emit_action_update(&snapshot);
+            self.emit_action_update(&snapshot);
         }
         self.work_notify.notify_one();
         if !wait {
@@ -280,7 +280,7 @@ impl Worker {
         self.checkpoint_queue(QueueCheckpoint::Admitted {
             operation: queued_operation,
         });
-        let _ = self.emit_action_update(&snapshot);
+        self.emit_action_update(&snapshot);
         self.work_notify.notify_one();
         let command = if lane == Lane::Steering {
             "steer"
@@ -791,7 +791,7 @@ impl Worker {
     /// The post-checkpoint delivery tail: the queue-projection push, the
     /// runner wake, and the receipt answer.
     fn finish_agent_message_delivery(&self, admission: AgentMessageAdmission) -> DaemonResponse {
-        let _ = self.emit_action_update(&admission.snapshot);
+        self.emit_action_update(&admission.snapshot);
         self.work_notify.notify_one();
         response_success(None, "worker_deliver_message", Some(admission.receipt))
     }

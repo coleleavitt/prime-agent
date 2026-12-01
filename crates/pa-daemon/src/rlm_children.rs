@@ -453,11 +453,10 @@ struct SupervisorChildSessionsInner {
     /// The parent engine's live requested thinking level, read at each spawn: a child that names
     /// no level inherits the level the parent runs with now, not its create flag.
     parent_thinking: std::sync::Mutex<Option<ThinkingSource>>,
-    /// Whether any tracked child run is unsettled (the `any_running`
-    /// verdict, re-read at every registry change): a sync read for the
-    /// worker's session summary, and a change feed the worker turns into
-    /// roster pushes.
-    running: tokio::sync::watch::Sender<bool>,
+    /// How many tracked child runs are unsettled (re-read at every
+    /// registry change): a sync read for the worker's session summary and
+    /// live state, and a change feed the worker turns into roster pushes.
+    running: tokio::sync::watch::Sender<usize>,
     /// The quiescence barrier's wake (TS `waitForRlmQuiescence`,
     /// agent-session.ts): `notify_waiters` fires once per settled child
     /// run - every settle site funnels through the settle hook below -
@@ -523,7 +522,7 @@ impl SupervisorChildSessions {
                 deleted_children: std::sync::Mutex::new(std::collections::HashMap::new()),
                 settle_hook: std::sync::Mutex::new(None),
                 parent_thinking: std::sync::Mutex::new(None),
-                running: tokio::sync::watch::Sender::new(false),
+                running: tokio::sync::watch::Sender::new(0),
                 settle_notify: tokio::sync::Notify::new(),
                 model_refusal_telemetry,
                 usage_sink: std::sync::Mutex::new(None),
@@ -587,17 +586,17 @@ impl SupervisorChildSessions {
         self.inner.any_running().await
     }
 
-    /// The last [`Self::any_running`] verdict, without awaiting the
-    /// registry: the session summary counts this session as working
-    /// while any of its children still runs.
+    /// The unsettled children at the last registry change, without
+    /// awaiting the registry: the session summary counts this session as
+    /// working while any of its children still runs.
     #[must_use]
-    pub fn has_running_children(&self) -> bool {
+    pub fn running_children(&self) -> usize {
         *self.inner.running.borrow()
     }
 
-    /// A feed that changes whenever [`Self::has_running_children`] flips.
+    /// A feed that changes whenever [`Self::running_children`] changes.
     #[must_use]
-    pub fn subscribe_running(&self) -> tokio::sync::watch::Receiver<bool> {
+    pub fn subscribe_running(&self) -> tokio::sync::watch::Receiver<usize> {
         self.inner.running.subscribe()
     }
 
@@ -882,14 +881,19 @@ impl SupervisorChildSessionsInner {
         any_unsettled(&children).await
     }
 
-    /// Re-read [`Self::any_running`] into the `running` feed after a
+    /// Re-read the unsettled-child count into the `running` feed after a
     /// registry change (a registration, a settle, a close walk). The read
     /// and the publish share one hold of the children lock, so racing
     /// refreshes publish in order and the last one always reflects the
     /// registry after every change that preceded it.
     pub(crate) async fn refresh_running(&self) {
         let children = self.children.lock().await;
-        let running = any_unsettled(&children).await;
+        let mut running = 0;
+        for record in children.iter() {
+            if !record.lock().await.run.funnel_fired() {
+                running += 1;
+            }
+        }
         self.running.send_if_modified(|current| {
             let changed = *current != running;
             *current = running;

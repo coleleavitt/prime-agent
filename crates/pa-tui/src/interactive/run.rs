@@ -788,12 +788,10 @@ async fn finish_run(
         // keyed by the LATEST event sequence this run has seen, so the unchanged-session re-entry's
         // first draw reuses them. A cursor-less attach never keys (the collapsed default identity
         // could alias).
-        if session.attach_cursor_present {
-            view.stash_layout_handoff(
-                &session.session_id,
-                &session.attach_event_generation,
-                session.last_event_sequence,
-            );
+        if session.attach_cursor_present
+            && let Some(cursor) = &session.event_cursor
+        {
+            view.stash_layout_handoff(&session.session_id, &cursor.generation, cursor.sequence);
         }
     }
     session.release_prompt_stash_session();

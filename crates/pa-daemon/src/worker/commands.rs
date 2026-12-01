@@ -532,7 +532,7 @@ impl Worker {
         self.checkpoint_queue(QueueCheckpoint::Admitted {
             operation: "steer_queued",
         });
-        let _ = self.emit_action_update(&snapshot);
+        self.emit_action_update(&snapshot);
     }
 
     fn handle_abort(&self, payload: &Value) -> DaemonResponse {
@@ -838,7 +838,7 @@ impl Worker {
         self.checkpoint_queue(QueueCheckpoint::Settle {
             operation: "queue_cleared",
         });
-        let _ = self.emit_action_update(&snapshot);
+        self.emit_action_update(&snapshot);
         for row in &dropped_agent_rows {
             self.bounce_cleared_agent_message(row);
         }
@@ -1024,7 +1024,7 @@ impl Worker {
         // object, so the #235 engine-drop teardown cannot run yet — dispose explicitly.
         self.engine.dispose_kernel().await;
         let active_session_id = self.core.lock_or_recover().active_session_id.clone();
-        let _ = self.emit_session_closed(&active_session_id, reason.session_closed_reason());
+        self.emit_session_closed(&active_session_id, reason.session_closed_reason());
         let _ = self.record_recovery(false, reason.recovery_operation());
         self.release_session_lease();
         // The session runtime ended (TS `prime-agent stop <agent>`): the

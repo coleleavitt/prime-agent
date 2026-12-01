@@ -187,7 +187,7 @@ impl Worker {
         }
         if restored_any {
             let snapshot = session_snapshot(&self.core.lock_or_recover());
-            let _ = self.emit_action_update(&snapshot);
+            self.emit_action_update(&snapshot);
         }
         // The children close before the exit (an unreachable child must not
         // block the worker's own exit); their resume entries and scheduled

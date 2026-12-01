@@ -21,7 +21,7 @@ flowchart LR
     K["Python kernel<br/>prime-agent-runtime rlm<br/>the hands"]
     P["Model provider<br/>pa-ai"]
 
-    C <-->|"unix socket<br/>daemon wire, protocol 7"| S
+    C <-->|"unix socket<br/>daemon wire, protocol 8"| S
     S <-->|"supervisor link"| W
     C <-.->|"direct attach<br/>single-use ticket"| W
     W <-->|"JSONL frames<br/>kernel protocol 5"| K

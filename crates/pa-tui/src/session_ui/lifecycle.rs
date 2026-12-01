@@ -1,6 +1,8 @@
 //! The open/attach/reattach pipeline (the session selection's open, the
 //! §10 reattach, the attach fold, and the transcript rebuild it feeds),
 //! the stats refresh (inline and background), and the detach/exit request helpers.
+use pa_types::daemon::{DaemonEventCursor, DaemonLiveState, DaemonResumeCursor};
+
 use super::{
     ActivityUpdates,
     AgentView,
@@ -27,6 +29,7 @@ use super::{
     RecoveryKind,
     ReloadNote,
     Result,
+    Resumed,
     ResyncBash,
     SessionSelection,
     SessionUi,
@@ -103,7 +106,7 @@ impl SessionUi {
             session_id: String::new(),
             attach_event_generation: String::new(),
             attach_event_sequence: 0,
-            last_event_sequence: 0,
+            event_cursor: None,
             attach_cursor_present: false,
             inbox_notice: None,
             session_name: None,
@@ -146,6 +149,7 @@ impl SessionUi {
             pasted_images: BTreeMap::default(),
             next_image_marker_id: 1,
             pending_snapshot: None,
+            pending_streaming_message: None,
             trim_after_frame: false,
             pending_model: None,
             pending_model_provider: None,
@@ -316,13 +320,10 @@ impl SessionUi {
             anyhow::bail!("the session's durable id is unknown; cannot reattach");
         }
         let anchor = self.reader_anchor(view);
-        let attach = tokio::time::timeout(
-            REATTACH_BUDGET,
-            self.attach_session(&durable, DockFold::Held),
-        )
-        .await;
-        match attach {
-            Ok(Ok(())) => {}
+        let attach =
+            tokio::time::timeout(REATTACH_BUDGET, self.resume_session(&durable, view)).await;
+        let resumed = match attach {
+            Ok(Ok(resumed)) => resumed,
             Ok(Err(error)) => {
                 // Same disposal: the reconnect driver installs a fresh one next attempt.
                 self.client.hard_close();
@@ -338,10 +339,13 @@ impl SessionUi {
                 self.client.hard_close();
                 return Ok(ReattachOutcome::AttachBudgetExceeded);
             }
-        }
+        };
         // Flush the attach snapshot BEFORE the banner lands: the rebuild replaces the transcript
-        // from the snapshot, so the banner must come after it to survive the rebuild.
-        self.resync_view(anchor, view).await;
+        // from the snapshot, so the banner must come after it to survive the rebuild. A replayed
+        // attach kept the transcript and caught it up.
+        if matches!(resumed, Resumed::Snapshot) {
+            self.resync_view(anchor, view).await;
+        }
         match kind {
             RecoveryKind::Update => match complete {
                 Some(false) => view.push_entry(crate::chat::ChatEntry::Status {
@@ -379,15 +383,65 @@ impl SessionUi {
     }
 
     /// Detach the current session and attach `id`, rebuilding the transcript from the slim attach
-    /// snapshot; a direct worker link serves the attach when the supervisor issues a ticket (a
-    /// failed direct attach retries once over the supervisor). The NEW attach lands before the old
-    /// id detaches: a failed re-attach must not strand the pane locally bound but server-detached.
+    /// snapshot. The NEW attach lands before the old id detaches: a failed re-attach must not
+    /// strand the pane locally bound but server-detached.
     pub(crate) async fn attach_session(
         &mut self,
         active_session_id: &str,
         dock_fold: DockFold,
     ) -> Result<()> {
-        let previous = self.active_session_id.clone();
+        let data = self.request_attach(active_session_id, None).await?;
+        self.fold_attach(data, dock_fold).await
+    }
+
+    /// Re-attach the mounted session after a lost connection. The attach carries the view's event
+    /// cursor: when the daemon still holds the events after it, the view keeps its transcript and
+    /// applies them (`Resumed::Replayed`); otherwise the snapshot folds like any attach and the
+    /// caller rebuilds the view from it.
+    pub(crate) async fn resume_session(
+        &mut self,
+        active_session_id: &str,
+        view: &mut AgentView,
+    ) -> Result<Resumed> {
+        let cursor = self.event_cursor.clone();
+        let mut data = self
+            .request_attach(active_session_id, cursor.as_ref())
+            .await?;
+        let replayed = data
+            .as_object_mut()
+            .and_then(|object| object.remove("replayEvents"));
+        if let Some(Value::Array(events)) = replayed {
+            // The view keeps its transcript and applies the events it missed, in order (the
+            // ones that already arrived live drop as duplicates); the connection-scoped feeds
+            // refresh as after any attach.
+            for event in events
+                .iter()
+                .filter_map(crate::daemon_client::client_event_from_value)
+            {
+                self.apply_client_event(event, view);
+            }
+            self.connection
+                .on(crate::interactive::reconnect::ConnectionEvent::Attached);
+            self.roster.clear();
+            self.subscribe_roster().await;
+            self.spawn_heartbeat_refresh();
+            self.spawn_command_catalog_refresh();
+            self.spawn_bash_activity_refresh();
+            self.spawn_factory_refresh();
+            self.dirty = true;
+            return Ok(Resumed::Replayed);
+        }
+        self.fold_attach(data, DockFold::Held).await?;
+        Ok(Resumed::Snapshot)
+    }
+
+    /// The attach request: a direct worker link serves it when the supervisor issues a ticket (a
+    /// failed direct attach retries once over the supervisor).
+    async fn request_attach(
+        &mut self,
+        active_session_id: &str,
+        resume: Option<&DaemonEventCursor>,
+    ) -> Result<Value> {
         // A direct link is bound to one session: drop it when switching.
         if self
             .client
@@ -413,7 +467,12 @@ impl SessionUi {
             // `elide_snapshot_images`: the transcript arrives without the base64 image payloads, so
             // an image-heavy session's attach stops transferring megabytes.
             capabilities: Some(attach_capabilities()),
-            resume_cursor: None,
+            resume_cursor: resume.map(|cursor| DaemonResumeCursor {
+                active_session_id: None,
+                generation: Some(cursor.generation.clone()),
+                sequence: Some(cursor.sequence),
+                event_sequence: None,
+            }),
             telemetry_disabled: self.telemetry_disabled.filter(|disabled| *disabled),
             recovery_config: None,
             env: client_env.clone(),
@@ -425,12 +484,12 @@ impl SessionUi {
             .upgrade_direct(active_session_id)
             .await
             .unwrap_or(false);
-        let attached = match self
+        match self
             .client
             .request_ok(attach_command(active_session_id))
             .await
         {
-            Ok(data) => data,
+            Ok(data) => Ok(data),
             Err(error) => {
                 if !direct_attached {
                     return Err(error);
@@ -438,10 +497,15 @@ impl SessionUi {
                 self.client.drop_direct();
                 self.client
                     .request_ok(attach_command(active_session_id))
-                    .await?
+                    .await
             }
-        };
-        let data = attached;
+        }
+    }
+
+    /// Fold an attach response into the session: the identity, the event cursor, the dock feeds,
+    /// and the pending snapshot the next rebuild renders.
+    async fn fold_attach(&mut self, data: Value, dock_fold: DockFold) -> Result<()> {
+        let previous = self.active_session_id.clone();
         let attach = attach_data_from_response(data)?;
         // The bash slot follows the attached session's live state: the captured
         // state drives the next rebuild's resync edge.
@@ -480,9 +544,14 @@ impl SessionUi {
         self.attach_event_generation
             .clone_from(&reconstructed.event_generation);
         self.attach_event_sequence = reconstructed.last_event_sequence;
-        // The live tracker starts at the attach's value; the cursor-presence gate
-        // keeps a cursor-less attach from stashing a handoff.
-        self.last_event_sequence = reconstructed.last_event_sequence;
+        // The live cursor starts at the attach's: every event at or below it is in the snapshot
+        // (and may still arrive live; it drops). The cursor-presence gate keeps a cursor-less
+        // attach from stashing a handoff.
+        self.event_cursor =
+            (!reconstructed.event_generation.is_empty()).then(|| DaemonEventCursor {
+                generation: reconstructed.event_generation.clone(),
+                sequence: reconstructed.last_event_sequence,
+            });
         self.attach_cursor_present = reconstructed.cursor_present;
         self.inbox_notice.clone_from(&reconstructed.inbox_notice);
         self.connection
@@ -557,13 +626,28 @@ impl SessionUi {
         self.goal_view.seed(reconstructed.goal.unwrap_or_default());
         // The resynced state owns the loader: a turn still live behind the
         // re-attach keeps the spinner, one that died with the old link does not.
-        let streaming = attach.snapshot.get("state").is_some_and(|state| {
-            ["isStreaming", "isCompacting"]
-                .iter()
-                .any(|flag| state.get(flag).and_then(Value::as_bool).unwrap_or(false))
-        });
+        // The live state says so directly; a protocol-7 daemon only has the state flags.
+        let streaming = match attach
+            .snapshot
+            .get("liveState")
+            .and_then(|state| serde_json::from_value::<DaemonLiveState>(state.clone()).ok())
+        {
+            Some(live) => live.running || live.compacting,
+            None => attach.snapshot.get("state").is_some_and(|state| {
+                ["isStreaming", "isCompacting"]
+                    .iter()
+                    .any(|flag| state.get(flag).and_then(Value::as_bool).unwrap_or(false))
+            }),
+        };
         self.turn_active = streaming;
         self.streaming_index = None;
+        // A reply in progress shows as its partial text; the next update continues it.
+        self.pending_streaming_message = attach
+            .snapshot
+            .get("summary")
+            .and_then(|summary| summary.get("streamingMessage"))
+            .filter(|message| message.is_object())
+            .cloned();
         // The turn-end watermark restarts only when the mounted session CHANGES: an end owed by the
         // detached session's stream must not pin the watermark (without the reset a later prompt's
         // ack would re-arm `turn_active` against an end count that can never catch up); a
@@ -688,6 +772,9 @@ impl SessionUi {
         }
         let snapshot = self.pending_snapshot.take().unwrap_or_default();
         self.replace_transcript(snapshot, view);
+        if let Some(message) = self.pending_streaming_message.take() {
+            self.apply_assistant_message(&message, true, None, view);
+        }
         if let Some(message) = self.pending_model_fallback_message.take() {
             view.push_entry(ChatEntry::Status {
                 text: format!("\u{26a0} {message}"),

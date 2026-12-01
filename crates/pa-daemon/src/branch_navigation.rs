@@ -305,7 +305,11 @@ impl TreeNavigation {
                     return response_failure(None, "navigate_tree", &error.to_string(), None);
                 }
             }
-            (store.branch_file_entries(), summary_entry)
+            let branch_entries = store.branch_file_entries();
+            // The leaf moved (a tree navigation, or the conversation half of a rewind): the
+            // history a client shows changed, so earlier cursors stop replaying.
+            core.event_log.rewrite_history();
+            (branch_entries, summary_entry)
         };
         // TS `Boolean(summaryText)`: a created summary entry means the navigation rebuilt
         // the context across a compaction-style cut; a plain move reloads faithfully.
@@ -481,7 +485,10 @@ impl TreeNavigation {
                     });
                 forked.trace_upload.clone_from(&transferred);
             }
-            (core.store.replace(forked), transferred)
+            let previous = core.store.replace(forked);
+            // Another session file took the store: earlier cursors stop replaying.
+            core.event_log.rewrite_history();
+            (previous, transferred)
         };
         if let Some(traces) = &transferred {
             // The fork was rewritten before its controller existed; the

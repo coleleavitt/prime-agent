@@ -15,11 +15,26 @@ pub const DAEMON_PROTOCOL_NAME: &str = "prime-agent.daemon";
 /// for that command must answer well inside this window (its own budget
 /// is half of it, the supervisor's `REMOTE_MESH_PEERS_REFRESH_WAIT`).
 pub const AGENT_PEER_LIST_REQUEST_TIMEOUT_MS: u64 = 5_000;
-pub const DAEMON_PROTOCOL_VERSION: u64 = 7;
-/// Revision 30 publishes `deletedDescendantUsage` on saved-session rows (landing ahead of TS main:
-/// the Rust lifecycle captures the tombstoned child's usage before the unlink).
-pub const DAEMON_SCHEMA_REVISION: u64 = 30;
-pub const DAEMON_SCHEMA_ID: &str = "protocol-7-schema-30-8e4b17c2a9f5";
+/// Protocol 8 adds the attach replay contract ([`EVENT_REPLAY_CAPABILITY`]) and the live
+/// session state ([`DaemonLiveState`]); a protocol-7 client still attaches as before.
+pub const DAEMON_PROTOCOL_VERSION: u64 = 8;
+/// The oldest client protocol the daemon serves: protocol 8 only added opt-in surfaces.
+pub const DAEMON_MIN_CLIENT_PROTOCOL_VERSION: u64 = 7;
+/// Revision 31: an attach with a resume cursor replays the missed session events
+/// (`replayEvents`), the attach summary carries the in-progress `streamingMessage`, and the
+/// snapshot's `liveState` plus the `live_state` event report what the session is doing.
+pub const DAEMON_SCHEMA_REVISION: u64 = 31;
+pub const DAEMON_SCHEMA_ID: &str = "protocol-8-schema-31-3c91d7a0b6e4";
+
+/// The attach replay contract, both a client and a server capability. A server that advertises
+/// it answers an attach that carries a `resumeCursor` of the current event generation with the
+/// session events after that cursor (`replayEvents`, in order, each with `meta.replayed`) and no
+/// transcript; any other cursor gets the full snapshot and a [`DaemonReplayGap`] reason. A client
+/// that sends it on attach is subscribed to the session's events before the worker takes the
+/// snapshot, so no event falls between the snapshot and the live stream; in exchange it must drop
+/// every event at or below the attach cursor of the same generation (they can arrive before the
+/// attach response).
+pub const EVENT_REPLAY_CAPABILITY: &str = "event_replay";
 
 /// The `fork_export` refusal for a session without a file: the client's cue to fork in place
 /// instead (upstream #1389).
@@ -63,6 +78,15 @@ pub struct DaemonEventCursor {
     pub sequence: DaemonEventSequence,
 }
 
+impl DaemonEventCursor {
+    /// Whether the event at this cursor is one a client holding `held` already has: the same
+    /// generation, not past it. An event of another generation is never covered.
+    #[must_use]
+    pub fn covered_by(&self, held: &DaemonEventCursor) -> bool {
+        self.generation == held.generation && self.sequence <= held.sequence
+    }
+}
+
 /// Resume cursor accepted on attach. The TS wire shape is a union (`DaemonEventCursor`, or a bare
 /// `eventSequence`, each with optional `activeSessionId`); this optional-field struct accepts both
 /// forms and serializes each back to its original shape.
@@ -87,6 +111,21 @@ pub enum DaemonReplayStatus {
     Unavailable,
 }
 
+/// Why an attach could not replay from the client's cursor; the attach answers the full snapshot
+/// instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonReplayGap {
+    /// The events after the cursor no longer fit the worker's replay window.
+    CursorTooOld,
+    /// The cursor belongs to another event generation: an earlier worker process (its sequence
+    /// lived in memory), or history the session rewrote since (compaction, tree navigation,
+    /// rewind, a session replacement). A cursor without a generation is never trusted.
+    GenerationChanged,
+    /// The cursor is ahead of the session's last event.
+    CursorAhead,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonReplayInfo {
@@ -99,7 +138,7 @@ pub struct DaemonReplayInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_cursor: Option<DaemonEventCursor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    pub reason: Option<DaemonReplayGap>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,6 +163,7 @@ mod command;
 pub mod framing;
 pub mod herdr_env;
 pub mod launch_env;
+mod live_state;
 mod outbound;
 mod plane;
 pub mod update_flow;
@@ -141,6 +181,7 @@ pub use command::{
     StreamingBehavior,
     TranscriptPage,
 };
+pub use live_state::{DaemonLiveState, DaemonLiveTool, LIVE_STATE_EVENT};
 pub use outbound::{
     DaemonClosingReason,
     DaemonErrorInfo,
@@ -217,3 +258,25 @@ pub use worker::{
     DurableDaemonCreateCommand,
     PayloadEncoding,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::DaemonEventCursor;
+
+    fn cursor(generation: &str, sequence: u64) -> DaemonEventCursor {
+        DaemonEventCursor {
+            generation: generation.to_string(),
+            sequence,
+        }
+    }
+
+    #[test]
+    fn an_event_is_covered_only_by_a_cursor_of_its_generation_at_or_past_it() {
+        let held = cursor("g.1", 10);
+        assert!(cursor("g.1", 9).covered_by(&held));
+        assert!(cursor("g.1", 10).covered_by(&held));
+        assert!(!cursor("g.1", 11).covered_by(&held));
+        // A rewrite or another worker process starts a new generation: never a duplicate.
+        assert!(!cursor("g.2", 3).covered_by(&held));
+    }
+}

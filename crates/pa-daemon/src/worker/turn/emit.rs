@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pa_types::sync::MutexExt;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::super::session_core::SEND_NOW_CUT_MESSAGE;
 use super::super::{
@@ -19,7 +19,6 @@ use super::super::{
     TurnSettle,
 };
 use crate::agent_engine::AgentSessionEngine;
-use crate::protocol::{DaemonOutbound, create_daemon_event_meta};
 use crate::types::SessionActionSnapshot;
 
 /// What the emit path tells the turn's settle; written on the blocking emit thread, read
@@ -317,7 +316,6 @@ impl EmitContext {
     /// Park a streaming update in the coalescer; `false` once the turn joined.
     fn park_update(
         &self,
-        core: &mut SessionCore,
         message: AssistantSnapshot,
         stream_event: Option<&Value>,
         stream_kind: Option<&str>,
@@ -336,42 +334,21 @@ impl EmitContext {
             }
             append_event_log(&[event]);
         }
-        let sequence = core.last_event_sequence + 1;
-        core.last_event_sequence = sequence;
         let delta = stream_event
             .and_then(|event| event.get("delta"))
             .and_then(Value::as_str)
             .unwrap_or_default();
         self.coalescer
-            .park_update(message, stream_kind.unwrap_or_default(), delta, sequence)
+            .park_update(message, stream_kind.unwrap_or_default(), delta)
     }
 
-    /// Sequence the frames and send them direct while their sequence still owns the store
+    /// Sequence the frames and send them direct while the caller still owns the store
     /// lock, so another row cannot overtake them; the parked update flushes first, pure
     /// updates stay parked.
     fn send_frames(&self, core: &mut SessionCore, frames: Vec<Value>) {
         append_event_log(&frames);
-        let mut direct_payloads: Vec<Vec<u8>> = Vec::new();
-        for event_json in frames {
-            let sequence = core.last_event_sequence + 1;
-            core.last_event_sequence = sequence;
-            let meta = create_daemon_event_meta(
-                &core.active_session_id,
-                sequence,
-                None,
-                Some(&core.generation),
-            );
-            let outbound = DaemonOutbound::SessionEvent {
-                active_session_id: core.active_session_id.clone(),
-                event: event_json,
-                meta: Some(meta),
-                rest: Map::default(),
-            };
-            let payload = serde_json::to_vec(&outbound).unwrap_or_default();
-            direct_payloads.push(payload);
-        }
-        if !direct_payloads.is_empty() {
-            self.coalescer.send_direct(&direct_payloads, &self.events);
+        if !frames.is_empty() {
+            self.coalescer.send_direct(core, &self.events, frames);
         }
     }
 }
@@ -439,7 +416,7 @@ impl EmitState {
             EngineEvent::AssistantUpdate {
                 message,
                 stream_event,
-            } => return assistant_update_frames(context, core, message, stream_event),
+            } => return assistant_update_frames(context, message, stream_event),
             EngineEvent::AssistantMessage(message) => {
                 vec![json!({ "type": "message_end", "message": message })]
             }
@@ -612,7 +589,6 @@ impl EmitState {
 /// `None` once the turn joined.
 fn assistant_update_frames(
     context: &EmitContext,
-    core: &mut SessionCore,
     message: AssistantSnapshot,
     stream_event: Option<Value>,
 ) -> Option<Vec<Value>> {
@@ -627,7 +603,7 @@ fn assistant_update_frames(
     );
     if !starts_message && !settles_run {
         return context
-            .park_update(core, message, stream_event.as_ref(), stream_kind)
+            .park_update(message, stream_event.as_ref(), stream_kind)
             .then(Vec::new);
     }
     // Unreachable for streamed partials; a failed conversion frames nothing.
@@ -673,9 +649,18 @@ fn persist_event(core: &mut SessionCore, event: &EngineEvent) -> bool {
                 let _ = store.persist_entry("message", json!({ "message": message }));
             }
         }
-        EngineEvent::ToolExecutionStart { tool_call_id, .. } => {
-            core.running_tool_calls
-                .insert(tool_call_id.clone(), crate::util::now_ms());
+        EngineEvent::ToolExecutionStart {
+            tool_call_id,
+            tool_name,
+            ..
+        } => {
+            core.running_tool_calls.insert(
+                tool_call_id.clone(),
+                super::super::session_core::RunningToolCall {
+                    name: tool_name.clone(),
+                    started_at: crate::util::now_ms(),
+                },
+            );
             core.tool_use_count += 1;
         }
         EngineEvent::ToolExecutionEnd { tool_call_id, .. } => {
@@ -696,6 +681,9 @@ fn persist_event(core: &mut SessionCore, event: &EngineEvent) -> bool {
                         "micros": persist_started.elapsed().as_micros(),
                     }),
                 );
+                // The compaction rewrote the history a client shows: earlier cursors stop
+                // replaying.
+                core.event_log.rewrite_history();
             }
         }
         // The durable mirror of a goal-state change: each row is the new state.

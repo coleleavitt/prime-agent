@@ -1,6 +1,7 @@
 //! Command routing between clients and workers: the route tables, the
 //! per-request deadlines, and the worker-not-connected refusal.
 use anyhow::Context as _;
+use pa_types::daemon::EVENT_REPLAY_CAPABILITY;
 use pa_types::sync::MutexExt;
 
 use super::{
@@ -435,10 +436,40 @@ impl Supervisor {
                 worker_command = "attach";
             }
         }
-        let Some(response) = self
+        // An `event_replay` attach subscribes before the forward, so the worker's snapshot
+        // cursor cannot pass an event the subscription misses; the client drops the events the
+        // snapshot already holds. A refused attach takes the early subscription back.
+        let replay_client = match command {
+            DaemonCommand::Attach { capabilities, .. }
+            | DaemonCommand::Reattach { capabilities, .. } => {
+                capabilities.as_deref().is_some_and(|capabilities| {
+                    capabilities
+                        .iter()
+                        .any(|capability| capability == EVENT_REPLAY_CAPABILITY)
+                })
+            }
+            _ => false,
+        };
+        let early_subscription = replay_client && !route.attached.contains(&resident.worker_id);
+        if early_subscription {
+            route
+                .attached
+                .attach(&self.session_subscribers, &resident.worker_id);
+        }
+        let response = self
             .forward_to_worker(&route, &resident, worker_command, payload, timeout)
-            .await
-        else {
+            .await;
+        let accepted = match &response {
+            Some(Ok(WorkerReply::Typed(response))) => response.success,
+            Some(Ok(WorkerReply::Relayed(relay))) => relay.success == Some(true),
+            Some(Err(_)) | None => false,
+        };
+        if early_subscription && !accepted {
+            route
+                .attached
+                .detach(&self.session_subscribers, &resident.worker_id);
+        }
+        let Some(response) = response else {
             return (Vec::new(), false);
         };
         let rebound = rebound_to.is_some();
@@ -792,7 +823,8 @@ impl Supervisor {
         if let Some(client) = data.get_mut("client") {
             client["capabilities"] = json!(client_capabilities);
         }
-        if wants_chunked(&client_capabilities) {
+        // A resumed attach carries replayed events and no transcript: nothing to stream.
+        if wants_chunked(&client_capabilities) && data.get("replayEvents").is_none() {
             let purpose = if matches!(route.command, DaemonCommand::Reattach { .. }) {
                 SnapshotPurpose::Replacement
             } else {

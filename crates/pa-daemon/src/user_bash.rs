@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use pa_types::sync::MutexExt;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -986,25 +986,5 @@ pub(crate) fn emit_session_event_frame(
     events: &Arc<crate::worker::EventPump>,
     event: Value,
 ) {
-    use crate::protocol::{DaemonOutbound, create_daemon_event_meta};
-    use crate::worker::OutboundFrame;
-    let mut core = core.lock_or_recover();
-    let sequence = core.last_event_sequence + 1;
-    core.last_event_sequence = sequence;
-    let meta = create_daemon_event_meta(
-        &core.active_session_id,
-        sequence,
-        None,
-        Some(&core.generation),
-    );
-    let active_session_id = core.active_session_id.clone();
-    let outbound = DaemonOutbound::SessionEvent {
-        active_session_id,
-        event,
-        meta: Some(meta),
-        rest: Map::default(),
-    };
-    let payload = serde_json::to_vec(&outbound).unwrap_or_default();
-    drop(core);
-    events.send(OutboundFrame::session_event(payload));
+    core.lock_or_recover().emit_event(events, event);
 }

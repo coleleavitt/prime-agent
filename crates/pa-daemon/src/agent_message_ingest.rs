@@ -314,7 +314,7 @@ impl Worker {
         self.checkpoint_queue(crate::worker::QueueCheckpoint::Settle {
             operation: "queue_mutated",
         });
-        let _ = self.emit_action_update(&snapshot);
+        self.emit_action_update(&snapshot);
         (
             json!({ "steering": steering, "followUp": follow_up }),
             dropped,

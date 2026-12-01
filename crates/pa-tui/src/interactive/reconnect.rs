@@ -550,14 +550,16 @@ impl Recovery {
         let anchor = session.reader_anchor(view);
         let attempt = tokio::time::timeout(
             Duration::from_secs(SESSION_RECONNECT_ATTEMPT_TIMEOUT_S),
-            session.attach_session(&active_session_id, crate::session_ui::DockFold::Held),
+            session.resume_session(&active_session_id, view),
         )
         .await;
         match attempt {
-            Ok(Ok(())) => {
+            Ok(Ok(resumed)) => {
                 // The resynced transcript replaces the chat, then the reconnected status
-                // lands on the rebuilt chat.
-                session.resync_view(anchor, view).await;
+                // lands on the rebuilt chat; a replayed attach caught the chat up in place.
+                if matches!(resumed, crate::session_ui::Resumed::Snapshot) {
+                    session.resync_view(anchor, view).await;
+                }
                 session.connection_event(ConnectionEvent::SessionAttached, view);
                 session.spawn_heartbeat_refresh();
             }

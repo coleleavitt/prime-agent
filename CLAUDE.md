@@ -36,7 +36,7 @@ API. Precedence when they disagree: explicit user instruction â†’ `AGENTS.md` â†
 
 | process | code | notes |
 |---|---|---|
-| client / TUI | `pa-cli` + `pa-tui` | speaks the daemon wire (`pa-types::daemon`, protocol 7) |
+| client / TUI | `pa-cli` + `pa-tui` | speaks the daemon wire (`pa-types::daemon`, protocol 8; 7 still served) |
 | supervisor | `pa-daemon::supervisor` | owns the socket lease, routing, roster, worker lifecycle; optional TCP listener (#3203) |
 | session worker | `pa-daemon::worker` + `pa-core::session_engine` | one per active session; journals to `~/.prime/agent/sessions` |
 | Python kernel | `prime-agent-runtime/src/rlm/repl.py` | JSONL protocol **6** with `pa-core::kernel` (`REPL_PROTOCOL_VERSION`) |

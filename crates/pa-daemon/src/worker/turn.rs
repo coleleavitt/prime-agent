@@ -6,16 +6,12 @@ use pa_types::sync::MutexExt;
 
 use super::{
     AgentMessageDigest,
-    DaemonOutbound,
     EventPump,
     Lane,
-    Map,
     Notify,
-    OutboundFrame,
     PromptRequest,
     QueueCheckpoint,
     QueuedItem,
-    Result,
     SessionActionSnapshot,
     SessionCore,
     TurnSettle,
@@ -23,7 +19,6 @@ use super::{
     WorkerRecoveryJournal,
     checkpoint_queue_recovery,
     compact_action_label,
-    create_daemon_event_meta,
     emit_refinement_event_for_session,
     emit_refinement_row,
     gather_delivery_batch,
@@ -46,7 +41,6 @@ pub(super) struct TurnRunner {
     pub(crate) events: Arc<EventPump>,
     pub(super) engine: std::sync::Arc<AgentSessionEngine>,
     pub(super) recovery: Arc<Mutex<Option<WorkerRecoveryJournal>>>,
-    pub(super) active_session_id: String,
     pub(super) roster_pushes: crate::roster_activity::RosterPushQueue,
     /// The idle passivation's live-bash gate.
     pub(super) user_bash: std::sync::Arc<crate::user_bash::UserBash>,
@@ -153,7 +147,7 @@ impl TurnRunner {
                     }
                     let snapshot = Self::snapshot_from(&core);
                     drop(core);
-                    let _ = self.emit_action_update(&snapshot);
+                    self.emit_action_update(&snapshot);
                 }
                 self.push_roster_delta();
                 self.run_turn(engine, lane, items).await;
@@ -423,20 +417,15 @@ impl TurnRunner {
             custom_message: first.custom_message.clone(),
             origin: Some(turn_origin(first)),
         };
-        let coalescer = {
-            let core = self.core.lock_or_recover();
-            Arc::new(crate::streaming::TurnStreamCoalescer::new(
-                core.active_session_id.clone(),
-                core.generation.clone(),
-            ))
-        };
+        let coalescer = Arc::new(crate::streaming::TurnStreamCoalescer::new());
         let flusher = {
             let coalescer = Arc::clone(&coalescer);
+            let core = Arc::clone(&self.core);
             let events = self.events.clone();
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(crate::streaming::UPDATE_FLUSH_INTERVAL).await;
-                    if !coalescer.flush_pending(&events) {
+                    if !coalescer.flush_pending(&core, &events) {
                         break;
                     }
                 }
@@ -495,7 +484,7 @@ impl TurnRunner {
         let _ = turn.await;
         // The emit path is joined: a stale parked partial must not
         // surface after the settle events.
-        coalescer.close();
+        coalescer.close(&mut self.core.lock_or_recover());
         flusher.abort();
         let accepted_rows = signals
             .accepted_prefix
@@ -631,7 +620,7 @@ impl TurnRunner {
             let _ =
                 tokio::task::spawn_blocking(move || std::fs::File::open(&path)?.sync_all()).await;
         }
-        let _ = self.emit_action_update(&snapshot);
+        self.emit_action_update(&snapshot);
         self.idle_notify.notify_waiters();
     }
 
@@ -745,30 +734,16 @@ impl TurnRunner {
 
     /// The post-turn queue projection: an unchanged snapshot stays
     /// silent.
-    fn emit_action_update(&self, snapshot: &SessionActionSnapshot) -> Result<()> {
+    fn emit_action_update(&self, snapshot: &SessionActionSnapshot) {
         let mut core = self.core.lock_or_recover();
         if core.last_action_snapshot.as_ref() == Some(snapshot) {
-            return Ok(());
+            return;
         }
         core.last_action_snapshot = Some(snapshot.clone());
-        let sequence = core.last_event_sequence + 1;
-        core.last_event_sequence = sequence;
-        let meta = create_daemon_event_meta(
-            &core.active_session_id,
-            sequence,
-            None,
-            Some(&core.generation),
+        core.emit_event(
+            &self.events,
+            json!({ "type": "session_action_update", "actions": snapshot }),
         );
-        let outbound = DaemonOutbound::SessionEvent {
-            active_session_id: core.active_session_id.clone(),
-            event: json!({ "type": "session_action_update", "actions": snapshot }),
-            meta: Some(meta),
-            rest: Map::default(),
-        };
-        let payload = serde_json::to_vec(&outbound)?;
-        drop(core);
-        self.events.send(OutboundFrame::session_event(payload));
-        Ok(())
     }
 
     fn snapshot_from(core: &SessionCore) -> SessionActionSnapshot {
@@ -776,24 +751,7 @@ impl TurnRunner {
     }
 
     fn emit_turn_event(&self, event: Value) {
-        let mut core = self.core.lock_or_recover();
-        let sequence = core.last_event_sequence + 1;
-        core.last_event_sequence = sequence;
-        let meta = create_daemon_event_meta(
-            &core.active_session_id,
-            sequence,
-            None,
-            Some(&core.generation),
-        );
-        let outbound = DaemonOutbound::SessionEvent {
-            active_session_id: self.active_session_id.clone(),
-            event,
-            meta: Some(meta),
-            rest: Map::default(),
-        };
-        let payload = serde_json::to_vec(&outbound).unwrap_or_default();
-        drop(core);
-        self.events.send(OutboundFrame::session_event(payload));
+        self.core.lock_or_recover().emit_event(&self.events, event);
     }
 }
 

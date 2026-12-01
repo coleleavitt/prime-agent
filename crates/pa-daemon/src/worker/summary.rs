@@ -11,7 +11,6 @@ use super::{
     EventPump,
     Map,
     Mutex,
-    OutboundFrame,
     QueueCheckpoint,
     QueueLanes,
     QueuedItem,
@@ -21,7 +20,6 @@ use super::{
     Value,
     Worker,
     checkpoint_queue_recovery,
-    create_daemon_event_meta,
     is_injected_prompt_item,
     is_rlm_child_status_item,
     json,
@@ -220,58 +218,33 @@ impl Worker {
     }
 
     /// Sequence and broadcast one `session_event` for the queue projection.
-    pub(crate) fn emit_action_update(&self, snapshot: &SessionActionSnapshot) -> Result<()> {
+    pub(crate) fn emit_action_update(&self, snapshot: &SessionActionSnapshot) {
         let mut core = self.core.lock_or_recover();
         // TS `_emitQueueUpdate`: an unchanged projection stays silent (an
         // empty queue before and after a turn is not an update).
         if core.last_action_snapshot.as_ref() == Some(snapshot) {
-            return Ok(());
+            return;
         }
         core.last_action_snapshot = Some(snapshot.clone());
-        let sequence = core.last_event_sequence + 1;
-        core.last_event_sequence = sequence;
-        let meta = create_daemon_event_meta(
-            &core.active_session_id,
-            sequence,
-            None,
-            Some(&core.generation),
+        core.emit_event(
+            &self.events,
+            json!({ "type": "session_action_update", "actions": snapshot }),
         );
-        let outbound = DaemonOutbound::SessionEvent {
-            active_session_id: core.active_session_id.clone(),
-            event: json!({ "type": "session_action_update", "actions": snapshot }),
-            meta: Some(meta),
-            rest: Map::default(),
-        };
-        let payload = serde_json::to_vec(&outbound)?;
-        drop(core);
-        self.events.send(OutboundFrame::session_event(payload));
-        Ok(())
     }
 
     pub(crate) fn emit_session_closed(
         &self,
         active_session_id: &str,
         reason: DaemonSessionClosedReason,
-    ) -> Result<()> {
-        let mut core = self.core.lock_or_recover();
-        let sequence = core.last_event_sequence + 1;
-        core.last_event_sequence = sequence;
-        let meta = create_daemon_event_meta(
-            &core.active_session_id,
-            sequence,
-            None,
-            Some(&core.generation),
-        );
-        let outbound = DaemonOutbound::SessionClosed {
-            active_session_id: active_session_id.to_string(),
-            reason,
-            meta: Some(meta),
-            rest: Map::default(),
-        };
-        let payload = serde_json::to_vec(&outbound)?;
-        drop(core);
-        self.events.send(OutboundFrame::session_event(payload));
-        Ok(())
+    ) {
+        self.core
+            .lock_or_recover()
+            .emit_frame(&self.events, |meta| DaemonOutbound::SessionClosed {
+                active_session_id: active_session_id.to_string(),
+                reason,
+                meta: Some(meta),
+                rest: Map::default(),
+            });
     }
 }
 
@@ -326,23 +299,7 @@ pub(crate) fn emit_worker_event_with(
 
 /// Sequence and enqueue an event while its caller still owns the session store lock.
 pub(crate) fn emit_worker_event_locked(core: &mut SessionCore, events: &EventPump, event: Value) {
-    let sequence = core.last_event_sequence + 1;
-    core.last_event_sequence = sequence;
-    let meta = create_daemon_event_meta(
-        &core.active_session_id,
-        sequence,
-        None,
-        Some(&core.generation),
-    );
-    let active_session_id = core.active_session_id.clone();
-    let outbound = DaemonOutbound::SessionEvent {
-        active_session_id,
-        event,
-        meta: Some(meta),
-        rest: Map::default(),
-    };
-    let payload = serde_json::to_vec(&outbound).unwrap_or_default();
-    events.send(OutboundFrame::session_event(payload));
+    core.emit_event(events, event);
 }
 
 /// The worker's roster-delta push: the fresh summary rides the supervisor
@@ -353,6 +310,8 @@ pub(crate) fn emit_worker_event_locked(core: &mut SessionCore, events: &EventPum
 /// backstops both).
 pub(crate) struct RosterPushContext {
     pub(crate) core: Arc<Mutex<SessionCore>>,
+    /// The session's event pump: the `live_state` event rides it.
+    pub(crate) events: Arc<EventPump>,
     pub(crate) engine: std::sync::Arc<AgentSessionEngine>,
     pub(crate) user_bash: std::sync::Arc<crate::user_bash::UserBash>,
     pub(crate) roster_link: std::sync::Arc<crate::supervisor_link::SupervisorLink>,
@@ -361,18 +320,29 @@ pub(crate) struct RosterPushContext {
     pub(crate) roster_delta_sequence: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
+/// One activity flush: the `live_state` event when the session's live state changed (every
+/// worker), then the roster delta (a worker with a supervisor link).
 pub(crate) async fn push_roster_delta(context: &RosterPushContext) {
-    if std::env::var_os("PA_WORKER_DISABLE_ROSTER_PUSH").is_some() {
-        return;
-    }
-    if context.worker_token.is_empty() || context.roster_link.socket_path().as_os_str().is_empty() {
-        return;
-    }
+    let roster_disabled = std::env::var_os(crate::roster_activity::ROSTER_PUSH_DISABLE_ENV)
+        .is_some()
+        || context.worker_token.is_empty()
+        || context.roster_link.socket_path().as_os_str().is_empty();
     // A pull may race this push, but both read the counter with their core
     // snapshot held: an equal-counter pull was captured after this push.
     let command = {
-        let (core, inputs) =
+        let (mut core, inputs) =
             SummaryInputs::lock(&context.core, context.engine.as_ref(), &context.user_bash);
+        let state = live_state(&core, &inputs);
+        if core.live_state.as_ref() != Some(&state) {
+            core.emit_event(
+                &context.events,
+                json!({ "type": pa_types::daemon::LIVE_STATE_EVENT, "state": state }),
+            );
+            core.live_state = Some(state);
+        }
+        if roster_disabled {
+            return;
+        }
         let mut summary = session_summary(&core, inputs);
         // The embedded counter is the pre-stamp value: every sequence
         // stamped before the snapshot is at or below it.
@@ -452,7 +422,7 @@ pub(crate) struct SummaryInputs {
     pub(crate) model_fallback_message: Option<String>,
     pub(crate) bash_running: bool,
     pub(crate) quota_parked: bool,
-    pub(crate) subagents_running: bool,
+    pub(crate) running_subagents: usize,
     pub(crate) background_jobs_running: bool,
     /// The model's context window, for the summary's context percentage.
     pub(crate) model_context_window: Option<u64>,
@@ -491,7 +461,7 @@ impl SummaryInputs {
             model_fallback_message: engine.model_fallback_message(),
             bash_running: user_bash.is_running(),
             quota_parked: engine.is_quota_parked(),
-            subagents_running: engine.has_running_subagents(),
+            running_subagents: engine.running_subagents(),
             background_jobs_running: engine.has_running_background_jobs(),
             model_context_window: engine.model_context_window(),
             progress_note: engine.progress_note(),
@@ -597,7 +567,7 @@ pub(crate) fn session_summary(core: &SessionCore, inputs: SummaryInputs) -> Sess
             .to_string(),
         // Running children keep the session working after its own turn
         // ended: every status surface classifies this activity.
-        activity: if streaming || compacting || inputs.subagents_running {
+        activity: if streaming || compacting || inputs.running_subagents > 0 {
             "working"
         } else {
             "idle"
@@ -620,7 +590,7 @@ pub(crate) fn session_summary(core: &SessionCore, inputs: SummaryInputs) -> Sess
         is_quota_parked: Some(inputs.quota_parked),
         is_bash_running: Some(inputs.bash_running),
         is_running_tools: streaming && !core.running_tool_calls.is_empty(),
-        has_running_subagents: inputs.subagents_running,
+        has_running_subagents: inputs.running_subagents > 0,
         has_running_background_jobs: inputs.background_jobs_running,
         held_by_parent: core.stop.held_by_parent,
         attached_clients: core.attached_client_ids.len() as u32,
@@ -650,13 +620,45 @@ pub(crate) fn session_summary(core: &SessionCore, inputs: SummaryInputs) -> Sess
         feature_status: (!core.feature_status.is_empty()).then(|| core.feature_status.clone()),
         pending_tool_call_count: (!core.running_tool_calls.is_empty())
             .then_some(core.running_tool_calls.len() as u32),
-        oldest_pending_tool_call_started_at: core.running_tool_calls.values().min().copied(),
+        oldest_pending_tool_call_started_at: core
+            .running_tool_calls
+            .values()
+            .map(|call| call.started_at)
+            .min(),
         // The engine's context window, captured with the inputs.
         context_percent: store.and_then(|store| {
             crate::session_stats::store_context_percent(store, inputs.model_context_window)
         }),
         ai_title: store.and_then(|s| s.ai_title().map(str::to_string)),
         blocked_on: crate::side_ux::blocked_on(&core.feature_status),
+    }
+}
+
+/// What the session is doing now: the `live_state` event (on change) and the attach
+/// snapshot's `liveState`.
+pub(crate) fn live_state(
+    core: &SessionCore,
+    inputs: &SummaryInputs,
+) -> pa_types::daemon::DaemonLiveState {
+    let tool = core
+        .running_tool_calls
+        .iter()
+        .max_by(|(left_id, left), (right_id, right)| {
+            left.started_at
+                .cmp(&right.started_at)
+                .then_with(|| left_id.cmp(right_id))
+        })
+        .map(|(tool_call_id, call)| pa_types::daemon::DaemonLiveTool {
+            tool_call_id: tool_call_id.clone(),
+            tool_name: call.name.clone(),
+            started_at: call.started_at,
+        });
+    pa_types::daemon::DaemonLiveState {
+        running: core.busy,
+        compacting: core.compacting,
+        tool,
+        waiting_on_user: crate::side_ux::blocked_on(&core.feature_status),
+        running_subagents: u32::try_from(inputs.running_subagents).unwrap_or(u32::MAX),
     }
 }
 

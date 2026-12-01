@@ -83,7 +83,10 @@ impl SessionNavigation {
             }
             let traces = file.trace_upload.clone();
             // No await or fallible preparation between slot transfer and publication.
-            (core.store.replace(file), traces)
+            let previous = core.store.replace(file);
+            // Another session file took the store: earlier cursors stop replaying.
+            core.event_log.rewrite_history();
+            (previous, traces)
         });
         // And its watches die with the replaced session (TS #2356: the
         // registry is cleared on dispose; stale subscriptions must not

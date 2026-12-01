@@ -325,16 +325,22 @@ impl SessionUi {
             DaemonClientEvent::SessionEvent {
                 active_session_id,
                 event,
-                meta_sequence,
+                cursor,
             } => {
                 if active_session_id != self.active_session_id {
                     return;
                 }
-                // The run's stash keys the LATEST sequence the worker has reported: a turn during
-                // this run advances it, so the re-entry matches the post-turn value the next attach
-                // reports. Monotonic max: a replayed event never lowers it.
-                if meta_sequence > self.last_event_sequence {
-                    self.last_event_sequence = meta_sequence;
+                if let Some(cursor) = cursor {
+                    // The view already holds this event: the attach snapshot covers it, or a
+                    // replay and the live stream both carried it.
+                    if self
+                        .event_cursor
+                        .as_ref()
+                        .is_some_and(|held| cursor.covered_by(held))
+                    {
+                        return;
+                    }
+                    self.event_cursor = Some(cursor);
                 }
                 if let Some(update) = event_to_update(&event) {
                     self.apply_update(update, view);
@@ -894,7 +900,7 @@ impl SessionUi {
 
     /// Apply an assistant message frame: an open streaming message is updated in place; otherwise
     /// the message expands into a chat component plus a card per tool call.
-    fn apply_assistant_message(
+    pub(super) fn apply_assistant_message(
         &mut self,
         message: &Value,
         streaming: bool,

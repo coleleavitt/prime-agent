@@ -33,7 +33,7 @@ impl Worker {
         }
         let event_sequence = {
             let core = self.core.lock_or_recover();
-            core.last_event_sequence
+            core.event_log.last_sequence()
         };
         let mut children = self.engine.rlm_child_snapshots().await;
         // The parent's own RLM node id overlays each child's `parentId`

@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 use serde_json::Value;
 
-use super::QueuedItem;
+use super::{EventPump, QueuedItem};
 use crate::session_store::SessionFile;
 use crate::types::SessionActionSnapshot;
 
@@ -16,8 +16,17 @@ pub(crate) const SEND_NOW_CUT_MESSAGE: &str = "Interrupted to send your message"
 /// tasks, the runner, and the compaction manager via the core mutex.
 pub(crate) struct SessionCore {
     pub(crate) active_session_id: String,
+    /// This worker process's generation id: the fence background work checks to land in the
+    /// session that started it, and the first event generation.
     pub(crate) generation: String,
-    pub(crate) last_event_sequence: u64,
+    /// The session's outbound event stream (sequence, event generation, replay window). Every
+    /// session frame goes through it.
+    pub(crate) event_log: super::event_log::EventLog,
+    /// The in-progress assistant message (wire form) of the running turn, for an attach that
+    /// lands mid-reply: set as streamed updates go out, cleared at the message's end.
+    pub(crate) streaming_message: Option<Value>,
+    /// The last `live_state` this session reported (it is emitted on change only).
+    pub(crate) live_state: Option<pa_types::daemon::DaemonLiveState>,
     pub(crate) store: Option<SessionFile>,
     pub(crate) cwd: String,
     pub(crate) steering: VecDeque<QueuedItem>,
@@ -41,11 +50,10 @@ pub(crate) struct SessionCore {
     pub(crate) shutdown_requested: bool,
     /// True while a compaction run is in flight (TS `isCompacting`).
     pub(crate) compacting: bool,
-    /// The turn's tool calls in flight, keyed by tool-call id, with each
-    /// call's start time (epoch ms): the roster summary derives
-    /// `isRunningTools` from its size and the in-flight count and oldest
-    /// start from its entries.
-    pub(crate) running_tool_calls: std::collections::HashMap<String, u64>,
+    /// The turn's tool calls in flight, keyed by tool-call id: the roster
+    /// summary derives `isRunningTools` from its size and the in-flight count
+    /// and oldest start from its entries; the live state names the newest.
+    pub(crate) running_tool_calls: std::collections::HashMap<String, RunningToolCall>,
     /// The session's tool executions so far (the summary's `toolUseCount`):
     /// bumped per `tool_execution_start` under the same core lock the frames
     /// sequence under, and seeded from the session file when a worker opens
@@ -129,10 +137,94 @@ pub(crate) struct SessionCore {
     pub(crate) cwd_override: bool,
 }
 
+/// One tool call in flight.
+pub(crate) struct RunningToolCall {
+    pub(crate) name: String,
+    /// Epoch milliseconds.
+    pub(crate) started_at: u64,
+}
+
 impl SessionCore {
+    /// A fresh worker's core: no session yet, a new process generation.
+    pub(crate) fn new(active_session_id: String) -> Self {
+        let generation = crate::util::new_display_id();
+        SessionCore {
+            active_session_id,
+            event_log: super::event_log::EventLog::new(&generation),
+            generation,
+            streaming_message: None,
+            live_state: None,
+            store: None,
+            cwd: String::new(),
+            steering: VecDeque::new(),
+            follow_up: VecDeque::new(),
+            busy: false,
+            created: false,
+            attached_client_ids: Vec::new(),
+            abort_requested: false,
+            turn_cancelled: false,
+            turn_completed: false,
+            suppress_aborted_row: false,
+            send_now_cut: false,
+            shutdown_requested: false,
+            last_activity_ms: 0,
+            compacting: false,
+            auto_compaction_enabled: true,
+            // TS seeds `_lastSessionActionSnapshot` with the empty projection:
+            // the first empty snapshot is not an update.
+            last_action_snapshot: Some(SessionActionSnapshot::default()),
+            rlm_depth: 0,
+            runtime_kind: "top-level".to_string(),
+            rlm_child_id: None,
+            parent_active_session_id: None,
+            parent_session_id: None,
+            service_tier: None,
+            active_service_tier: None,
+            steering_mode: "all".to_string(),
+            follow_up_mode: "one-at-a-time".to_string(),
+            forced_all_steering: false,
+            scoped_models: Vec::new(),
+            retry_abort_requested: false,
+            queued_input_suspended: false,
+            pending_next_turn: Vec::new(),
+            agent_message_digest_mode: false,
+            agent_message_digest_pin: super::digest::DigestLanePin::default(),
+            active_action: None,
+            feature_status: serde_json::Map::new(),
+            cwd_override: false,
+            running_tool_calls: std::collections::HashMap::new(),
+            running_admission_ids: std::collections::HashSet::new(),
+            steer_fold: super::steer_fold::FoldState::default(),
+            tool_use_count: 0,
+            stop: super::stop_state::StopState::default(),
+        }
+    }
+
     /// Whether a turn, compaction, or queued action is in flight (TS
     /// `hasOngoingSessionWork`); the supervisor-lost exit waits for it to settle.
     pub(crate) fn has_ongoing_work(&self) -> bool {
         self.busy || self.compacting || !self.steering.is_empty() || !self.follow_up.is_empty()
+    }
+
+    /// Sequence, keep for replay, and send one `session_event`.
+    pub(crate) fn emit_event(&mut self, events: &EventPump, event: Value) {
+        let active_session_id = self.active_session_id.clone();
+        self.emit_frame(events, |meta| {
+            crate::protocol::DaemonOutbound::SessionEvent {
+                active_session_id,
+                event,
+                meta: Some(meta),
+                rest: serde_json::Map::default(),
+            }
+        });
+    }
+
+    /// Sequence, keep for replay, and send one session frame of another outbound type.
+    pub(crate) fn emit_frame(
+        &mut self,
+        events: &EventPump,
+        frame: impl FnOnce(pa_types::daemon::DaemonEventMeta) -> crate::protocol::DaemonOutbound,
+    ) {
+        self.event_log.emit(events, &self.active_session_id, frame);
     }
 }

@@ -68,11 +68,13 @@ pub(crate) fn frame_triggers_roster_flush(frame: &OutboundFrame) -> bool {
     }
 }
 
-/// The coalescing roster push queue: producers set one pending flag; the
-/// single consumer composes the summary fresh at flush time — one
-/// `worker_roster_delta` per burst, the backlog bounded at one request.
+/// The coalescing activity queue: producers set one pending flag; the
+/// single consumer composes the session's live state and summary fresh at
+/// flush time — at most one `live_state` event and one `worker_roster_delta`
+/// per burst, the backlog bounded at one request.
+#[derive(Clone)]
 pub(crate) struct RosterPushQueue {
-    inner: Option<Arc<PushState>>,
+    inner: Arc<PushState>,
 }
 
 /// The shared hand-off: one pending flag (the whole backlog) and the
@@ -82,44 +84,24 @@ struct PushState {
     pending: std::sync::atomic::AtomicBool,
 }
 
-impl Clone for RosterPushQueue {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-        }
-    }
-}
-
 impl RosterPushQueue {
-    /// The queue with no consumer: pushes are no-ops (no supervisor
-    /// endpoint, or [`ROSTER_PUSH_DISABLE_ENV`]).
-    pub(crate) fn disabled() -> Self {
-        Self { inner: None }
-    }
-
     /// Enqueue one flush request: the first request of a burst wakes
     /// the consumer, every later one only keeps the flag set.
     pub(crate) fn push(&self) {
-        let Some(state) = &self.inner else {
-            return;
-        };
-        if !state
+        if !self
+            .inner
             .pending
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
-            state.notify.notify_one();
+            self.inner.notify.notify_one();
         }
     }
 
     /// Spawn the flush consumer: flushes serialize here, so a wedged
-    /// supervisor delays pushes but never reorders them.
+    /// supervisor delays pushes but never reorders them. The live state goes
+    /// out with or without a supervisor; the roster delta only to one
+    /// ([`ROSTER_PUSH_DISABLE_ENV`] turns it off).
     pub(crate) fn spawn(context: crate::worker::RosterPushContext) -> Self {
-        if std::env::var_os(ROSTER_PUSH_DISABLE_ENV).is_some()
-            || context.worker_token.is_empty()
-            || context.roster_link.socket_path().as_os_str().is_empty()
-        {
-            return Self::disabled();
-        }
         let state = Arc::new(PushState {
             notify: tokio::sync::Notify::new(),
             pending: std::sync::atomic::AtomicBool::new(false),
@@ -136,21 +118,19 @@ impl RosterPushQueue {
                 crate::worker::push_roster_delta(&context).await;
             }
         });
-        Self { inner: Some(state) }
+        Self { inner: state }
     }
 }
 
 /// The children watcher: a session whose RLM children start or finish
-/// changes its own summary (it stays working while any child runs), so
-/// every flip of the registry's running verdict enqueues a flush request.
+/// changes its own summary (it stays working while any child runs) and its
+/// live state (the running count), so every change of the registry's
+/// running count enqueues a flush request.
 /// The watcher ends when the children registry goes away.
 pub(crate) fn spawn_running_children_watch(
     children: &crate::rlm_children::SupervisorChildSessions,
     queue: RosterPushQueue,
 ) {
-    if queue.inner.is_none() {
-        return;
-    }
     let mut running = children.subscribe_running();
     tokio::spawn(async move {
         while running.changed().await.is_ok() {
@@ -164,9 +144,6 @@ pub(crate) fn spawn_running_children_watch(
 /// watcher owns a receiver on the pump's broadcast, so it ends with the
 /// worker's process (a worker serves one session for its lifetime).
 pub(crate) fn spawn_roster_activity_watch(events: &Arc<EventPump>, queue: RosterPushQueue) {
-    if queue.inner.is_none() {
-        return;
-    }
     let mut frames = events.subscribe();
     tokio::spawn(async move {
         loop {

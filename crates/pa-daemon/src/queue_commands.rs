@@ -140,7 +140,7 @@ impl Worker {
         self.checkpoint_queue(crate::worker::QueueCheckpoint::Settle {
             operation: "queue_mutated",
         });
-        let _ = self.emit_action_update(&snapshot);
+        self.emit_action_update(&snapshot);
         if mutation_type != "move" {
             self.work_notify.notify_one();
         }

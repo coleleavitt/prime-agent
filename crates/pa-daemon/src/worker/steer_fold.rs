@@ -138,25 +138,10 @@ impl WorkerSteeringFold {
             return;
         }
         core.last_action_snapshot = Some(snapshot.clone());
-        let sequence = core.last_event_sequence + 1;
-        core.last_event_sequence = sequence;
-        let meta = crate::protocol::create_daemon_event_meta(
-            &core.active_session_id,
-            sequence,
-            None,
-            Some(&core.generation),
+        core.emit_event(
+            &self.events,
+            serde_json::json!({ "type": "session_action_update", "actions": snapshot }),
         );
-        let outbound = crate::protocol::DaemonOutbound::SessionEvent {
-            active_session_id: core.active_session_id.clone(),
-            event: serde_json::json!({ "type": "session_action_update", "actions": snapshot }),
-            meta: Some(meta),
-            rest: serde_json::Map::default(),
-        };
-        drop(core);
-        if let Ok(payload) = serde_json::to_vec(&outbound) {
-            self.events
-                .send(super::OutboundFrame::session_event(payload));
-        }
     }
 }
 

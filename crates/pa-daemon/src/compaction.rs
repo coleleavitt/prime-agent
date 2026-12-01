@@ -8,12 +8,11 @@ use std::sync::{Arc, Mutex};
 use pa_agent::abort::AbortController;
 use pa_core::session_engine::messages::{CompactionOutcomeKind, CompactionOutcomeReason};
 use pa_types::sync::MutexExt;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::agent_engine::AgentSessionEngine;
 use crate::engine::{CompactionOutcome, CompactionRequest};
-use crate::protocol::DaemonOutbound;
-use crate::worker::{EventPump, OutboundFrame, SessionCore};
+use crate::worker::{EventPump, SessionCore};
 
 /// The worker's compaction machinery: the live-run abort slot plus the
 /// compaction flow. One slot per session, replaced by each new run.
@@ -21,7 +20,6 @@ pub(crate) struct CompactionManager {
     engine: Arc<AgentSessionEngine>,
     events: Arc<EventPump>,
     core: Arc<Mutex<SessionCore>>,
-    active_session_id: String,
     agent_dir: std::path::PathBuf,
     abort: Mutex<Option<Arc<AbortController>>>,
 }
@@ -31,14 +29,12 @@ impl CompactionManager {
         engine: Arc<AgentSessionEngine>,
         events: Arc<EventPump>,
         core: Arc<Mutex<SessionCore>>,
-        active_session_id: String,
         agent_dir: std::path::PathBuf,
     ) -> Self {
         CompactionManager {
             engine,
             events,
             core,
-            active_session_id,
             agent_dir,
             abort: Mutex::new(None),
         }
@@ -89,7 +85,7 @@ impl CompactionManager {
             core.compacting = true;
         }
         let start = compaction_start_event(reason, custom_instructions.as_deref());
-        let _ = self.emit_session_event(start);
+        self.emit_session_event(start);
         pa_core::session_engine::compaction_trace::trace(
             "manual.start_emitted",
             &serde_json::Value::Null,
@@ -129,7 +125,7 @@ impl CompactionManager {
             }
         }
         let end = compaction_end_event(reason, &outcome, custom_instructions.as_deref());
-        let _ = self.emit_session_event(end);
+        self.emit_session_event(end);
         pa_core::session_engine::compaction_trace::trace(
             "manual.end_emitted",
             &serde_json::Value::Null,
@@ -263,6 +259,8 @@ impl CompactionManager {
         };
         fields["firstKeptEntryId"] = json!(first_kept_entry_id);
         let _ = store.persist_entry("compaction", fields);
+        // The compaction rewrote the history a client shows: earlier cursors stop replaying.
+        core.event_log.rewrite_history();
     }
 
     /// Persist the post-compaction `ipython_state` row and broadcast its `message_start`/
@@ -274,26 +272,8 @@ impl CompactionManager {
     }
 
     /// Sequence and broadcast one compaction `session_event` frame.
-    fn emit_session_event(&self, event: Value) -> serde_json::Result<()> {
-        let mut core = self.core.lock_or_recover();
-        let sequence = core.last_event_sequence + 1;
-        core.last_event_sequence = sequence;
-        let meta = crate::protocol::create_daemon_event_meta(
-            &self.active_session_id,
-            sequence,
-            None,
-            Some(&core.generation),
-        );
-        let outbound = DaemonOutbound::SessionEvent {
-            active_session_id: self.active_session_id.clone(),
-            event,
-            meta: Some(meta),
-            rest: Map::default(),
-        };
-        let payload = serde_json::to_vec(&outbound)?;
-        self.events.send(OutboundFrame::session_event(payload));
-        drop(core);
-        Ok(())
+    fn emit_session_event(&self, event: Value) {
+        self.core.lock_or_recover().emit_event(&self.events, event);
     }
 }
 

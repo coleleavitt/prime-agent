@@ -201,6 +201,8 @@ impl Worker {
                 interrupted_compaction_persisted = false;
             }
             core.store = Some(store);
+            // A create (re)opens the session: no cursor from before it replays.
+            core.event_log.rewrite_history();
             core.created = true;
             core.abort_requested = false;
             core.turn_cancelled = false;

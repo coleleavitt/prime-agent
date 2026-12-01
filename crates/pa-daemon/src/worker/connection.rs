@@ -26,7 +26,6 @@ use super::{
     app_version,
     bind_transport,
     broadcast,
-    create_daemon_replay_info,
     current_protocol_info,
     default_client_capabilities,
     json,
@@ -616,6 +615,23 @@ impl Worker {
                         self.write_response_frame(&sink, &request_id, failure).await;
                         continue;
                     }
+                    // An `event_replay` attach streams from before its snapshot, so no
+                    // event falls between the snapshot and the stream (the client drops
+                    // the ones the snapshot holds); a refused attach stops it again.
+                    let early_stream = command_type == "attach"
+                        && !session.is_attached()
+                        && payload
+                            .get("capabilities")
+                            .and_then(Value::as_array)
+                            .is_some_and(|capabilities| {
+                                capabilities.iter().any(|capability| {
+                                    capability.as_str()
+                                        == Some(pa_types::daemon::EVENT_REPLAY_CAPABILITY)
+                                })
+                            });
+                    if early_stream {
+                        session.mark_attached();
+                    }
                     // Session-plane commands run concurrently for the same
                     // reason as the supervisor arm above.
                     let worker = Arc::clone(&self);
@@ -634,6 +650,8 @@ impl Worker {
                                 "detach" => session.mark_detached(),
                                 _ => {}
                             }
+                        } else if early_stream {
+                            session.mark_detached();
                         }
                         worker
                             .write_response_frame(&sink, &request_id, response)
@@ -915,13 +933,24 @@ impl Worker {
         if retained && !core.attached_client_ids.iter().any(|id| id == &client_id) {
             core.attached_client_ids.push(client_id.clone());
         }
-        let summary = self.summary_locked(&core, summary_inputs);
+        let live_state = super::summary::live_state(&core, &summary_inputs);
+        let mut summary = self.summary_locked(&core, summary_inputs);
+        // An attach mid-reply shows the partial reply; the next update continues it.
+        summary
+            .streaming_message
+            .clone_from(&core.streaming_message);
+        // The cursor and the snapshot are read under one core hold: every frame at or below
+        // the cursor is in the snapshot, every later one reaches the client live.
+        let replay = core.event_log.replay(resume_cursor.as_ref());
+        let cursor = core.event_log.cursor();
         let client_capabilities = echoed_client_capabilities
             .clone()
             .unwrap_or_else(|| capabilities.clone());
         let windowed = crate::snapshot_stream::wants_windowed(&client_capabilities);
         let (mut messages, history_before_entry_id, last_user_prompt_ms) = match core.store.as_ref()
         {
+            // A resumed client keeps its transcript: the replayed events bring it current.
+            _ if replay.events.is_some() => (Vec::new(), None, None),
             Some(store) if windowed => store
                 .transcript_page(&pa_types::daemon::TranscriptPage::End {
                     before: None,
@@ -948,14 +977,18 @@ impl Worker {
             crate::snapshot_stream::elide_snapshot_image_payloads(&mut messages);
         }
         let state = Self::connection_state_locked(&core, connection_inputs);
-        let last_event_sequence = core.last_event_sequence;
-        let generation = core.generation.clone();
         let active_session_id = core.active_session_id.clone();
         let top_level = core.rlm_depth == 0;
         drop(core);
-        let replay =
-            create_daemon_replay_info(resume_cursor.as_ref(), last_event_sequence, &generation);
-        let cursor = json!({ "generation": generation, "sequence": last_event_sequence });
+        tracing::info!(
+            target: "pa_daemon::attach",
+            replay = ?replay.info.status,
+            reason = ?replay.info.reason,
+            replayed = replay.events.as_ref().map_or(0, Vec::len),
+            "session attach"
+        );
+        let last_event_sequence = cursor.sequence;
+        let cursor = json!(cursor);
         let summary_value = serde_json::to_value(&summary).unwrap_or(Value::Null);
         let state_value = serde_json::to_value(&state).unwrap_or(Value::Null);
         // The messages move into the snapshot once (avoiding a second
@@ -967,10 +1000,17 @@ impl Worker {
             "messages": Value::Null,
             "lastEventSequence": last_event_sequence,
             "lastEventCursor": cursor,
+            "liveState": live_state,
             // RLM child roster; empty for top-level daemon sessions.
             "children": [],
         });
-        snapshot["messages"] = Value::Array(messages);
+        if replay.events.is_some() {
+            if let Some(object) = snapshot.as_object_mut() {
+                object.remove("messages");
+            }
+        } else {
+            snapshot["messages"] = Value::Array(messages);
+        }
         // What waits on the user outside this session (`prime-agent
         // inbox`): the client says so when the session opens.
         if top_level {
@@ -996,17 +1036,22 @@ impl Worker {
         // order (the wire byte order), so non-slim keys insert at their TS
         // positions, not appended.
         let mut result = json!({
-            "protocol": { "name": "prime-agent.daemon", "version": 7 },
+            "protocol": current_protocol_info(),
             "activeSessionId": active_session_id,
         });
         if !slim {
             result["state"] = summary_value;
             // One message tree lives in the snapshot; the duplicate is
             // cloned out of it.
-            result["messages"] = snapshot["messages"].clone();
+            if let Some(messages) = snapshot.get("messages") {
+                result["messages"] = messages.clone();
+            }
         }
         result["snapshot"] = snapshot;
-        result["replay"] = json!(replay);
+        result["replay"] = json!(replay.info);
+        if let Some(events) = replay.events {
+            result["replayEvents"] = Value::Array(events);
+        }
         result["lastEventSequence"] = json!(last_event_sequence);
         result["lastEventCursor"] = cursor;
         result["client"] = json!({

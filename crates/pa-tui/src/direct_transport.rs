@@ -443,5 +443,6 @@ pub(crate) fn direct_attach_capabilities() -> Vec<DaemonClientCapability> {
         "slim_attach".to_string(),
         "elide_snapshot_images".to_string(),
         "windowed_snapshot".to_string(),
+        pa_types::daemon::EVENT_REPLAY_CAPABILITY.to_string(),
     ]
 }

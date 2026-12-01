@@ -653,12 +653,12 @@ impl AgentSessionEngine {
         }))
     }
 
-    /// True while any RLM child this session spawned is still running
-    /// (each child counts its own descendants the same way).
-    pub fn has_running_subagents(&self) -> bool {
+    /// The RLM children this session spawned that are still running (each
+    /// child counts its own descendants the same way).
+    pub fn running_subagents(&self) -> usize {
         self.children
             .as_ref()
-            .is_some_and(|children| children.has_running_children())
+            .map_or(0, |children| children.running_children())
     }
 
     /// True while a `bash()` job this session started in the background is

@@ -4,6 +4,7 @@
 
 mod config;
 mod env;
+mod event_log;
 mod session_core;
 
 pub(crate) use config::WorkerConfig;
@@ -143,8 +144,6 @@ use crate::protocol::{
     DaemonResumeCursor,
     DaemonSessionClosedReason,
     app_version,
-    create_daemon_event_meta,
-    create_daemon_replay_info,
     current_protocol_info,
     default_client_capabilities,
     normalize_client_capabilities,
@@ -365,55 +364,7 @@ impl Worker {
     pub fn new(config: WorkerConfig, registration: Option<RegistrationHandle>) -> Result<Self> {
         let events = Arc::new(EventPump::new());
         let supervisor_claims = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let core = SessionCore {
-            active_session_id: config.active_session_id.clone(),
-            generation: crate::util::new_display_id(),
-            last_event_sequence: 0,
-            store: None,
-            cwd: String::new(),
-            steering: VecDeque::new(),
-            follow_up: VecDeque::new(),
-            busy: false,
-            created: false,
-            attached_client_ids: Vec::new(),
-            abort_requested: false,
-            turn_cancelled: false,
-            turn_completed: false,
-            suppress_aborted_row: false,
-            send_now_cut: false,
-            shutdown_requested: false,
-            last_activity_ms: 0,
-            compacting: false,
-            auto_compaction_enabled: true,
-            // TS seeds `_lastSessionActionSnapshot` with the empty projection:
-            // the first empty snapshot is not an update.
-            last_action_snapshot: Some(SessionActionSnapshot::default()),
-            rlm_depth: 0,
-            runtime_kind: "top-level".to_string(),
-            rlm_child_id: None,
-            parent_active_session_id: None,
-            parent_session_id: None,
-            service_tier: None,
-            active_service_tier: None,
-            steering_mode: "all".to_string(),
-            follow_up_mode: "one-at-a-time".to_string(),
-            forced_all_steering: false,
-            scoped_models: Vec::new(),
-            retry_abort_requested: false,
-            queued_input_suspended: false,
-            pending_next_turn: Vec::new(),
-            agent_message_digest_mode: false,
-            agent_message_digest_pin: digest::DigestLanePin::default(),
-            active_action: None,
-            feature_status: serde_json::Map::new(),
-            cwd_override: false,
-            running_tool_calls: std::collections::HashMap::new(),
-            running_admission_ids: std::collections::HashSet::new(),
-            steer_fold: steer_fold::FoldState::default(),
-            tool_use_count: 0,
-            stop: stop_state::StopState::default(),
-        };
-        let active_session_id = config.active_session_id.clone();
+        let core = SessionCore::new(config.active_session_id.clone());
         let core = Arc::new(Mutex::new(core));
         let input_pauses = crate::session_input_pause::InputPauseTable::new();
         // TS `_steeringStopPending`: a queued steer stops the running turn
@@ -967,6 +918,7 @@ impl Worker {
             let roster_pushes =
                 crate::roster_activity::RosterPushQueue::spawn(crate::worker::RosterPushContext {
                     core: Arc::clone(&core),
+                    events: Arc::clone(&events),
                     engine: std::sync::Arc::clone(&engine),
                     user_bash: std::sync::Arc::clone(&user_bash),
                     roster_link: Arc::clone(&roster_link),
@@ -987,7 +939,6 @@ impl Worker {
             std::sync::Arc::clone(&engine),
             events.clone(),
             Arc::clone(&core),
-            config.active_session_id.clone(),
             config.agent_dir.clone(),
         ));
         // The turn runner drives the engine's queued prompts.
@@ -1003,7 +954,6 @@ impl Worker {
             idle_notify: Arc::clone(&idle_notify),
             events: events.clone(),
             engine: std::sync::Arc::clone(&engine),
-            active_session_id,
             roster_pushes: roster_pushes.clone(),
             user_bash: std::sync::Arc::clone(&user_bash),
             agent_digest: Arc::clone(&agent_digest),
@@ -1201,22 +1151,7 @@ pub(crate) fn emit_refinement_event_for_generation(
     if core.store.as_ref().map(SessionFile::session_id) != Some(review_session_id) {
         return false;
     }
-    let sequence = core.last_event_sequence + 1;
-    core.last_event_sequence = sequence;
-    let meta = crate::protocol::create_daemon_event_meta(
-        &core.active_session_id,
-        sequence,
-        None,
-        Some(&core.generation),
-    );
-    let outbound = crate::protocol::DaemonOutbound::SessionEvent {
-        active_session_id: core.active_session_id.clone(),
-        event,
-        meta: Some(meta),
-        rest: Map::default(),
-    };
-    let payload = serde_json::to_vec(&outbound).unwrap_or_default();
-    events.send(OutboundFrame::session_event(payload));
+    core.emit_event(events, event);
     true
 }
 

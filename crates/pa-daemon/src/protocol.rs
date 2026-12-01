@@ -36,8 +36,10 @@ pub use pa_types::daemon::{
 };
 use serde_json::Value;
 
-/// Minimum protocol version accepted in command envelopes (TS parity).
-pub const DAEMON_COMMAND_ENVELOPE_MIN_PROTOCOL_VERSION: u64 = DAEMON_PROTOCOL_VERSION;
+/// Minimum protocol version accepted in command envelopes: a client one protocol behind
+/// still speaks every command it knows.
+pub const DAEMON_COMMAND_ENVELOPE_MIN_PROTOCOL_VERSION: u64 =
+    pa_types::daemon::DAEMON_MIN_CLIENT_PROTOCOL_VERSION;
 /// Compiled product-version fallback for library embedders. Packaged CLI
 /// processes initialize the reported version through [`configure_app_version`].
 pub const DAEMON_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -272,8 +274,8 @@ fn parse_daemon_command_value(
             let name = protocol.get("name").and_then(Value::as_str).unwrap_or("");
             let version = protocol.get("version").and_then(Value::as_u64).unwrap_or(0);
             if name != DAEMON_PROTOCOL_NAME
-                || version < DAEMON_COMMAND_ENVELOPE_MIN_PROTOCOL_VERSION
-                || version > DAEMON_PROTOCOL_VERSION
+                || !(DAEMON_COMMAND_ENVELOPE_MIN_PROTOCOL_VERSION..=DAEMON_PROTOCOL_VERSION)
+                    .contains(&version)
             {
                 return Err(EnvelopeParseError::ProtocolTooOld(
                     DAEMON_COMMAND_ENVELOPE_MIN_PROTOCOL_VERSION,
@@ -360,6 +362,7 @@ pub fn supported_client_capabilities() -> &'static [&'static str] {
         "client_owned_sessions",
         "elide_snapshot_images",
         "windowed_snapshot",
+        pa_types::daemon::EVENT_REPLAY_CAPABILITY,
     ]
 }
 
@@ -505,67 +508,6 @@ pub fn create_daemon_event_meta(
         emitted_at: emitted_at.unwrap_or_else(crate::util::now_iso),
         replayed: None,
     }
-}
-
-/// Build the daemon replay info (TS `createDaemonReplayInfo`).
-#[must_use]
-pub fn create_daemon_replay_info(
-    resume_cursor: Option<&DaemonResumeCursor>,
-    last_event_sequence: DaemonEventSequence,
-    generation: &str,
-) -> DaemonReplayInfo {
-    let to_cursor = DaemonEventCursor {
-        generation: generation.to_string(),
-        sequence: last_event_sequence,
-    };
-    let Some(resume) = resume_cursor else {
-        return DaemonReplayInfo {
-            status: DaemonReplayStatus::Complete,
-            from_sequence: None,
-            to_sequence: last_event_sequence,
-            from_cursor: None,
-            to_cursor: Some(to_cursor),
-            reason: None,
-        };
-    };
-    let resume_sequence = resume
-        .sequence
-        .or(resume.event_sequence)
-        .unwrap_or_default();
-    let from_cursor = resume
-        .generation
-        .as_deref()
-        .map(|generation| DaemonEventCursor {
-            generation: generation.to_string(),
-            sequence: resume_sequence,
-        });
-    let unavailable = |reason: &str| DaemonReplayInfo {
-        status: DaemonReplayStatus::Unavailable,
-        from_sequence: Some(resume_sequence),
-        to_sequence: last_event_sequence,
-        from_cursor: from_cursor.clone(),
-        to_cursor: Some(to_cursor.clone()),
-        reason: Some(reason.to_string()),
-    };
-    if let Some(from) = &from_cursor
-        && from.generation != generation
-    {
-        return unavailable("event_generation_changed");
-    }
-    if resume_sequence > last_event_sequence {
-        return unavailable("resume_cursor_ahead_of_session");
-    }
-    if resume_sequence == last_event_sequence {
-        return DaemonReplayInfo {
-            status: DaemonReplayStatus::Complete,
-            from_sequence: Some(resume_sequence),
-            to_sequence: last_event_sequence,
-            from_cursor,
-            to_cursor: Some(to_cursor),
-            reason: None,
-        };
-    }
-    unavailable("event_replay_not_available")
 }
 
 /// Response constructors with the TS shape (standalone responses add the

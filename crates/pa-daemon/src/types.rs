@@ -99,6 +99,7 @@ pub struct SessionSummary {
     pub attached_clients: u32,
     pub message_count: u32,
     pub session_actions: SessionActionSnapshot,
+    /// The in-progress assistant message (its wire form), on attach summaries only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streaming_message: Option<AgentMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
