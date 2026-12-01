@@ -14,7 +14,7 @@
 //! lifecycle promotes it.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pa_core::refinement::extension::{ExtensionContext, ExtensionEdit, RefinementExtension};
 use serde_json::json;
@@ -59,16 +59,72 @@ fn agent_dir(context: &ExtensionContext) -> Result<&Path, String> {
         .ok_or_else(|| "the session has no agent directory to store user rules in".to_string())
 }
 
-/// Everything loaded for the session (built-ins, user and project rules):
-/// a proposal may not reuse any of their ids.
-fn loaded(context: &ExtensionContext, agent_dir: &Path) -> RuleSet {
+/// Everything loaded for a session in `cwd` (built-ins, user and project
+/// rules): a new rule may not reuse any of their ids.
+fn loaded(cwd: &Path, agent_dir: &Path) -> RuleSet {
     RuleSet::load(&Sources {
         user_dir: Some(user_rules_dir(agent_dir)),
-        project_dir: Some(project_rules_dir(&context.cwd)),
+        project_dir: Some(project_rules_dir(cwd)),
         project_trusted: true,
         agent_dir: Some(agent_dir.to_path_buf()),
         builtins: true,
     })
+}
+
+/// Why [`add_draft_rule`] stored nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddRuleError {
+    /// A rule with the id exists (loaded, or its file is there).
+    Exists(String),
+    /// The document did not parse, failed its self-test, or could not be
+    /// written.
+    Refused(String),
+}
+
+impl std::fmt::Display for AddRuleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exists(message) | Self::Refused(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for AddRuleError {}
+
+/// Store `yaml` (one rule document) as a draft user rule, the way
+/// `rlm.rules.add` does: validated, self-tested, a code rule dry-run over
+/// the tree at `cwd`, written to `<agent dir>/rules/<id>.yaml` with
+/// `lifecycle: {state: draft}`, so it only reminds until the lifecycle
+/// promotes it. Returns the file's path.
+///
+/// # Errors
+///
+/// [`AddRuleError::Exists`] when the id is taken; [`AddRuleError::Refused`]
+/// for any other reason the rule store gives.
+pub fn add_draft_rule(agent_dir: &Path, cwd: &Path, yaml: &str) -> Result<PathBuf, AddRuleError> {
+    let set = loaded(cwd, agent_dir);
+    let reply = crate::requests::add(
+        &set,
+        cwd,
+        agent_dir,
+        &json!({"yaml": yaml, "scope": "user"}),
+    );
+    if let Some(message) = reply.get("error").and_then(serde_json::Value::as_str) {
+        let message = message.to_string();
+        return Err(
+            if reply.get("code").and_then(serde_json::Value::as_str) == Some("already_exists") {
+                AddRuleError::Exists(message)
+            } else {
+                AddRuleError::Refused(message)
+            },
+        );
+    }
+    Ok(PathBuf::from(
+        reply
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default(),
+    ))
 }
 
 impl RefinementExtension for RuleProposals {
@@ -94,7 +150,7 @@ impl RefinementExtension for RuleProposals {
             return Err("a proposed rule starts as a draft".to_string());
         }
         self_test(&rule)?;
-        let set = loaded(context, agent_dir);
+        let set = loaded(&context.cwd, agent_dir);
         if set.find(&rule.id).is_some()
             || user_rules_dir(agent_dir)
                 .join(format!("{}.yaml", rule.id))
@@ -130,20 +186,51 @@ impl RefinementExtension for RuleProposals {
                 context.proposal_id.replace('\'', "")
             );
         }
-        let set = loaded(context, agent_dir);
-        let reply = crate::requests::add(
-            &set,
-            &context.cwd,
-            agent_dir,
-            &json!({"yaml": yaml, "scope": "user"}),
-        );
-        if let Some(error) = reply.get("error").and_then(serde_json::Value::as_str) {
-            return Err(error.to_string());
-        }
-        Ok(reply
-            .get("path")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string())
+        add_draft_rule(agent_dir, &context.cwd, &yaml)
+            .map(|path| path.display().to_string())
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const YAML: &str = "id: lesson-unlace-raw-image
+scope: bash
+match:
+  regex: '\\bunlace\\b[^;&|]*\\s--raw-image(?:[\\s=]|$)'
+action: remind
+message: unlace has no --raw-image option
+bad: [\"unlace disassemble --raw-image fw.bin\"]
+good: [\"unlace disassemble --raw fw.bin\"]
+";
+
+    fn agent_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pa-rules-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn a_draft_rule_is_stored_once_and_only_when_its_examples_hold() {
+        let dir = agent_dir("draft");
+        let path = add_draft_rule(&dir, &dir, YAML).expect("stored");
+        assert_eq!(path, dir.join("rules").join("lesson-unlace-raw-image.yaml"));
+        let text = std::fs::read_to_string(&path).expect("rule file");
+        assert!(text.contains("lifecycle: {state: draft"));
+        assert!(matches!(
+            add_draft_rule(&dir, &dir, YAML),
+            Err(AddRuleError::Exists(_))
+        ));
+        let wide = YAML
+            .replace("lesson-unlace-raw-image", "lesson-too-wide")
+            .replace("--raw fw.bin", "--raw-image fw.bin");
+        assert!(matches!(
+            add_draft_rule(&dir, &dir, &wide),
+            Err(AddRuleError::Refused(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

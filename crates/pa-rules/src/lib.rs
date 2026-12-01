@@ -33,5 +33,5 @@ mod stats;
 mod store;
 
 pub use feature::{RulesFeature, TrustProbe};
-pub use proposals::{RULE_KIND, RuleProposals};
+pub use proposals::{AddRuleError, RULE_KIND, RuleProposals, add_draft_rule};
 pub use store::PROJECT_RULES_DIR;
