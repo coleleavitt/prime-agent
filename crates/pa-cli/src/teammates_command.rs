@@ -1,11 +1,23 @@
-//! `prime-agent teammates`: list, inspect and scaffold the persistent named
-//! teammates — Claude Code's agent definitions (`.prime/agents`,
-//! `.claude/agents`, `<agent dir>/agents`), each spawnable by name with
-//! `rlm.spawn(agent=...)` and able to carry its own persistent memory.
+//! `prime-agent teammates`: list, inspect, create, edit and remove the
+//! persistent named teammates — Claude Code's agent definitions
+//! (`.prime/agents`, `.claude/agents`, `<agent dir>/agents`), each spawnable
+//! by name with `rlm.spawn(agent=...)` and able to carry its own persistent
+//! memory. Every saved definition is kept as a version (`history`,
+//! `rollback`); `reset` clears a teammate's own memory.
 
 use std::path::{Path, PathBuf};
 
-use pa_core::agents::{AgentSearch, discover_agents};
+use pa_core::agents::{
+    AgentDefinition,
+    AgentMemoryRoots,
+    AgentSearch,
+    AgentSource,
+    discover_agents,
+    memory_request,
+};
+use pa_core::definitions::DefinitionKind;
+
+use crate::definitions_cli;
 
 /// The command's exit code.
 pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
@@ -14,6 +26,8 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
     let mut description: Option<String> = None;
     let mut model: Option<String> = None;
     let mut memory: Option<String> = None;
+    let mut file: Option<PathBuf> = None;
+    let mut show_version: Option<u32> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -43,6 +57,23 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
                 }
                 None => return usage("--memory needs user, project or local"),
             },
+            "--file" => match args.get(index + 1) {
+                Some(value) => {
+                    file = Some(PathBuf::from(value));
+                    index += 2;
+                }
+                None => return usage("--file needs a path"),
+            },
+            "--show" => match args
+                .get(index + 1)
+                .and_then(|value| value.trim_start_matches('v').parse().ok())
+            {
+                Some(value) => {
+                    show_version = Some(value);
+                    index += 2;
+                }
+                None => return usage("--show needs a version number"),
+            },
             other => {
                 positional.push(other.to_string());
                 index += 1;
@@ -54,7 +85,9 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
     match subcommand {
         "list" => {
             let query = rest.first().map(String::as_str);
-            list(agent_dir, cwd, query)
+            let exit = list(agent_dir, cwd, query);
+            definitions_cli::print_pending_footer(agent_dir);
+            exit
         }
         "show" => match rest.first() {
             Some(name) => show(agent_dir, cwd, name),
@@ -72,11 +105,156 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
             ),
             None => usage("create needs an agent name"),
         },
+        "edit" => match rest.first() {
+            Some(name) => edit(agent_dir, cwd, name, file.as_deref()),
+            None => usage("edit needs a teammate name"),
+        },
+        "rm" | "remove" => match rest.first() {
+            Some(name) => match editable(agent_dir, cwd, name) {
+                Ok(agent) => definitions_cli::remove(
+                    agent_dir,
+                    DefinitionKind::Teammate,
+                    name,
+                    &agent.path,
+                    &agent.path,
+                ),
+                Err(message) => fail(&message),
+            },
+            None => usage("rm needs a teammate name"),
+        },
+        "history" => match rest.first() {
+            Some(name) => definitions_cli::print_history(
+                agent_dir,
+                DefinitionKind::Teammate,
+                name,
+                show_version,
+            ),
+            None => usage("history needs a teammate name"),
+        },
+        "rollback" => match rest.first() {
+            Some(name) => {
+                let version = match rest
+                    .get(1)
+                    .map(|value| value.trim_start_matches('v').parse())
+                {
+                    Some(Ok(version)) => Some(version),
+                    Some(Err(_)) => return usage("rollback's version is a number"),
+                    None => None,
+                };
+                let current = editable(agent_dir, cwd, name).ok().map(|agent| agent.path);
+                definitions_cli::rollback(
+                    agent_dir,
+                    DefinitionKind::Teammate,
+                    name,
+                    current.as_deref(),
+                    version,
+                )
+            }
+            None => usage("rollback needs a teammate name"),
+        },
+        "reset" => match rest.first() {
+            Some(name) => reset(agent_dir, cwd, name),
+            None => usage("reset needs a teammate name"),
+        },
         "help" | "--help" | "-h" => {
             print_help();
             0
         }
         other => usage(&format!("unknown subcommand {other:?}")),
+    }
+}
+
+fn fail(message: &str) -> i32 {
+    eprintln!("{message}");
+    1
+}
+
+/// The teammate `name` defined in a file this session can see.
+fn editable(agent_dir: &Path, cwd: &Path, name: &str) -> Result<AgentDefinition, String> {
+    let catalog = discover_agents(&AgentSearch::for_session(cwd, agent_dir));
+    let agent = catalog.get(name).cloned().ok_or_else(|| {
+        format!("no teammate named {name:?} (prime-agent teammates list shows the names)")
+    })?;
+    match agent.source {
+        AgentSource::BuiltIn => Err(format!(
+            "{name} is built in; create a teammate of the same name to override it (prime-agent teammates create {name})"
+        )),
+        AgentSource::CliArg => Err(format!(
+            "{name} comes from --agents on the command line, not a file"
+        )),
+        AgentSource::Project | AgentSource::User => Ok(agent),
+    }
+}
+
+fn edit(agent_dir: &Path, cwd: &Path, name: &str, file: Option<&Path>) -> i32 {
+    let agent = match editable(agent_dir, cwd, name) {
+        Ok(agent) => agent,
+        Err(message) => return fail(&message),
+    };
+    match definitions_cli::edited_text(&agent.path, file) {
+        Ok(Some(text)) => definitions_cli::save_and_report(
+            agent_dir,
+            DefinitionKind::Teammate,
+            name,
+            &agent.path,
+            &text,
+            "edit",
+            None,
+        ),
+        Ok(None) => {
+            println!("{name} unchanged");
+            0
+        }
+        Err(message) => fail(&message),
+    }
+}
+
+/// Clear the teammate's own memory: its Prime Agent memory directory
+/// moves into the history's trash. A memory shared with Claude Code
+/// (Claude Code's directory) is left alone.
+fn reset(agent_dir: &Path, cwd: &Path, name: &str) -> i32 {
+    let agent = match editable(agent_dir, cwd, name) {
+        Ok(agent) => agent,
+        Err(message) => return fail(&message),
+    };
+    let Some((memory_name, scope)) = memory_request(&agent) else {
+        println!(
+            "{name} has no persistent memory (no `memory` in its definition); nothing to reset"
+        );
+        return 0;
+    };
+    let roots = AgentMemoryRoots::for_session(cwd, agent_dir);
+    let own = roots.own_dir(scope, &memory_name);
+    if !own.exists() {
+        if roots
+            .claude_dir(scope, &memory_name)
+            .is_some_and(|dir| dir.is_dir())
+        {
+            println!(
+                "{name}'s memory is Claude Code's directory (shared with Claude Code); it was left alone"
+            );
+        } else {
+            println!("{name}'s memory is already empty");
+        }
+        return 0;
+    }
+    let index = own.join("MEMORY.md");
+    let label = format!("{name}.memory");
+    match pa_core::definitions::history::trash(
+        agent_dir,
+        DefinitionKind::Teammate,
+        &label,
+        &own,
+        &index,
+    ) {
+        Ok(moved) => {
+            println!(
+                "{name}'s memory cleared; the old memory is kept at {}",
+                moved.display()
+            );
+            0
+        }
+        Err(error) => fail(&format!("could not clear {name}'s memory: {error}")),
     }
 }
 
@@ -203,25 +381,23 @@ rlm.spawn(agent=\"{name}\", name=...) and follow-ups reach you in the same
 context. Do the work you are given and report what you found."
     );
     let file = format!("{frontmatter}{body}");
-    if let Err(error) = write_new(&path, &file) {
-        eprintln!("could not write {}: {error}", path.display());
-        return 1;
+    let exit = definitions_cli::save_and_report(
+        agent_dir,
+        DefinitionKind::Teammate,
+        name,
+        &path,
+        &file,
+        "new",
+        None,
+    );
+    if exit == 0 {
+        let rel = path
+            .strip_prefix(&base)
+            .map_or_else(|_| path.clone(), Path::to_path_buf);
+        println!("{name} written to {}", rel.display());
+        println!("spawn it from a session with rlm.spawn(agent=\"{name}\", name=\"...\")");
     }
-    let rel = path
-        .strip_prefix(&base)
-        .map_or_else(|_| path.clone(), Path::to_path_buf);
-    println!("{name} written to {}", rel.display());
-    println!("spawn it from a session with rlm.spawn(agent=\"{name}\", name=\"...\")");
-    0
-}
-
-/// Write a file that must not exist, creating its parent directories.
-fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    std::fs::create_dir_all(path.parent().unwrap_or(path))?;
-    let mut options = std::fs::OpenOptions::new();
-    let mut file = options.write(true).create_new(true).open(path)?;
-    file.write_all(text.as_bytes())
+    exit
 }
 
 fn valid_name(name: &str) -> bool {
@@ -254,19 +430,27 @@ fn usage(message: &str) -> i32 {
 
 fn print_help() {
     println!(
-        "usage: prime-agent teammates <list|show|create> [args]
+        "usage: prime-agent teammates <command> [args]
 
   list [QUERY]              the teammates this directory's sessions can spawn
   show NAME                 one teammate's definition and instructions
   create NAME               scaffold a teammate definition file
+  edit NAME                 edit a teammate in $EDITOR, or replace it with --file
+  rm NAME                   remove a teammate (kept in the history's trash)
+  history NAME [--show N]   the teammate's saved versions, or one version's text
+  rollback NAME [VERSION]   restore a version (the previous one by default)
+  reset NAME                clear the teammate's own memory (kept in the trash)
   --project                 create in .prime/agents of this project
   --description TEXT        the listing line (when to use the teammate)
   --model SELECTOR          a model the teammate always runs on
   --memory SCOPE            persistent memory: user, project or local
+  --file PATH               the whole definition file to save
 
 Definitions are Markdown files with frontmatter (Claude Code's
 agents shape): user scope lives in <agent dir>/agents, project scope in
 .prime/agents or .claude/agents. A teammate spawned with
-rlm.spawn(agent=NAME) runs its instructions and keeps its own memory."
+rlm.spawn(agent=NAME) runs its instructions and keeps its own memory.
+Every save is scanned and kept as a version; changes Claude proposes wait
+in `prime-agent proposals`."
     );
 }

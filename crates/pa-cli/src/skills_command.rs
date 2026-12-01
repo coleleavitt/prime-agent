@@ -1,13 +1,18 @@
 //! `prime-agent skills`: list, search, show and enable/disable the
-//! session skills through the registry (`<agent_dir>/skill-registry.json`).
-//! A disabled skill stays on disk and out of the inventory, so the agent
-//! stops seeing it without anything being deleted.
+//! session skills through the registry (`<agent_dir>/skill-registry.json`);
+//! create, edit and remove them with every saved text kept as a version
+//! (`history`, `rollback`); export and install them as packs. A disabled
+//! skill stays on disk and out of the inventory, and a removed one moves to
+//! the history's trash, so nothing is lost.
 
 use std::path::{Path, PathBuf};
 
+use pa_core::definitions::DefinitionKind;
 use pa_core::resources::{ResourceLoaderOptions, load_resources};
 use pa_core::skills::registry::{self, SkillRegistry};
-use pa_core::skills::{Skill, SourceScope, pack};
+use pa_core::skills::{MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, Skill, SourceScope, pack};
+
+use crate::definitions_cli;
 
 /// The command's exit code.
 pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
@@ -16,6 +21,9 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
     let mut note: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     let mut force = false;
+    let mut file: Option<PathBuf> = None;
+    let mut description: Option<String> = None;
+    let mut show_version: Option<u32> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -45,6 +53,30 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
                 force = true;
                 index += 1;
             }
+            "--file" => match args.get(index + 1) {
+                Some(value) => {
+                    file = Some(PathBuf::from(value));
+                    index += 2;
+                }
+                None => return usage("--file needs a path"),
+            },
+            "--description" => match args.get(index + 1) {
+                Some(value) => {
+                    description = Some(value.clone());
+                    index += 2;
+                }
+                None => return usage("--description needs text"),
+            },
+            "--show" => match args
+                .get(index + 1)
+                .and_then(|value| value.trim_start_matches('v').parse().ok())
+            {
+                Some(value) => {
+                    show_version = Some(value);
+                    index += 2;
+                }
+                None => return usage("--show needs a version number"),
+            },
             other => {
                 positional.push(other.to_string());
                 index += 1;
@@ -62,7 +94,9 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
             } else {
                 None
             };
-            list(&skills, query.as_deref(), &project_dir)
+            let exit = list(&skills, query.as_deref(), &project_dir);
+            definitions_cli::print_pending_footer(agent_dir);
+            exit
         }
         "show" => match rest.first() {
             Some(name) => show(agent_dir, &project_dir, name),
@@ -89,6 +123,55 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
         "install" => match rest.first() {
             Some(source) => install(agent_dir, cwd, source, force),
             None => usage("install needs a tarball, git URL, or directory"),
+        },
+        "new" => match rest.first() {
+            Some(name) => new(
+                agent_dir,
+                &project_dir,
+                name,
+                project.is_some(),
+                description.as_deref(),
+                file.as_deref(),
+            ),
+            None => usage("new needs a skill name"),
+        },
+        "edit" => match rest.first() {
+            Some(name) => edit(agent_dir, &project_dir, name, file.as_deref()),
+            None => usage("edit needs a skill name"),
+        },
+        "rm" | "remove" => match rest.first() {
+            Some(name) => remove(agent_dir, &project_dir, name),
+            None => usage("rm needs a skill name"),
+        },
+        "history" => match rest.first() {
+            Some(name) => {
+                definitions_cli::print_history(agent_dir, DefinitionKind::Skill, name, show_version)
+            }
+            None => usage("history needs a skill name"),
+        },
+        "rollback" => match rest.first() {
+            Some(name) => {
+                let version = match rest
+                    .get(1)
+                    .map(|value| value.trim_start_matches('v').parse())
+                {
+                    Some(Ok(version)) => Some(version),
+                    Some(Err(_)) => return usage("rollback's version is a number"),
+                    None => None,
+                };
+                let current = load_all_skills(agent_dir, &project_dir)
+                    .into_iter()
+                    .find(|skill| &skill.name == name)
+                    .map(|skill| skill.file_path);
+                definitions_cli::rollback(
+                    agent_dir,
+                    DefinitionKind::Skill,
+                    name,
+                    current.as_deref(),
+                    version,
+                )
+            }
+            None => usage("rollback needs a skill name"),
         },
         "help" | "--help" | "-h" => {
             print_help();
@@ -242,6 +325,165 @@ fn install(agent_dir: &Path, cwd: &Path, source: &str, force: bool) -> i32 {
     }
 }
 
+/// Whether `name` is a skill name: lowercase letters, digits and single
+/// hyphens.
+fn valid_skill_name(name: &str) -> bool {
+    name.len() <= MAX_NAME_LENGTH
+        && name.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+}
+
+fn new(
+    agent_dir: &Path,
+    cwd: &Path,
+    name: &str,
+    in_project: bool,
+    description: Option<&str>,
+    file: Option<&Path>,
+) -> i32 {
+    if !valid_skill_name(name) {
+        eprintln!(
+            "skill names are lowercase letters, digits and single hyphens, at most {MAX_NAME_LENGTH} characters (got {name:?})"
+        );
+        return 1;
+    }
+    if load_all_skills(agent_dir, cwd)
+        .iter()
+        .any(|skill| skill.name == name)
+    {
+        eprintln!(
+            "a skill named {name:?} already exists (prime-agent skills edit {name} changes it)"
+        );
+        return 1;
+    }
+    let root = if in_project {
+        cwd.join(pa_core::skills::loader::CONFIG_DIR_NAME)
+            .join("skills")
+    } else {
+        agent_dir.join("skills")
+    };
+    let path = root.join(name).join("SKILL.md");
+    let text = match file {
+        Some(file) => match std::fs::read_to_string(file) {
+            Ok(text) if text.trim_start().starts_with("---") => text,
+            Ok(body) => skill_text(name, description.unwrap_or("Use when ..."), body.trim()),
+            Err(error) => {
+                eprintln!("read {}: {error}", file.display());
+                return 1;
+            }
+        },
+        None => skill_text(
+            name,
+            description.unwrap_or("Use when ..."),
+            "1. The first step.\n2. The next step.",
+        ),
+    };
+    if let Some(description) = description
+        && description.chars().count() > MAX_DESCRIPTION_LENGTH
+    {
+        eprintln!("the description is longer than {MAX_DESCRIPTION_LENGTH} characters");
+        return 1;
+    }
+    let exit = definitions_cli::save_and_report(
+        agent_dir,
+        DefinitionKind::Skill,
+        name,
+        &path,
+        &text,
+        "new",
+        None,
+    );
+    if exit == 0 && file.is_none() {
+        println!("fill it in with: prime-agent skills edit {name}");
+    }
+    exit
+}
+
+fn skill_text(name: &str, description: &str, body: &str) -> String {
+    format!(
+        "---\nname: {name}\ndescription: {}\n---\n\n{body}\n",
+        serde_json::Value::String(description.to_string())
+    )
+}
+
+/// The skill named `name` a session here can see, registry ignored; an
+/// error message when there is none or it is not editable.
+fn editable_skill(agent_dir: &Path, cwd: &Path, name: &str) -> Result<Skill, String> {
+    let skill = load_all_skills(agent_dir, cwd)
+        .into_iter()
+        .find(|skill| skill.name == name)
+        .ok_or_else(|| {
+            format!("no skill named {name:?} (prime-agent skills list shows the names)")
+        })?;
+    if skill.file_path.starts_with(agent_dir.join("runtime")) {
+        return Err(format!(
+            "{name} ships with prime-agent and is replaced on every update; disable it instead"
+        ));
+    }
+    Ok(skill)
+}
+
+fn edit(agent_dir: &Path, cwd: &Path, name: &str, file: Option<&Path>) -> i32 {
+    let skill = match editable_skill(agent_dir, cwd, name) {
+        Ok(skill) => skill,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    match definitions_cli::edited_text(&skill.file_path, file) {
+        Ok(Some(text)) => definitions_cli::save_and_report(
+            agent_dir,
+            DefinitionKind::Skill,
+            name,
+            &skill.file_path,
+            &text,
+            "edit",
+            None,
+        ),
+        Ok(None) => {
+            println!("{name} unchanged");
+            0
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            1
+        }
+    }
+}
+
+fn remove(agent_dir: &Path, cwd: &Path, name: &str) -> i32 {
+    let skill = match editable_skill(agent_dir, cwd, name) {
+        Ok(skill) => skill,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    // A skill directory moves whole; a single-file skill moves alone (its
+    // parent holds other skills).
+    let target = if skill
+        .file_path
+        .file_name()
+        .is_some_and(|file| file == "SKILL.md")
+    {
+        skill.base_dir.clone()
+    } else {
+        skill.file_path.clone()
+    };
+    definitions_cli::remove(
+        agent_dir,
+        DefinitionKind::Skill,
+        name,
+        &target,
+        &skill.file_path,
+    )
+}
+
 /// Every skill the session would load, before the registry filters them.
 fn load_all_skills(agent_dir: &Path, cwd: &Path) -> Vec<Skill> {
     let options = ResourceLoaderOptions {
@@ -290,22 +532,33 @@ fn usage(message: &str) -> i32 {
 
 fn print_help() {
     println!(
-        "usage: prime-agent skills <list|search|show|enable|disable> [args]
+        "usage: prime-agent skills <command> [args]
 
   list [QUERY]              the skills this directory's sessions see
   search QUERY              skills whose name or description match
   show NAME                 one skill's state and file
   enable NAME               show the skill again
   disable NAME              hide the skill from sessions (kept on disk)
+  new NAME                  create a skill (--description, --file, --project)
+  edit NAME                 edit a skill in $EDITOR, or replace it with --file
+  rm NAME                   remove a skill (kept in the history's trash)
+  history NAME [--show N]   the skill's saved versions, or one version's text
+  rollback NAME [VERSION]   restore a version (the previous one by default)
   export NAME [--out FILE]  write the skill as a shareable tarball
   install SOURCE [--force]  install skills from a tarball, git URL, or
                             directory into the user skills
-  --project DIR             scope enable/disable to one project
-  --note TEXT               why, kept with the entry
+  --project DIR             scope enable/disable to a project; new creates
+                            the skill in DIR's .prime/agent/skills
+  --note TEXT               why, kept with the registry entry
+  --description TEXT        the new skill's description (when to load it)
+  --file PATH               text to save: a whole SKILL.md, or a body
   --out FILE                where export writes (default NAME.skill.tgz)
   --force                   replace an installed skill that already exists
 
-The registry lives at <agent dir>/skill-registry.json; a disabled skill is
-filtered out of the inventory and of `skills list` in that scope."
+Every save is scanned (secrets, invisible characters and instruction
+overrides block it; risky commands warn) and kept as a version under
+<agent dir>/definition-history. Changes proposed by Claude wait in
+`prime-agent proposals`. The registry lives at
+<agent dir>/skill-registry.json."
     );
 }

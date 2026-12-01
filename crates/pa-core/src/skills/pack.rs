@@ -9,6 +9,7 @@ use std::{fs, io};
 
 use super::Skill;
 use super::discovery::load_skills_from_dir;
+use crate::definitions::{DefinitionKind, history, scan};
 
 /// One skill an install placed, and where.
 #[derive(Debug, Clone, PartialEq)]
@@ -156,14 +157,53 @@ fn install_from(root: &Path, agent_dir: &Path, force: bool) -> io::Result<Vec<In
             target_root.join(&skill.name).display()
         )));
     }
+    for skill in &found.skills {
+        let text = fs::read_to_string(&skill.file_path)?;
+        let blocking: Vec<String> = scan::scan(&text)
+            .into_iter()
+            .filter(|finding| finding.severity == scan::Severity::Block)
+            .map(|finding| format!("  {}: {finding}", skill.name))
+            .collect();
+        if !blocking.is_empty() {
+            return Err(io::Error::other(format!(
+                "the safety scan refused the pack:\n{}",
+                blocking.join("\n")
+            )));
+        }
+    }
     fs::create_dir_all(&target_root)?;
     let mut installed = Vec::new();
     for skill in &found.skills {
         let target = target_root.join(&skill.name);
+        let file = target.join(super::claude_skills::SKILL_FILE);
         if target.exists() {
+            if history::versions(agent_dir, DefinitionKind::Skill, &skill.name).is_empty()
+                && let Ok(current) = fs::read_to_string(&file)
+            {
+                history::append(
+                    agent_dir,
+                    DefinitionKind::Skill,
+                    &skill.name,
+                    &file,
+                    &current,
+                    "original",
+                    None,
+                )?;
+            }
             replace_dir(&skill.base_dir, &target)?;
         } else {
             copy_dir(&skill.base_dir, &target)?;
+        }
+        if let Ok(text) = fs::read_to_string(&file) {
+            history::append(
+                agent_dir,
+                DefinitionKind::Skill,
+                &skill.name,
+                &file,
+                &text,
+                "install",
+                None,
+            )?;
         }
         installed.push(InstalledSkill {
             name: skill.name.clone(),
@@ -353,6 +393,21 @@ mod tests {
         assert!(target.join("SKILL.md").is_file());
         assert!(!target.join("leak.txt").exists());
 
+        fs::remove_dir_all(&source).ok();
+        fs::remove_dir_all(&agent).ok();
+    }
+
+    #[test]
+    fn a_pack_carrying_a_secret_is_refused() {
+        let source = scratch("secret");
+        write_skill(&source, "leaky-skill");
+        let file = source.join("leaky-skill").join("SKILL.md");
+        let text = fs::read_to_string(&file).unwrap() + &format!("token ghp_{}\n", "a".repeat(36));
+        fs::write(&file, text).unwrap();
+        let agent = scratch("agent-secret");
+        let refused = install(&PackSource::Directory(source.clone()), &agent, false);
+        assert!(refused.unwrap_err().to_string().contains("safety scan"));
+        assert!(!agent.join("skills").join("leaky-skill").exists());
         fs::remove_dir_all(&source).ok();
         fs::remove_dir_all(&agent).ok();
     }

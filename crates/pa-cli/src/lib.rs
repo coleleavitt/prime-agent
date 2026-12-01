@@ -28,6 +28,7 @@ pub(crate) mod daemon_command;
 pub(crate) mod daemon_discovery;
 pub(crate) mod daemon_mode;
 pub(crate) mod daemon_session_list;
+pub(crate) mod definitions_cli;
 #[cfg(feature = "dream")]
 pub(crate) mod dream_command;
 pub(crate) mod factory_command;
@@ -49,6 +50,7 @@ pub(crate) mod named_sessions;
 pub(crate) mod package_command;
 pub(crate) mod prime_inference_login;
 pub(crate) mod prompt_command;
+pub(crate) mod proposals_command;
 pub(crate) mod provider_login;
 pub(crate) mod prune_command;
 pub(crate) mod public_command;
@@ -177,6 +179,14 @@ fn main_impl(args: &[String], runtime: &dyn mode::Runtime) -> Result<i32, String
             &args,
             &crate::config::get_agent_dir(),
             &cwd,
+        ));
+    }
+
+    if args.first().map(String::as_str) == Some("proposals") {
+        crate::config::require_agent_dir()?;
+        return Ok(crate::proposals_command::run(
+            &args,
+            &crate::config::get_agent_dir(),
         ));
     }
 

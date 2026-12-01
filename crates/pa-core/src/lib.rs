@@ -57,6 +57,7 @@ pub mod auth;
 pub mod autonomous;
 pub mod continuation;
 pub mod cron;
+pub mod definitions;
 pub(crate) mod embedded_bundle;
 pub mod export_html;
 pub mod factory;
