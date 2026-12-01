@@ -93,7 +93,7 @@ pub fn run_issue_command(
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("issues") => run_list(rest, context, io),
-        Some("consolidate") => run_consolidate(context, io),
+        Some("consolidate") => run_consolidate(rest, context, io),
         Some("show") => run_show(rest, context, io),
         Some("fix") => run_fix(rest, context, io),
         Some("accept") => run_accept(rest, context, io),
@@ -102,7 +102,7 @@ pub fn run_issue_command(
         _ => usage_error(
             io,
             "unknown issue command",
-            "issues | consolidate | show <id> | fix <id> [--background] | accept <id> [--install] | reject <id> --reason <text> | lessons [--json]",
+            "issues | consolidate [--lessons] | show <id> | fix <id> [--background] | accept <id> [--install] | reject <id> --reason <text> | lessons [--json]",
         ),
     }
 }
@@ -111,9 +111,11 @@ pub fn run_issue_command(
 /// what changed, or `NOTHING` when nothing did (an only-if-found routine
 /// then keeps no result and notifies no one).
 fn run_consolidate(
+    args: &[String],
     context: &IssueCommandContext,
     io: &mut dyn LearningCommandIo,
 ) -> LearningCommandOutcome {
+    let lessons = args.iter().any(|arg| arg == "--lessons");
     let report = match consolidate(&context.agent_dir, &iso(io), &GitAncestry::default()) {
         Ok(report) => report,
         Err(error) => {
@@ -139,13 +141,41 @@ fn run_consolidate(
     .flat_map(|(label, ids)| ids.iter().map(move |id| (label, id)))
     .map(|(label, id)| format!("{label}: {}", key_of(id)))
     .collect();
+    let mut lines = lines;
+    if !lines.is_empty() {
+        lines.push(
+            "prime-agent learning issues lists them; learning fix <id> starts a fixer.".to_string(),
+        );
+    }
+    if lessons {
+        let env =
+            crate::lessons::LessonEnv::from_environment(&context.agent_dir, context.project_memory);
+        match crate::lessons::consolidate_lessons(&env, &iso(io)) {
+            Ok(report) => {
+                let learned = [
+                    ("Project fact", &report.facts),
+                    ("rust-lessons line", &report.skill),
+                    ("Draft rule", &report.rules),
+                    ("Proposal to your skill", &report.proposed),
+                ];
+                for (label, keys) in learned {
+                    for key in keys {
+                        lines.push(format!("{label}: {key}"));
+                    }
+                }
+                for error in &report.errors {
+                    io.stderr(&format!("lessons: {error}"));
+                }
+            }
+            Err(error) => io.stderr(&format!("Error: the lessons pass could not run: {error}")),
+        }
+    }
     if lines.is_empty() {
         io.stdout(pa_core::routines::NOTHING);
     } else {
         for line in &lines {
             io.stdout(line);
         }
-        io.stdout("prime-agent learning issues lists them; learning fix <id> starts a fixer.");
     }
     outcome(LearningSubcommand::Issues, true)
 }

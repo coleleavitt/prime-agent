@@ -170,7 +170,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec::new(
         &["routines", "learning"],
         "routines learning [--at HH:MM]",
-        "Add the nightly learning pass: recorded errors become issues for the self-repair loop (no model call; default 03:13)",
+        "Add the nightly learning pass: recorded errors become issues for the self-repair loop and lessons (project facts, rust-lessons, draft rules); no model call; default 03:13",
     ),
     CommandSpec::new(
         &["routines", "quiet-hours"],
@@ -748,8 +748,8 @@ and the interactive client does not ask again until that configuration changes."
     #[cfg(feature = "learning")]
     CommandSpec::new(
         &["learning", "consolidate"],
-        "learning consolidate",
-        "Run one consolidation pass and print only what changed (for `routines learning`)",
+        "learning consolidate [--lessons]",
+        "Run one consolidation pass and print only what changed; --lessons also runs the lessons pass (for `routines learning`)",
     ),
     #[cfg(feature = "learning")]
     CommandSpec::new(

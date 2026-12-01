@@ -309,7 +309,11 @@ fn learning(agent_dir: &Path, cwd: &Path, flags: &Flags) -> i32 {
         notify: true,
         quiet: false,
         only_if_found: true,
-        command: vec!["learning".to_string(), "consolidate".to_string()],
+        command: vec![
+            "learning".to_string(),
+            "consolidate".to_string(),
+            "--lessons".to_string(),
+        ],
         ..flags.clone()
     };
     add(
@@ -317,7 +321,7 @@ fn learning(agent_dir: &Path, cwd: &Path, flags: &Flags) -> i32 {
         cwd,
         "learning",
         &cron,
-        "Group recorded errors into issues for prime-agent's self-repair loop (no model call)",
+        "Group recorded errors into issues for the self-repair loop and lessons (project facts, rust-lessons, draft rules); no model call",
         &flags,
         Delivery::OnlyIfFound,
     )
