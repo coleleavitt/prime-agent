@@ -84,17 +84,15 @@ pub struct Verification {
 }
 
 impl Verification {
-    /// Commits, a test red on the first commit and green at the tip, every
-    /// gate passed, no problem.
+    /// Commits; among the first commit's tests at least one red there (the
+    /// reproduction; the others may guard behavior that must not change)
+    /// and every one green at the tip; every gate passed; no problem.
     #[must_use]
     pub fn passed(&self) -> bool {
         !self.commits.is_empty()
             && self.problems.is_empty()
-            && !self.red_green.is_empty()
-            && self
-                .red_green
-                .iter()
-                .all(|test| test.red_failed && test.green_passed)
+            && self.red_green.iter().any(|test| test.red_failed)
+            && self.red_green.iter().all(|test| test.green_passed)
             && self.gates.iter().all(|gate| gate.passed)
     }
 }
@@ -161,8 +159,8 @@ fn package_of(worktree: &Path, file: &str) -> Option<String> {
 }
 
 /// A test the first commit adds: a Rust `#[test]` in a Cargo package, or a
-/// `def test_...` in a Python test file (`test_*.py`, `*_test.py`) run with
-/// the runtime's Python.
+/// `def test_...` in a Python test file (`test_*.py`, `*_test.py`, ending in
+/// `unittest.main()`) run with the runtime's Python.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ReproTest {
     Cargo { package: String, name: String },
@@ -186,11 +184,20 @@ impl ReproTest {
                 "cargo",
                 &["test", "--locked", "-p", package, "--", name],
             ),
-            Self::Python { file, .. } => run(
+            // `unittest.main()`'s `-k` runs this test alone.
+            Self::Python { file, name } => run(
                 worktree,
                 target_dir,
                 "uv",
-                &["run", "--project", "prime-agent-runtime", "python", file],
+                &[
+                    "run",
+                    "--project",
+                    "prime-agent-runtime",
+                    "python",
+                    file,
+                    "-k",
+                    name,
+                ],
             ),
         }
     }
@@ -597,6 +604,30 @@ mod tests {
             removed_assertions(patch),
             ["crates/x/src/lib.rs: assert_eq!(parse(\"a\"), 1);"]
         );
+    }
+
+    #[test]
+    fn one_reproduction_is_enough_beside_a_guard_test() {
+        let test = |red_failed, green_passed| RedGreen {
+            package: "demo".to_string(),
+            test: "t".to_string(),
+            red_commit: "abc".to_string(),
+            red_failed,
+            red_kind: String::new(),
+            red_output: String::new(),
+            green_passed,
+            green_output: String::new(),
+        };
+        let mut verification = Verification {
+            commits: vec!["abc test".to_string(), "def fix".to_string()],
+            red_green: vec![test(true, true), test(false, true)],
+            ..Verification::default()
+        };
+        assert!(verification.passed());
+        verification.red_green = vec![test(false, true), test(false, true)];
+        assert!(!verification.passed(), "nothing reproduces the failure");
+        verification.red_green = vec![test(true, true), test(false, false)];
+        assert!(!verification.passed(), "a guard test broke");
     }
 
     #[test]

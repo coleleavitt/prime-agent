@@ -247,7 +247,7 @@ fn a_test_first_fix_is_verified_then_accepted_as_a_fast_forward() {
 
     let accepted = accept_issue(&agent_dir, &id, &now()).expect("accept");
     assert_eq!(git(&repo, &["rev-parse", "main"]), accepted.commit);
-    assert_eq!(accepted.checkout, repo);
+    assert_eq!(accepted.checkout.as_deref(), Some(repo.as_path()));
     assert!(accepted.install.starts_with("cargo install --path "));
     let issue = find_issue(&agent_dir, &id).expect("issue");
     assert_eq!(issue.status, IssueStatus::Merged);
@@ -288,6 +288,42 @@ fn a_fix_without_a_red_test_or_that_drops_an_assertion_is_not_accepted() {
     assert_ne!(
         git(&repo, &["rev-parse", "main"]),
         git(&repo, &["rev-parse", &format!("fix-{id}")])
+    );
+}
+
+#[test]
+fn a_base_checked_out_nowhere_moves_by_its_ref() {
+    let root = root("ref");
+    let agent_dir = root.0.join("agent");
+    let repo = fixture(&root.0);
+    git(&repo, &["branch", "release", "main"]);
+    let id = seed_issue(&agent_dir);
+    let fixer = Scripted {
+        commits: vec![
+            (
+                "test: reproduce the key",
+                Box::leak(format!("{BUGGY}{TEST}").into_boxed_str()),
+            ),
+            (
+                "fix: add adds",
+                Box::leak(format!("{FIXED}{TEST}").into_boxed_str()),
+            ),
+        ],
+        prompt: Mutex::new(None),
+    };
+    let options = FixOptions {
+        base: Some("release".to_string()),
+        ..options(&root.0)
+    };
+    fix_issue(&agent_dir, &repo, &id, &options, &fixer, &now).expect("fix runs");
+    let accepted = accept_issue(&agent_dir, &id, &now()).expect("accept");
+    assert_eq!(git(&repo, &["rev-parse", "release"]), accepted.commit);
+    assert_ne!(git(&repo, &["rev-parse", "main"]), accepted.commit);
+    assert_eq!(accepted.checkout, None);
+    assert!(
+        accepted.install.contains("checked out nowhere"),
+        "{}",
+        accepted.install
     );
 }
 

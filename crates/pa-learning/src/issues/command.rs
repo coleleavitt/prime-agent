@@ -294,7 +294,7 @@ pub fn describe_issue(issue: &Issue) -> String {
     for evidence in issue.evidence.iter().rev().take(3) {
         let _ = writeln!(
             text,
-            "  session {} in {} on {} {} ({} failed runs, {})",
+            "  session {} in {} on {}{} ({} failed runs, {})",
             evidence.session,
             evidence.project,
             evidence.build.version,
@@ -302,7 +302,10 @@ pub fn describe_issue(issue: &Issue) -> String {
                 .build
                 .commit
                 .as_deref()
-                .map_or("", |commit| &commit[..commit.len().min(12)]),
+                .map_or_else(String::new, |commit| format!(
+                    " {}",
+                    &commit[..commit.len().min(12)]
+                )),
             evidence.failed_runs,
             evidence.at
         );

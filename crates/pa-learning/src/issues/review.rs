@@ -15,9 +15,10 @@ pub struct AcceptOutcome {
     pub base: String,
     /// The base's new tip.
     pub commit: String,
-    /// The checkout the base is in (where to install from).
-    pub checkout: PathBuf,
-    /// The command that installs the merged build; run by the user.
+    /// The checkout the base is in (where to install from); `None` when no
+    /// worktree has it checked out (only its ref moved).
+    pub checkout: Option<PathBuf>,
+    /// How to install the merged build; run by the user.
     pub install: String,
 }
 
@@ -71,11 +72,13 @@ fn verification_problems(attempt: &super::FixAttempt) -> String {
         verification
             .red_green
             .iter()
-            .filter(|test| !(test.red_failed && test.green_passed))
-            .map(|test| format!("test {} is not red then green", test.test)),
+            .filter(|test| !test.green_passed)
+            .map(|test| format!("test {} is not green at the tip", test.test)),
     );
-    if verification.red_green.is_empty() && problems.is_empty() {
-        problems.push("no reproduction test ran".to_string());
+    if !verification.red_green.iter().any(|test| test.red_failed) {
+        problems.push(
+            "no test of the first commit failed there (nothing reproduces the failure)".to_string(),
+        );
     }
     problems.join("; ")
 }
@@ -126,16 +129,25 @@ pub fn accept_issue(agent_dir: &Path, id: &str, now: &str) -> Result<AcceptOutco
         // Where the base is checked out, a fast-forward merge moves that
         // worktree with it; elsewhere the ref moves only if it is still
         // where the check above saw it.
-        let checkout = if let Some(checkout) = checkout_of(repo, &attempt.base) {
+        let checkout = checkout_of(repo, &attempt.base);
+        if let Some(checkout) = &checkout {
             git(
-                &checkout,
+                checkout,
                 &["merge", "--ff-only", "--quiet", &attempt.branch],
             )?;
-            checkout
         } else {
             let reference = format!("refs/heads/{}", attempt.base);
             git(repo, &["update-ref", &reference, &tip, &base_tip])?;
-            repo.clone()
+        }
+        let install = match &checkout {
+            Some(checkout) => format!(
+                "cargo install --path {} --locked --force",
+                checkout.display()
+            ),
+            None => format!(
+                "{} is checked out nowhere: check it out, then run cargo install --path <that checkout> --locked --force",
+                attempt.base
+            ),
         };
         issue.reviews.push(Review {
             verdict: Verdict::Accepted,
@@ -164,10 +176,7 @@ pub fn accept_issue(agent_dir: &Path, id: &str, now: &str) -> Result<AcceptOutco
             issue: issue.id.clone(),
             branch: attempt.branch,
             base: attempt.base,
-            install: format!(
-                "cargo install --path {} --locked --force",
-                checkout.display()
-            ),
+            install,
             commit: tip,
             checkout,
         })

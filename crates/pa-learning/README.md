@@ -73,9 +73,10 @@ on `perf/session-catalog-resume` (key commits `5fdd7f6dc`, `24bf91607`, `4c99bf8
     headless `-p --no-session` run, 30 minutes at most) as the `prime-agent-fixer` teammate
     (`issues/fixer.md`, saved to `<agentDir>/agents/` through `pa_core::definitions::save` when missing). Its prompt
     carries the key, the evidence, the rules from rejected fixes and the earlier attempts.
-  - *Verifier* (`verify_fix`): the commits since the base; the tests the first commit adds must fail there and pass
-    at the tip, at least one test run: a Rust `#[test]` (`cargo test -p <package> -- <name>`) or a `def test_` in a
-    Python test file (`uv run --project prime-agent-runtime python <file>`); no assertion line (Rust or Python) removed
+  - *Verifier* (`verify_fix`): the commits since the base; each test the first commit adds (at most 3) runs there and
+    at the tip: at least one must fail there (the reproduction; the others may guard behavior that must not change)
+    and every one must pass at the tip, at least one test run: a Rust `#[test]` (`cargo test -p <package> -- <name>`)
+    or a `def test_` in a Python test file (`uv run --project prime-agent-runtime python <file> -k <name>`); no assertion line (Rust or Python) removed
     unless it moved; a clean worktree; then `cargo fmt --check`, `cargo clippy --no-deps --all-targets -- -D warnings`
     and `cargo test` on every changed package, and `uv run --project prime-agent-runtime ruff check <files>` on the
     changed runtime and skill Python. Every command runs with the fix's `CARGO_TARGET_DIR`, `UV_PROJECT_ENVIRONMENT`
