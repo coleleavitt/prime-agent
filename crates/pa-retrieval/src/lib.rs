@@ -41,7 +41,6 @@
 
 #![warn(missing_docs)]
 
-mod backfill_targets;
 pub mod bm25;
 mod brain;
 mod correction_tap;

@@ -324,10 +324,7 @@ fn shared_handles() -> &'static Mutex<HashMap<PathBuf, RerankerHandle>> {
 /// call in this process on the same agent dir returns the SAME inner
 /// Mutex — multi-worker safe. A fresh handle that loaded no state is
 /// seeded from the memory entries already on disk, so the index matches
-/// the harness state from turn one, and the one-shot `targetsFingerprints`
-/// backfill runs (sentinel-gated and idempotent, see
-/// [`crate::backfill_targets::backfill_once`]), so the feedback loop has
-/// targets to credit.
+/// the harness state from turn one.
 ///
 /// # Errors
 ///
@@ -345,13 +342,6 @@ pub(crate) fn shared_handle_for(agent_dir: &Path) -> Result<RerankerHandle, Retr
     let handle = RerankerHandle::load_or_new(path, seed_from_agent_dir(agent_dir))?;
     if handle.is_empty() {
         seed_reranker_from_harness_state(agent_dir, &handle);
-    }
-    if let Err(err) = crate::backfill_targets::backfill_once(&agent_dir.join("harness")) {
-        tracing::warn!(
-            target: "pa_daemon::retrieval",
-            %err,
-            "targetsFingerprints backfill failed; learning loop keeps its current coverage"
-        );
     }
     map.insert(key, handle.clone());
     Ok(handle)

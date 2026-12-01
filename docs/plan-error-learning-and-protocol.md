@@ -100,3 +100,27 @@ Not in scope: a Connect/HTTP+protobuf front end (only when phone or browser clie
 6. B4 (retry-safe prompts), B2 (one watch stream), B5.
 7. A6 (measurement and report), once enough sessions have run on the new code.
 Each step: commit, push to `fork/coleleavitt`, install, and a short report with what was measured.
+
+
+## Part C: the self-repair loop (the case study's three loops, applied to prime-agent itself)
+
+Cole asked for the whole loop: prime-agent finds its own recurring failures, edits its own Rust code, recompiles, and proves the fix. This is the Anthropic Messages API migration's design (signal, coordinator, inner loop, human seam, outer loop, memory loop) pointed at prime-agent's own failure ledger instead of a Python/Rust diff.
+
+| Case study | prime-agent |
+|---|---|
+| Shadowed request differs between Python and Rust | A tool call or turn fails (an error episode from A3) |
+| Fingerprint: step, piece, first differing byte, lengths; no content | Error key: tool + code + detail (crate, lint, flag, API name); excerpt kept local |
+| Script groups records every 10-30 min; wakes the coordinator only for a new kind | Consolidation pass groups episodes by key across sessions; opens an issue only for a key that recurs (2+ sessions) and is classed "harness at fault" or "fixable in code" |
+| One worker agent owns each new kind; a Slack thread per kind | One issue per key in `<agent dir>/learning/issues/`; `prime-agent inbox` shows it; one fixer session per issue |
+| Inner loop: sandbox with both codebases, sub-second input/output checks; reproduce, then edit until both match; add a test that fails on the old code | Fixer works in its own `wt` worktree of the prime-agent repo and its own cargo target dir; first writes a test that reproduces the failure (fails on HEAD), then edits until it passes; gates: fmt, clippy -D warnings, tests of touched crates, workspace check |
+| Seam: PR review by an engineer before deploy | The fixer's branch becomes a proposal in the inbox (issue, diff stat, the failing-then-passing test, gate results). Cole accepts or rejects with a reason. Nothing is merged or installed without him |
+| Outer loop: deploy; watch shadow traffic for the fingerprint on builds with the fix; reopen if it remains | After Cole merges and installs, every recorded episode carries the build (git hash); the consolidation pass compares the key's rate on builds with and without the fix; the issue closes after N clean sessions, or reopens with the new evidence |
+| Memory loop: corrections become rules every agent reads; another agent searches for the same mistake; a test or lint; daily read of merged changes | A rejection reason becomes a standing rule or a fixer-teammate rule; the fixer greps the codebase for the same pattern; the reproduction test stays as a regression test; the fixer reads recent commits before starting |
+
+Guardrails taken from the case study:
+- **A verifier rewards the cheapest match.** "The test passes" is not enough: the fixer must show the test failed on the old code (red then green), may not weaken an existing assertion (their audit found 100+ weakened assertions), and Cole reviews every fix at the seam.
+- **Wake only for a new kind.** No fixer runs for a key that already has an open issue; new evidence is attached to it.
+- **Keep the loops simple.** The fixer is an ordinary prime-agent session with a teammate definition (`prime-agent-fixer`), started by a routine or by `prime-agent fix <issue>`; it uses the normal tools. No special agent runtime.
+- **Bounded cost.** One fixer at a time by default; a time and token budget per issue; a key that fails twice goes back to Cole instead of retrying.
+
+Pieces, in order: (1) A3 episodes with build ids, (2) A4 issue store and `prime-agent learning issues`, (3) the `prime-agent-fixer` teammate and `prime-agent fix <issue>` (worktree, reproduce-first instructions, gates, branch, inbox proposal), (4) accept = fast-forward merge into `coleleavitt` + install; reject = reason recorded as a rule, (5) outer-loop measurement in the consolidation pass, (6) a routine that runs the consolidation pass and, when an issue is open and no fixer is running, starts one.

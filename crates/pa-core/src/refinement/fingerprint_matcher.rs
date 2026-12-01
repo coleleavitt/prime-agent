@@ -1,164 +1,56 @@
-//! Server-side fingerprint matcher (design doc §5 / `project_trust_loop_fix`
-//! option 3): when the refiner model omits per-edit
-//! `targetsFingerprints`, walk the recurring failure ledger excerpts and
-//! deterministically attach fingerprints whose cause the edit's content
-//! plainly covers.
+//! Server-side fingerprint linking: when the refiner cites a recurring
+//! failure's fingerprint id (`failure:<id>` or the bare id) in an edit's
+//! text but leaves it out of the edit's `targetsFingerprints`, attach it.
 //!
-//! Three disjoint signals, any one of which attaches a fingerprint:
-//!
-//! 1. **Fingerprint id in edit text.** The 8+ hex-char id already uniquely
-//!    names the failure in the prompt; an edit that cites `failure:abc123..`
-//!    (or the bare id alone, as the system prompt instructs) addresses it.
-//! 2. **Exception class or source substring match.** When the failure's
-//!    `exceptionClass` (e.g. `ModuleNotFoundError`, `KeyError`) or `source`
-//!    appears verbatim in the edit, the edit covers that fingerprint. The
-//!    classes are distinctive enough to avoid false positives.
-//! 3. **Distinctive-token Jaccard overlap.** Tokens of length ≥ 4 that are
-//!    not stopwords, intersected across excerpt + edit; attach when the
-//!    intersection has ≥ [`DISTINCTIVE_TOKEN_MATCH_MIN`] tokens.
-//!
-//! The matcher adds to [`super::planner::RefinementEdit::targets_fingerprints`]
-//! — it never removes the model's own citations. Coverage only grows.
+//! Only an explicit citation counts. Exception-class and shared-word matches
+//! were dropped: they tied single memories to hundreds of unrelated failures
+//! (one entry claimed 773), and every claimed failure was hidden from the
+//! refiner as "already targeted" (`already_targeted_fingerprints`), so the
+//! most frequent repeats were never shown to it.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use serde_json::Value;
 
 use super::HarnessState;
 use super::planner::{RefinementEdit, RefinementProposal};
 
-/// At least this many distinctive tokens must appear in BOTH the edit text
-/// and the failure excerpt before the Jaccard path attaches a fingerprint.
-/// Three is conservative: a one-sentence memory about the right topic will
-/// hit this, but a tangential mention of one word will not.
-pub const DISTINCTIVE_TOKEN_MATCH_MIN: usize = 3;
-
-/// Tokens shorter than this are too common to carry signal.
-const MIN_TOKEN_LEN: usize = 4;
-
-/// The failure excerpt is clipped to this many characters in the prompt
-/// (`refinement/executor.rs::unaddressed_recurring_for_prompt`'s
-/// `EXCERPT_MAX`). Matching never looks past this bound either, so prompt
-/// view and matcher view are the same words.
-const EXCERPT_MATCH_WINDOW: usize = 240;
-
-/// Tokens the matcher ignores in the Jaccard pass — common English stop
-/// words plus procedure words the refinement prompt itself leans on. Kept
-/// short so a rare domain word stays distinctive.
-const STOPWORDS: &[&str] = &[
-    "about",
-    "after",
-    "again",
-    "also",
-    "and",
-    "any",
-    "are",
-    "because",
-    "been",
-    "before",
-    "being",
-    "between",
-    "both",
-    "but",
-    "cannot",
-    "could",
-    "does",
-    "doing",
-    "done",
-    "each",
-    "every",
-    "failure",
-    "failures",
-    "fingerprint",
-    "fingerprints",
-    "first",
-    "for",
-    "from",
-    "further",
-    "had",
-    "has",
-    "have",
-    "here",
-    "into",
-    "just",
-    "only",
-    "once",
-    "other",
-    "ours",
-    "over",
-    "same",
-    "should",
-    "some",
-    "such",
-    "than",
-    "that",
-    "then",
-    "there",
-    "these",
-    "they",
-    "this",
-    "those",
-    "through",
-    "under",
-    "until",
-    "upon",
-    "very",
-    "was",
-    "were",
-    "what",
-    "when",
-    "where",
-    "which",
-    "while",
-    "will",
-    "with",
-    "within",
-    "would",
-    "your",
-    "yours",
-    "the",
-    "its",
-    "not",
-];
-
-/// Attach server-side fingerprint matches to every edit in `proposal`
-/// whose `targets_fingerprints` would otherwise be empty, driven from
-/// `state.extensions["failures"]`. Edits that already cite fingerprints
-/// are left untouched (the model's deliberate targeting wins).
-///
-/// The match is deterministic and auditable: a `tracing::info!` at
-/// `pa_core::refinement::fingerprint_matcher` lists every attachment so a
-/// trust-loop review can tell model-cited from matcher-cited fingerprints.
-///
-/// Returns the number of fingerprints attached across all edits.
+/// Attach to each edit the recurring-failure fingerprints its text cites by
+/// id. Returns the number attached across all edits.
 pub fn attach_server_side_fingerprints(
     proposal: &mut RefinementProposal,
     state: &HarnessState,
 ) -> usize {
-    let failures = match extract_failures(state) {
-        Some(records) if !records.is_empty() => records,
-        _ => return 0,
-    };
-    let mut attached = 0usize;
-    for edit in &mut proposal.edits {
-        attached += attach_matches_for_edit(edit, &failures);
+    let failure_ids = failure_ids(state);
+    if failure_ids.is_empty() {
+        return 0;
     }
-    attached
+    proposal
+        .edits
+        .iter_mut()
+        .map(|edit| attach_matches_for_edit(edit, &failure_ids))
+        .sum()
 }
 
-/// Distinctive (non-stopword, ≥ [`MIN_TOKEN_LEN`]) lowercase tokens from
-/// `text`, preserving at most one occurrence of each.
-fn distinctive_tokens(text: &str) -> HashSet<String> {
-    let stop: HashSet<&str> = STOPWORDS.iter().copied().collect();
-    text.split(|char: char| !char.is_ascii_alphanumeric() && char != '_')
-        .filter(|token| token.len() >= MIN_TOKEN_LEN)
-        .map(str::to_ascii_lowercase)
-        .filter(|token| !stop.contains(token.as_str()))
-        .collect()
+/// The fingerprint ids in the ledger (`state.extensions.failures.failures`;
+/// parsed from JSON because `pa-ledger` depends on `pa-core`).
+fn failure_ids(state: &HarnessState) -> Vec<String> {
+    state
+        .extensions
+        .get("failures")
+        .and_then(|failures| failures.get("failures"))
+        .and_then(Value::as_object)
+        .map(|records| {
+            records
+                .values()
+                .filter_map(|record| record.get("fingerprint")?.get("id")?.as_str())
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-/// The text the edit presents to the ledger: title + content joined with a
-/// newline, so a title-only or content-only hit still counts.
 fn edit_text(edit: &RefinementEdit) -> String {
     let mut parts: Vec<&str> = Vec::new();
     if let Some(title) = edit.title.as_deref() {
@@ -170,68 +62,12 @@ fn edit_text(edit: &RefinementEdit) -> String {
     parts.join("\n")
 }
 
-/// One failure the matcher reads from `state.extensions["failures"]`. Field
-/// names mirror `pa_ledger`'s `FailureRecord` + `FailureFingerprint`
-/// (parsed from JSON rather than imported because `pa-ledger` depends on
-/// `pa-core`, so the reverse import is forbidden).
-#[derive(Debug, Clone)]
-struct FailureSummary {
-    id: String,
-    exception_class: Option<String>,
-    source: Option<String>,
-    excerpt: String,
-}
-
-fn extract_failures(state: &HarnessState) -> Option<Vec<FailureSummary>> {
-    let records = state
-        .extensions
-        .get("failures")?
-        .get("failures")?
-        .as_object()?;
-    let mut out = Vec::with_capacity(records.len());
-    for record in records.values() {
-        let Some(fingerprint) = record.get("fingerprint") else {
-            continue;
-        };
-        let Some(id) = fingerprint.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if id.is_empty() {
-            continue;
-        }
-        let exception_class = fingerprint
-            .get("exceptionClass")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let source = fingerprint
-            .get("source")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let excerpt_raw = record.get("excerpt").and_then(Value::as_str).unwrap_or("");
-        let normalised: String = excerpt_raw.split_whitespace().collect::<Vec<_>>().join(" ");
-        let excerpt: String = normalised.chars().take(EXCERPT_MATCH_WINDOW).collect();
-        out.push(FailureSummary {
-            id: id.to_string(),
-            exception_class,
-            source,
-            excerpt,
-        });
-    }
-    Some(out)
-}
-
-/// Attach server-matched fingerprints to one edit, returning how many were
-/// added. Preserves the order of already-cited fingerprints and appends
-/// new ones in a stable (sorted) order.
-fn attach_matches_for_edit(edit: &mut RefinementEdit, failures: &[FailureSummary]) -> usize {
+fn attach_matches_for_edit(edit: &mut RefinementEdit, failure_ids: &[String]) -> usize {
     let text = edit_text(edit);
     if text.trim().is_empty() {
         return 0;
     }
     let lower_text = text.to_ascii_lowercase();
-    let edit_tokens = distinctive_tokens(&lower_text);
     // Build a set of fingerprints already on this edit, so the matcher never
     // claims a duplicate attachment.
     let existing: BTreeSet<String> = edit
@@ -240,12 +76,14 @@ fn attach_matches_for_edit(edit: &mut RefinementEdit, failures: &[FailureSummary
         .map(|list| list.iter().cloned().collect())
         .unwrap_or_default();
     let mut matched: BTreeSet<String> = BTreeSet::new();
-    for failure in failures {
-        if existing.contains(&failure.id) || matched.contains(&failure.id) {
+    for id in failure_ids {
+        if existing.contains(id) || matched.contains(id) {
             continue;
         }
-        if matches_failure(&lower_text, &edit_tokens, failure) {
-            matched.insert(failure.id.clone());
+        // The fingerprint id is a hash slice, so a verbatim match cannot be
+        // a false positive.
+        if lower_text.contains(&id.to_ascii_lowercase()) {
+            matched.insert(id.clone());
         }
     }
     if matched.is_empty() {
@@ -281,55 +119,56 @@ fn attach_matches_for_edit(edit: &mut RefinementEdit, failures: &[FailureSummary
     count
 }
 
-fn matches_failure(
-    lower_text: &str,
-    edit_tokens: &HashSet<String>,
-    failure: &FailureSummary,
-) -> bool {
-    // Signal 1: fingerprint id appears literally (either bare or with
-    // the `failure:` prefix) in the edit text. The id is a hash slice —
-    // a verbatim match is nearly impossible to false-positive.
-    if lower_text.contains(&failure.id.to_ascii_lowercase()) {
-        return true;
-    }
-    // Signal 2: exception class or source substring. Both are distinctive
-    // ("ModuleNotFoundError", "ImportError", "<cell-123>") — a verbatim
-    // substring match is a strong link. Skip generic one-word matches
-    // like bare "Error".
-    if let Some(class) = failure.exception_class.as_deref()
-        && is_distinctive_token(class)
-        && lower_text.contains(&class.to_ascii_lowercase())
-    {
-        return true;
-    }
-    if let Some(source) = failure.source.as_deref()
-        && is_distinctive_token(source)
-        && lower_text.contains(&source.to_ascii_lowercase())
-    {
-        return true;
-    }
-    // Signal 3: ≥ DISTINCTIVE_TOKEN_MATCH_MIN distinctive tokens shared
-    // between edit and excerpt.
-    let excerpt_tokens = distinctive_tokens(&failure.excerpt.to_ascii_lowercase());
-    if excerpt_tokens.is_empty() {
-        return false;
-    }
-    let overlap = edit_tokens.intersection(&excerpt_tokens).count();
-    overlap >= DISTINCTIVE_TOKEN_MATCH_MIN
-}
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
 
-/// A substring signal is distinctive enough to attach a fingerprint on when
-/// it is at least [`MIN_TOKEN_LEN`] characters AND not a bare generic word
-/// like "Error".
-fn is_distinctive_token(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.len() < MIN_TOKEN_LEN {
-        return false;
+    use super::*;
+    use crate::refinement::empty_harness_state;
+
+    const ID: &str = "a1b2c3d4e5f60718";
+
+    fn state() -> HarnessState {
+        let mut state = empty_harness_state();
+        state.extensions.insert(
+            "failures".to_string(),
+            json!({ "failures": { ID: {
+                "fingerprint": { "id": ID, "exceptionClass": "ModuleNotFoundError", "source": "ipython" },
+                "excerpt": "ModuleNotFoundError: No module named paramiko while importing the ssh client helper",
+                "count": 9,
+            } } }),
+        );
+        state
     }
-    // Reject the one-word "Error"/"Failure" classes — they match anything.
-    let generic = matches!(
-        trimmed.to_ascii_lowercase().as_str(),
-        "error" | "failure" | "exception" | "warning",
-    );
-    !generic
+
+    fn proposal(content: &str) -> RefinementProposal {
+        RefinementProposal {
+            edits: vec![RefinementEdit {
+                id: Some("note".to_string()),
+                title: Some("A note".to_string()),
+                content: Some(content.to_string()),
+                ..RefinementEdit::default()
+            }],
+            ..RefinementProposal::default()
+        }
+    }
+
+    #[test]
+    fn an_edit_that_cites_the_id_is_linked() {
+        let mut cited = proposal(&format!("Prevents failure:{ID}: install paramiko first."));
+        assert_eq!(attach_server_side_fingerprints(&mut cited, &state()), 1);
+        assert_eq!(
+            cited.edits[0].targets_fingerprints,
+            Some(vec![ID.to_string()])
+        );
+    }
+
+    #[test]
+    fn shared_words_or_the_exception_class_do_not_link() {
+        let mut related = proposal(
+            "ModuleNotFoundError when importing the ssh client helper: the module paramiko is missing.",
+        );
+        assert_eq!(attach_server_side_fingerprints(&mut related, &state()), 0);
+        assert_eq!(related.edits[0].targets_fingerprints, None);
+    }
 }

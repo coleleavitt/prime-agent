@@ -515,6 +515,21 @@ fn commit(inputs: &CommitInputs) -> Result<CommitOutcome, String> {
         if edit.action == RefinementAction::Delete {
             continue;
         }
+        // Only the fingerprints this edit itself cites (its own
+        // `targetsFingerprints`, which apply already copied onto the entry)
+        // stay on the entry, limited to ones still active this run. The
+        // proposal-wide `claimed` list is not spread over every entry the
+        // proposal wrote: that tied unrelated memories to hundreds of
+        // failures and hid those failures from the refiner.
+        let cited: Vec<String> = refinement
+            .edits
+            .iter()
+            .find(|planned| planned.id.as_deref() == Some(edit.id.as_str()))
+            .and_then(|planned| planned.targets_fingerprints.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|fingerprint| claimed.contains(fingerprint))
+            .collect();
         if let Some(entry) = current
             .entries
             .get_mut(&edit.kind)
@@ -526,9 +541,9 @@ fn commit(inputs: &CommitInputs) -> Result<CommitOutcome, String> {
                 .extensions
                 .entry(TRUST_KEY.to_string())
                 .or_insert(trust);
-            for fingerprint in &claimed {
-                if !entry.targets_fingerprints.contains(fingerprint) {
-                    entry.targets_fingerprints.push(fingerprint.clone());
+            for fingerprint in cited {
+                if !entry.targets_fingerprints.contains(&fingerprint) {
+                    entry.targets_fingerprints.push(fingerprint);
                 }
             }
         }
