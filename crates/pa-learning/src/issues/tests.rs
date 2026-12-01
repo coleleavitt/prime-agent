@@ -81,10 +81,15 @@ fn the_classifier_is_explicit() {
         classify(STALE).map(|(class, _)| class),
         Some(IssueClass::Harness)
     );
-    assert_eq!(
-        classify("kernel:refused:sleep").map(|(class, _)| class),
-        Some(IssueClass::Harness)
-    );
+    // A guard doing its job is not a defect.
+    for guard in [
+        "kernel:refused:sleep",
+        "kernel:refused:self-match",
+        "kernel:rule:pa-bash-sudo",
+        "kernel:edit-stale",
+    ] {
+        assert_eq!(classify(guard), None, "{guard}");
+    }
     assert_eq!(
         classify("kernel:api:agent_observe.observe").map(|(_, why)| why),
         Some("harness API misuse")

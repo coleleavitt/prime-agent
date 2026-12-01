@@ -295,12 +295,17 @@ pub fn issue_id(key: &str) -> String {
         })
 }
 
-/// Whether a key is worth a code fix, and why: the kernel's own refusals
-/// and read checks, a runtime API the model misused (harness at fault); a
-/// panic in a prime-agent crate, a programming error raised inside the
-/// runtime (fixable in code). Every other key (compiler errors, lints,
-/// formatting, git, missing programs, other programs' panics) is the
-/// model's or the project's, and stays a lesson, not an issue.
+/// Whether a key is worth a code fix, and why: a runtime API the model
+/// misused, or a read check that fires right after a formatter the kernel
+/// itself ran (harness at fault); a panic in a prime-agent crate, or a
+/// programming error raised inside the runtime (fixable in code).
+///
+/// A guard refusal (`kernel:refused:*`, `kernel:rule:*`, a plain
+/// `kernel:edit-stale`) is the guard doing its job, not a defect: the
+/// replay of 247 sessions would have opened issues for `self-match` (36
+/// sessions) and `privilege-escalation` (29). Those, and every other key
+/// (compiler errors, lints, formatting, git, missing programs, other
+/// programs' panics), stay lessons, not issues.
 #[must_use]
 pub fn classify(key: &str) -> Option<(IssueClass, &'static str)> {
     if key.starts_with("kernel:api:") {
@@ -312,8 +317,14 @@ pub fn classify(key: &str) -> Option<(IssueClass, &'static str)> {
             "a programming error raised inside the runtime",
         ));
     }
+    if key == "kernel:edit-stale:after-formatter" {
+        return Some((
+            IssueClass::Harness,
+            "the read check refused an edit after the kernel's own formatter",
+        ));
+    }
     if key.starts_with("kernel:") {
-        return Some((IssueClass::Harness, "the kernel's own refusal"));
+        return None;
     }
     let panicked = key.strip_prefix("panic:")?;
     let owner = panicked.split(':').next()?;
