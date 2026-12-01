@@ -87,9 +87,34 @@ def _loaded_names(tree: ast.AST) -> set[str]:
     }
 
 
-def _api_refusal(tree: ast.AST) -> str | None:
+# Exception names whose handler already catches an AttributeError, so a
+# cell that guards the call itself must run.
+_CATCHES_ATTRIBUTE_ERROR = frozenset({"AttributeError", "Exception", "BaseException"})
+
+
+def _handler_catches(handler: ast.ExceptHandler) -> bool:
+    caught = handler.type
+    if caught is None:
+        return True
+    names = caught.elts if isinstance(caught, ast.Tuple) else [caught]
+    return any(isinstance(name, ast.Name) and name.id in _CATCHES_ATTRIBUTE_ERROR for name in names)
+
+
+def _guarded_nodes(tree: ast.AST) -> set[int]:
+    """Ids of every node inside a `try` body whose handlers catch an
+    AttributeError: the cell handles that failure itself."""
+    guarded: set[int] = set()
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Attribute):
+        if isinstance(node, ast.Try) and any(_handler_catches(h) for h in node.handlers):
+            for statement in node.body:
+                guarded.update(id(inner) for inner in ast.walk(statement))
+    return guarded
+
+
+def _api_refusal(tree: ast.AST) -> str | None:
+    guarded = _guarded_nodes(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute) or id(node) in guarded:
             continue
         base = node.value
         if isinstance(base, ast.Name) and base.id == "agent_observe" and node.attr not in _AGENT_OBSERVE_FUNCTIONS:
