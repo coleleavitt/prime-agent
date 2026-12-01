@@ -7,6 +7,7 @@ pub mod discovery;
 pub mod dynamic;
 pub mod frontmatter;
 pub mod loader;
+pub mod pack;
 pub mod prompt_templates;
 pub mod registry;
 

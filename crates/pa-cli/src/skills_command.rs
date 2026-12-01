@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 
 use pa_core::resources::{ResourceLoaderOptions, load_resources};
 use pa_core::skills::registry::{self, SkillRegistry};
-use pa_core::skills::{Skill, SourceScope};
+use pa_core::skills::{Skill, SourceScope, pack};
 
 /// The command's exit code.
 pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
     let args = &args[1..];
     let mut project: Option<PathBuf> = None;
     let mut note: Option<String> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut force = false;
     let mut positional: Vec<String> = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -32,6 +34,17 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
                 }
                 None => return usage("--note needs text"),
             },
+            "--out" => match args.get(index + 1) {
+                Some(value) => {
+                    out = Some(PathBuf::from(value));
+                    index += 2;
+                }
+                None => return usage("--out needs a file path"),
+            },
+            "--force" => {
+                force = true;
+                index += 1;
+            }
             other => {
                 positional.push(other.to_string());
                 index += 1;
@@ -68,6 +81,14 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
                 )
             }
             None => usage("enable/disable needs a skill name"),
+        },
+        "export" => match rest.first() {
+            Some(name) => export(agent_dir, &project_dir, name, out.as_deref()),
+            None => usage("export needs a skill name"),
+        },
+        "install" => match rest.first() {
+            Some(source) => install(agent_dir, cwd, source, force),
+            None => usage("install needs a tarball, git URL, or directory"),
         },
         "help" | "--help" | "-h" => {
             print_help();
@@ -177,6 +198,50 @@ fn set(
     0
 }
 
+fn export(agent_dir: &Path, cwd: &Path, name: &str, out: Option<&Path>) -> i32 {
+    let skills = load_all_skills(agent_dir, cwd);
+    let Some(skill) = skills.iter().find(|skill| skill.name == name) else {
+        eprintln!("no skill named {name:?} (prime-agent skills list shows the names)");
+        return 1;
+    };
+    let out = out.map_or_else(
+        || cwd.join(format!("{name}.skill.tgz")),
+        |out| {
+            if out.is_absolute() {
+                out.to_path_buf()
+            } else {
+                cwd.join(out)
+            }
+        },
+    );
+    match pack::export_skill(skill, &out) {
+        Ok(()) => {
+            println!("{} written to {}", skill.name, out.display());
+            0
+        }
+        Err(error) => {
+            eprintln!("could not export {name:?}: {error}");
+            1
+        }
+    }
+}
+
+fn install(agent_dir: &Path, cwd: &Path, source: &str, force: bool) -> i32 {
+    let source = pack::pack_source(source, cwd);
+    match pack::install(&source, agent_dir, force) {
+        Ok(installed) => {
+            for skill in &installed {
+                println!("{} installed to {}", skill.name, skill.dir.display());
+            }
+            0
+        }
+        Err(error) => {
+            eprintln!("could not install: {error}");
+            1
+        }
+    }
+}
+
 /// Every skill the session would load, before the registry filters them.
 fn load_all_skills(agent_dir: &Path, cwd: &Path) -> Vec<Skill> {
     let options = ResourceLoaderOptions {
@@ -232,8 +297,13 @@ fn print_help() {
   show NAME                 one skill's state and file
   enable NAME               show the skill again
   disable NAME              hide the skill from sessions (kept on disk)
+  export NAME [--out FILE]  write the skill as a shareable tarball
+  install SOURCE [--force]  install skills from a tarball, git URL, or
+                            directory into the user skills
   --project DIR             scope enable/disable to one project
   --note TEXT               why, kept with the entry
+  --out FILE                where export writes (default NAME.skill.tgz)
+  --force                   replace an installed skill that already exists
 
 The registry lives at <agent dir>/skill-registry.json; a disabled skill is
 filtered out of the inventory and of `skills list` in that scope."
