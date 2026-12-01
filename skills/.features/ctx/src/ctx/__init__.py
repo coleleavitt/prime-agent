@@ -18,7 +18,7 @@ def _spec(tags: Any) -> str:
     """`tags` as the host's spec: a string like "3-5,9", one tag (`12` or
     "§12§"), or an iterable of them (a list, a range)."""
     if isinstance(tags, str):
-        return tags
+        return tags.strip().strip("§")
     if isinstance(tags, int) and not isinstance(tags, bool):
         return str(tags)
     try:
@@ -28,10 +28,11 @@ def _spec(tags: Any) -> str:
     return ",".join(str(item).strip().strip("§") for item in items)
 
 
-async def reduce(tags: Any) -> dict[str, Any]:
-    """Queue drops for tags: "3-5,9", 12, "§12§", [3, 4, "§9§"] or range(3, 6).
+async def reduce(*tags: Any) -> dict[str, Any]:
+    """Queue drops for tags: "3-5,9", 12, "§12§", [3, 4, "§9§"], range(3, 6),
+    or several of them as separate arguments (`reduce("§2§", "§3§")`).
     Returns `queued` and `skipped` (with reasons)."""
-    spec = _spec(tags)
+    spec = ",".join(part for part in (_spec(tag) for tag in tags) if part.strip())
     if not spec.strip():
         raise ValueError('tags must name at least one tag, like "3-5,9"')
     reply: dict[str, Any] = await host_request("ctx.reduce", {"tags": spec})
