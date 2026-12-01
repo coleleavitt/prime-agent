@@ -29,7 +29,7 @@ use crate::command::{
 };
 
 /// The `learning` subcommands this module answers.
-pub const ISSUE_SUBCOMMANDS: &[&str] = &["issues", "show", "fix", "accept", "reject"];
+pub const ISSUE_SUBCOMMANDS: &[&str] = &["issues", "consolidate", "show", "fix", "accept", "reject"];
 
 /// Where the commands run.
 #[derive(Debug, Clone)]
@@ -83,6 +83,7 @@ pub fn run_issue_command(
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("issues") => run_list(rest, context, io),
+        Some("consolidate") => run_consolidate(context, io),
         Some("show") => run_show(rest, context, io),
         Some("fix") => run_fix(rest, context, io),
         Some("accept") => run_accept(rest, context, io),
@@ -90,9 +91,52 @@ pub fn run_issue_command(
         _ => usage_error(
             io,
             "unknown issue command",
-            "issues | show <id> | fix <id> | accept <id> | reject <id> --reason <text>",
+            "issues | consolidate | show <id> | fix <id> [--background] | accept <id> [--install] | reject <id> --reason <text>",
         ),
     }
+}
+
+/// `learning consolidate`: one consolidation pass, for a routine. Prints
+/// what changed, or `NOTHING` when nothing did (an only-if-found routine
+/// then keeps no result and notifies no one).
+fn run_consolidate(
+    context: &IssueCommandContext,
+    io: &mut dyn LearningCommandIo,
+) -> LearningCommandOutcome {
+    let report = match consolidate(&context.agent_dir, &iso(io), &GitAncestry::default()) {
+        Ok(report) => report,
+        Err(error) => {
+            io.stderr(&format!(
+                "Error: the consolidation pass could not save an issue: {error}"
+            ));
+            return outcome(LearningSubcommand::Issues, false);
+        }
+    };
+    let issues = list_issues(&context.agent_dir);
+    let key_of = |id: &String| {
+        issues
+            .iter()
+            .find(|issue| &issue.id == id)
+            .map_or_else(|| id.clone(), |issue| format!("{id} ({})", issue.key))
+    };
+    let lines: Vec<String> = [
+        ("New issue", &report.opened),
+        ("Came back after a fix", &report.reopened),
+        ("Closed (fix confirmed)", &report.closed),
+    ]
+    .into_iter()
+    .flat_map(|(label, ids)| ids.iter().map(move |id| (label, id)))
+    .map(|(label, id)| format!("{label}: {}", key_of(id)))
+    .collect();
+    if lines.is_empty() {
+        io.stdout(pa_core::routines::NOTHING);
+    } else {
+        for line in &lines {
+            io.stdout(line);
+        }
+        io.stdout("prime-agent learning issues lists them; learning fix <id> starts a fixer.");
+    }
+    outcome(LearningSubcommand::Issues, true)
 }
 
 fn run_list(
@@ -397,7 +441,7 @@ fn take_option(args: &[String], index: &mut usize, name: &str) -> Option<Result<
         .map(|value| Ok(value.to_string()))
 }
 
-const FIX_USAGE: &str = "fix <id> [--repo <dir>] [--base <branch>] [--worktree <dir>] [--target-dir <dir>] [--model <id>] [--thinking <level>] [--force]";
+const FIX_USAGE: &str = "fix <id> [--background] [--repo <dir>] [--base <branch>] [--worktree <dir>] [--target-dir <dir>] [--model <id>] [--thinking <level>] [--force]";
 
 fn run_fix(
     args: &[String],
@@ -405,6 +449,7 @@ fn run_fix(
     io: &mut dyn LearningCommandIo,
 ) -> LearningCommandOutcome {
     let mut options = FixOptions::default();
+    let mut background = false;
     let mut id: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
@@ -438,6 +483,7 @@ fn run_fix(
         if !matched {
             match args[index].as_str() {
                 "--force" => options.force = true,
+                "--background" => background = true,
                 other if other.starts_with('-') => {
                     return usage_error(io, &format!("unknown option {other}"), FIX_USAGE);
                 }
@@ -452,6 +498,9 @@ fn run_fix(
     let Some(id) = id else {
         return usage_error(io, "fix needs an issue id", FIX_USAGE);
     };
+    if background {
+        return run_fix_in_background(args, &id, context, io);
+    }
     let host = WorktreeFixerHost {
         agent_dir: context.agent_dir.clone(),
         exe: context.exe.clone(),
@@ -510,12 +559,68 @@ fn single_id<'a>(
     }
 }
 
+/// `fix <id> --background`: the same command, detached in its own process
+/// group (it survives the terminal), output to
+/// `<agent dir>/learning/fix-<id>.log`. The issue file is the source of
+/// truth for progress: `learning show <id>` reports the attempt.
+fn run_fix_in_background(
+    args: &[String],
+    id: &str,
+    context: &IssueCommandContext,
+    io: &mut dyn LearningCommandIo,
+) -> LearningCommandOutcome {
+    let log = crate::store::learning_dir(&context.agent_dir).join(format!("fix-{id}.log"));
+    let started = std::fs::create_dir_all(crate::store::learning_dir(&context.agent_dir))
+        .and_then(|()| std::fs::File::create(&log))
+        .and_then(|file| {
+            let err = file.try_clone()?;
+            let mut command = std::process::Command::new(&context.exe);
+            command
+                .arg("learning")
+                .arg("fix")
+                .args(args.iter().filter(|arg| arg.as_str() != "--background"))
+                .current_dir(&context.cwd)
+                .stdin(std::process::Stdio::null())
+                .stdout(file)
+                .stderr(err);
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt as _;
+                command.process_group(0);
+            }
+            command.spawn()
+        });
+    match started {
+        Ok(child) => {
+            io.stdout(&format!(
+                "Fixer for {id} started in the background (pid {}); output: {}",
+                child.id(),
+                log.display()
+            ));
+            io.stdout(&format!(
+                "prime-agent learning show {id} reports its progress; the inbox lists it when it is ready for review."
+            ));
+            outcome(LearningSubcommand::Fix, true)
+        }
+        Err(error) => {
+            io.stderr(&format!("Error: could not start the fixer: {error}"));
+            outcome(LearningSubcommand::Fix, false)
+        }
+    }
+}
+
 fn run_accept(
     args: &[String],
     context: &IssueCommandContext,
     io: &mut dyn LearningCommandIo,
 ) -> LearningCommandOutcome {
-    let id = match single_id(args, io, "accept <id>") {
+    let install = args.iter().any(|arg| arg == "--install");
+    let rest: Vec<String> = args
+        .iter()
+        .filter(|arg| *arg != "--install")
+        .cloned()
+        .collect();
+    let id = match single_id(&rest, io, "accept <id> [--install]") {
         Ok(id) => id,
         Err(outcome) => return outcome,
     };
@@ -528,10 +633,23 @@ fn run_accept(
                 &accepted.commit[..accepted.commit.len().min(12)],
                 accepted.issue
             ));
-            io.stdout(&format!(
-                "Install it yourself when you are ready: {}",
-                accepted.install
-            ));
+            match (&accepted.checkout, install) {
+                (Some(checkout), true) => {
+                    io.stdout("Installing the merged build (cargo install, a few minutes)...");
+                    if let Err(error) = install_build(checkout) {
+                        io.stderr(&format!(
+                            "Error: the merge stands, but the install failed: {error}"
+                        ));
+                        io.stderr(&format!("Install it yourself: {}", accepted.install));
+                        return outcome(LearningSubcommand::Accept, false);
+                    }
+                    io.stdout("Installed. Running sessions use it after `prime-agent shutdown` restarts the daemon.");
+                }
+                _ => io.stdout(&format!(
+                    "Install it yourself when you are ready: {}",
+                    accepted.install
+                )),
+            }
             io.stdout("The issue closes after sessions on a build with the fix run clean; it reopens if the key comes back.");
             outcome(LearningSubcommand::Accept, true)
         }
@@ -540,6 +658,30 @@ fn run_accept(
             outcome(LearningSubcommand::Accept, false)
         }
     }
+}
+
+/// `cargo install` the prime-agent CLI from `checkout`, into its own target
+/// directory so it never shares a build lock with a working checkout.
+fn install_build(checkout: &Path) -> Result<(), String> {
+    let target = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(".cargo-targets/prime-agent-install");
+    let status = std::process::Command::new("cargo")
+        .arg("install")
+        .arg("--path")
+        .arg(checkout.join("crates/pa-cli"))
+        .arg("--locked")
+        .arg("--force")
+        .env("CARGO_TARGET_DIR", target)
+        .current_dir(checkout)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map_err(|error| format!("could not run cargo: {error}"))?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("cargo install exited with {status}"))
 }
 
 fn run_reject(

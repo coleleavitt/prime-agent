@@ -22,6 +22,8 @@ struct Flags {
     teammate: Option<String>,
     model: Option<String>,
     thinking: Option<String>,
+    /// A prime-agent subcommand to run instead of a model session.
+    command: Vec<String>,
     cwd: Option<PathBuf>,
     only_if_found: bool,
     notify: bool,
@@ -40,6 +42,7 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
         teammate: None,
         model: None,
         thinking: None,
+        command: Vec::new(),
         cwd: None,
         only_if_found: false,
         notify: false,
@@ -106,6 +109,7 @@ pub(crate) fn run(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
         }
         ("brief", _) => brief(agent_dir, cwd, &flags),
         ("checkin" | "check-in", _) => checkin(agent_dir, cwd, &flags),
+        ("learning", _) => learning(agent_dir, cwd, &flags),
         ("quiet-hours", value) => quiet_hours(agent_dir, value),
         ("pause", Some(name)) => update(agent_dir, name, |routine| {
             routine.paused = Some("paused by hand".to_string());
@@ -204,6 +208,7 @@ fn add(
     book.routines.push(Routine {
         name: name.to_string(),
         prompt: prompt.to_string(),
+        command: flags.command.clone(),
         cron: cron.to_string(),
         teammate: flags.teammate.clone(),
         model: flags.model.clone(),
@@ -282,6 +287,37 @@ fn checkin(agent_dir: &Path, cwd: &Path, flags: &Flags) -> i32 {
         "check-in",
         &cron,
         &prompt,
+        &flags,
+        Delivery::OnlyIfFound,
+    )
+}
+
+/// The nightly learning pass: groups the day's recorded errors into issues
+/// (`prime-agent learning consolidate`), with no model call. It reports
+/// only what changed (a new issue, a fix confirmed, a fix that did not
+/// hold), as a notification and in the inbox.
+fn learning(agent_dir: &Path, cwd: &Path, flags: &Flags) -> i32 {
+    let at = match &flags.at {
+        Some(at) => match routines::parse_clock(at) {
+            Some(minute) => minute,
+            None => return usage("--at takes HH:MM"),
+        },
+        None => 3 * 60 + 13,
+    };
+    let cron = format!("{} {} * * *", at % 60, at / 60);
+    let flags = Flags {
+        notify: true,
+        quiet: false,
+        only_if_found: true,
+        command: vec!["learning".to_string(), "consolidate".to_string()],
+        ..flags.clone()
+    };
+    add(
+        agent_dir,
+        cwd,
+        "learning",
+        &cron,
+        "Group recorded errors into issues for prime-agent's self-repair loop (no model call)",
         &flags,
         Delivery::OnlyIfFound,
     )

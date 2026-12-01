@@ -142,10 +142,10 @@ pub fn accept_issue(agent_dir: &Path, id: &str, now: &str) -> Result<AcceptOutco
         let install = match &checkout {
             Some(checkout) => format!(
                 "cargo install --path {} --locked --force",
-                checkout.display()
+                checkout.join("crates/pa-cli").display()
             ),
             None => format!(
-                "{} is checked out nowhere: check it out, then run cargo install --path <that checkout> --locked --force",
+                "{} is checked out nowhere: check it out, then run cargo install --path <that checkout>/crates/pa-cli --locked --force",
                 attempt.base
             ),
         };

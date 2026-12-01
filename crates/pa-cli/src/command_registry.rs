@@ -168,6 +168,11 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         "Add check-ins: only what cannot wait, never during the quiet hours",
     ),
     CommandSpec::new(
+        &["routines", "learning"],
+        "routines learning [--at HH:MM]",
+        "Add the nightly learning pass: recorded errors become issues for the self-repair loop (no model call; default 03:13)",
+    ),
+    CommandSpec::new(
         &["routines", "quiet-hours"],
         "routines quiet-hours [HH:MM-HH:MM|off]",
         "Show or set the quiet hours",
@@ -739,7 +744,13 @@ and the interactive client does not ask again until that configuration changes."
         "learning issues [--all] [--json]",
         "List prime-agent's own recurring failures that a code fix should end",
     )
-    .description("Runs the consolidation pass first: every project's error episodes are grouped by key, and a key that is the harness's fault (the kernel's refusals, a misused runtime API) or a bug in prime-agent's code (a panic in a prime-agent crate, an error raised inside the runtime), met in 2 or more sessions, opens one issue in <agent dir>/learning/issues. A key that has an issue only adds evidence. Merged fixes are watched: 3 clean sessions on builds with the fix close the issue; the key on such a build reopens it. --all includes closed issues."),
+    .description("Runs the consolidation pass first: every project's error episodes are grouped by key, and a key that is the harness's fault (a misused runtime API, the read check refusing an edit right after the kernel's own formatter; a guard refusing is not a fault) or a bug in prime-agent's code (a panic in a prime-agent crate, an error raised inside the runtime), met in 2 or more sessions, opens one issue in <agent dir>/learning/issues. A key that has an issue only adds evidence. Merged fixes are watched: 3 clean sessions on builds with the fix close the issue; the key on such a build reopens it. --all includes closed issues."),
+    #[cfg(feature = "learning")]
+    CommandSpec::new(
+        &["learning", "consolidate"],
+        "learning consolidate",
+        "Run one consolidation pass and print only what changed (for `routines learning`)",
+    ),
     #[cfg(feature = "learning")]
     CommandSpec::new(
         &["learning", "show"],
@@ -749,7 +760,7 @@ and the interactive client does not ask again until that configuration changes."
     #[cfg(feature = "learning")]
     CommandSpec::new(
         &["learning", "fix"],
-        "learning fix <id> [options]",
+        "learning fix <id> [--background] [options]",
         "Run a fixer session for an issue in its own worktree, then verify its commits",
     )
     .description("Creates the worktree with `wt switch --create fix-<id> --base <base> --path <repo>.fix-<id> --no-cd`, gives it its own CARGO_TARGET_DIR, and runs a headless session as the prime-agent-fixer teammate (written to <agent dir>/agents when missing). The fixer commits a failing test first, then the fix. The verifier then runs that test on the first commit (it must fail) and at the tip (it must pass), checks that no assertion was removed, and runs fmt, clippy -D warnings and the tests of every package the branch changed. The fixer never merges or installs; the issue waits for your review. One fixer at a time.")
@@ -765,8 +776,8 @@ and the interactive client does not ask again until that configuration changes."
     #[cfg(feature = "learning")]
     CommandSpec::new(
         &["learning", "accept"],
-        "learning accept <id>",
-        "Fast-forward a verified fix into its base; prints the install command",
+        "learning accept <id> [--install]",
+        "Fast-forward a verified fix into its base, then install it (--install) or print the install command",
     )
     .description("Only a fix whose verification passed, and only as a fast-forward of the base it started from. Nothing is installed: install the merged build yourself."),
     #[cfg(feature = "learning")]

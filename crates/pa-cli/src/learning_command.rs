@@ -44,7 +44,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     outcome.exit_code
 }
 
-/// Run `learning issues|show|fix|accept|reject` (`args` starts at the
+/// Run `learning issues|consolidate|show|fix|accept|reject` (`args` starts at the
 /// subcommand) and return its exit code.
 pub(crate) fn run_issues(args: &[String], agent_dir: &Path, cwd: &Path) -> i32 {
     let started = Instant::now();

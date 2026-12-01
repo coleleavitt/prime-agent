@@ -146,6 +146,7 @@ impl FixerHost for WorktreeFixerHost {
         let routine = Routine {
             name: format!("fix-{}", run.issue_id),
             prompt: run.prompt.clone(),
+            command: Vec::new(),
             cron: String::new(),
             teammate: Some(FIXER_TEAMMATE.to_string()),
             model: run.model.clone(),

@@ -53,6 +53,11 @@ pub enum Delivery {
 pub struct Routine {
     pub name: String,
     pub prompt: String,
+    /// A prime-agent subcommand to run instead of a model session (its
+    /// arguments, e.g. `["learning", "consolidate"]`); `prompt` is then only
+    /// a description. No model is called, so it costs nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
     /// Five-field cron expression, local time.
     pub cron: String,
     /// The teammate it runs as (`--agent`).
@@ -286,23 +291,28 @@ pub struct RunOutcome {
 /// The session could not start, or the output could not be written.
 pub async fn run(agent_dir: &Path, exe: &Path, routine: &Routine) -> anyhow::Result<RunOutcome> {
     let mut command = tokio::process::Command::new(exe);
-    // The result is kept in the routine's own output file, so the run
-    // leaves no saved session behind.
     command
-        .arg("-p")
-        .arg(run_prompt(routine))
-        .arg("--no-session")
         .current_dir(&routine.cwd)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    if let Some(teammate) = &routine.teammate {
-        command.arg("--agent").arg(teammate);
-    }
-    if let Some(model) = &routine.model {
-        command.arg("--model").arg(model);
-    }
-    if let Some(thinking) = &routine.thinking {
-        command.arg("--thinking").arg(thinking);
+    if routine.command.is_empty() {
+        // The result is kept in the routine's own output file, so the run
+        // leaves no saved session behind.
+        command
+            .arg("-p")
+            .arg(run_prompt(routine))
+            .arg("--no-session");
+        if let Some(teammate) = &routine.teammate {
+            command.arg("--agent").arg(teammate);
+        }
+        if let Some(model) = &routine.model {
+            command.arg("--model").arg(model);
+        }
+        if let Some(thinking) = &routine.thinking {
+            command.arg("--thinking").arg(thinking);
+        }
+    } else {
+        command.args(&routine.command);
     }
     let output = tokio::time::timeout(RUN_TIMEOUT, command.output())
         .await
@@ -486,6 +496,7 @@ mod tests {
         Routine {
             name: name.to_string(),
             prompt: "Say hi".to_string(),
+            command: Vec::new(),
             cron: cron.to_string(),
             teammate: None,
             model: None,
@@ -560,6 +571,25 @@ mod tests {
         let mut routine = routine("r", "0 9 * * *", 0);
         routine.delivery = Delivery::OnlyIfFound;
         assert!(run_prompt(&routine).ends_with("reply with exactly NOTHING and nothing else."));
+    }
+
+    #[tokio::test]
+    async fn a_command_routine_runs_the_subcommand_and_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agent");
+        // A stand-in binary that echoes its arguments.
+        let exe = dir.path().join("fake-agent");
+        std::fs::write(&exe, "#!/bin/sh\necho \"args: $*\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut learning = routine("learning", "13 3 * * *", now_ms());
+        learning.command = vec!["learning".to_string(), "consolidate".to_string()];
+        learning.model = Some("not-passed".to_string());
+        let outcome = run(&agent, &exe, &learning).await.unwrap();
+        assert_eq!(outcome.text, "args: learning consolidate");
     }
 
     #[tokio::test]
