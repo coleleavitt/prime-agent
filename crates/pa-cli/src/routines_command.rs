@@ -170,6 +170,14 @@ fn add(
             "routine names are lowercase letters, digits and dashes (got {name:?})"
         ));
     }
+    if let Some(thinking) = &flags.thinking
+        && crate::args::parse_thinking_level(thinking).is_none()
+    {
+        return fail(&format!(
+            "--thinking must be one of {} (got {thinking:?})",
+            crate::args::THINKING_LEVELS.join(", ")
+        ));
+    }
     let now = now_ms();
     let next = match routines::check_schedule(cron, now) {
         Ok(next) => next,
