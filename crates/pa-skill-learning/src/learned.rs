@@ -1,10 +1,22 @@
 //! The `learned-skill` refinement kind: validation, storage and the
 //! refiner's guidance.
+//!
+//! A skill this kind created (`created_by: agent`) is saved directly; a
+//! skill the user wrote gets the change as a proposal they review
+//! (`prime-agent proposals`); a pinned or bundled skill is never changed.
+//! Every save goes through [`pa_core::definitions::save`], so each text is
+//! scanned and kept as a version.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use pa_core::refinement::extension::{ExtensionContext, ExtensionEdit, RefinementExtension};
+use pa_core::definitions::{self, DefinitionKind, proposals};
+use pa_core::refinement::extension::{
+    ExtensionContext,
+    ExtensionEdit,
+    PROPOSED_PREFIX,
+    RefinementExtension,
+};
 use pa_core::skills::claude_skills::{
     CLAUDE_SKILLS_DIR,
     ClaudeSkillRoots,
@@ -13,7 +25,13 @@ use pa_core::skills::claude_skills::{
     project_claude_dirs,
 };
 use pa_core::skills::frontmatter::parse_frontmatter;
-use pa_core::skills::{LoadSkillsOptions, MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, load_skills};
+use pa_core::skills::{
+    LoadSkillsOptions,
+    MAX_DESCRIPTION_LENGTH,
+    MAX_NAME_LENGTH,
+    Skill,
+    load_skills,
+};
 use serde_json::Value;
 
 /// The edit kind.
@@ -28,29 +46,35 @@ const MAX_BODY_BYTES: usize = 24_000;
 /// At most this many existing learned skills are listed to the refiner.
 const MAX_LISTED: usize = 40;
 
+/// At most this many of the user's own skills are named to the refiner.
+const MAX_USER_LISTED: usize = 80;
+
 /// A listed skill's description is cut to this many characters.
 const LISTED_DESCRIPTION_CHARS: usize = 160;
 
 const GUIDANCE: &str = "a reusable PROCEDURE or standing rule for a class of task, written as a Markdown skill the \
 agent can load in later sessions. Propose one when the trajectory shows work that took trial and error, a \
 non-trivial workflow worth repeating, or the user correcting HOW a recurring kind of task should be done or \
-stating a preference about it. When an existing learned skill covers the topic, update it by reusing its `id`: \
-keep what still holds, strengthen or extend its rules instead of repeating them. Do NOT record environment or tool \
-failures, a narrative of this one task, facts a memory or AGENTS.md already holds, or anything cheaply re-derivable \
-from the code. `id` is the skill name (lowercase letters, digits and single hyphens, at most 64 characters); \
-`title` is the skill's description, ONE line that says when to load it (\"Use when ...\"); `content` is the skill body \
-in Markdown with NO frontmatter: numbered steps or rules, the user's stated preferences in their own terms, and a \
-short why when it is not obvious. Only skills created by this kind can be updated; a hand-written skill, a pinned \
-one, or a name another skill already uses is refused. A new or changed skill loads in new sessions.";
+stating a preference about it. When an existing skill covers the topic, update it by reusing its `id`: keep what \
+still holds, strengthen or extend its rules instead of repeating them. A learned skill (listed below) is updated \
+directly. A skill the user wrote (named below) can be improved too when the trajectory shows it missing something \
+or the user corrected it: the change becomes a proposal the user reviews before it is saved, so send the WHOLE new \
+body. Do NOT record environment or tool failures, a narrative of this one task, facts a memory or AGENTS.md already \
+holds, or anything cheaply re-derivable from the code. `id` is the skill name (lowercase letters, digits and single \
+hyphens, at most 64 characters); `title` is the skill's description, ONE line that says when to load it (\"Use when \
+...\"); `content` is the skill body in Markdown with NO frontmatter: numbered steps or rules, the user's stated \
+preferences in their own terms, and a short why when it is not obvious. A pinned skill or one that ships with Prime \
+Agent is never changed. A new or changed skill loads in new sessions.";
 
 /// What the automatic review gate is told, so a skill-worthy turn reaches
 /// the refiner instead of being scored as one-off.
 const REVIEW_HINT: &str = "a reusable procedure becomes a learned skill. Skill evidence: work that took trial and \
 error before it succeeded, a multi-step workflow the agent will meet again, or the user correcting HOW a recurring \
-kind of task should be done or stating a standing preference about it. Be active: such evidence clears the bar on its \
-own, even when the rest of the trajectory is one-off, so return shouldRefine=true and say in `instructions` which \
-procedure or correction to capture as a `learned-skill` edit (and which existing learned skill to update, when one \
-covers it). Environment or tool failures, a narrative of the task, and plain facts are not skill evidence.";
+kind of task should be done or stating a standing preference about it (including a correction to one of the user's \
+own skills, which becomes a proposal they review). Be active: such evidence clears the bar on its own, even when the \
+rest of the trajectory is one-off, so return shouldRefine=true and say in `instructions` which procedure or \
+correction to capture as a `learned-skill` edit (and which existing skill to update, when one covers it). \
+Environment or tool failures, a narrative of the task, and plain facts are not skill evidence.";
 
 /// The `learned-skill` refinement kind.
 #[derive(Debug, Default, Clone, Copy)]
@@ -63,25 +87,40 @@ impl LearnedSkills {
     }
 }
 
-fn agent_dir(context: &ExtensionContext) -> Result<&Path, String> {
+/// Where an edit lands.
+enum Target {
+    /// No skill has the name: a new learned skill at this path.
+    New(PathBuf),
+    /// A skill this crate created: saved directly.
+    Learned(PathBuf),
+    /// A skill the user wrote: the change becomes a proposal.
+    Users(PathBuf),
+}
+
+pub(crate) fn agent_dir(context: &ExtensionContext) -> Result<&Path, String> {
     context
         .agent_dir
         .as_deref()
         .ok_or_else(|| "the session has no agent directory to store skills in".to_string())
 }
 
-/// `<agent dir>/skills/<name>`; `name` must be a skill name, so no path
-/// component can leave the skills directory.
-fn skill_dir(agent_dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let valid = name.len() <= MAX_NAME_LENGTH
+/// Whether `name` is a definition name: lowercase letters, digits and
+/// single hyphens, at most [`MAX_NAME_LENGTH`] characters.
+pub(crate) fn valid_name(name: &str) -> bool {
+    name.len() <= MAX_NAME_LENGTH
         && name.split('-').all(|part| {
             !part.is_empty()
                 && part
                     .bytes()
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        });
-    if valid {
-        // pa: allow-rule pa-unvalidated-name-path-join -- `valid` above is the skill-name charset check
+        })
+}
+
+/// `<agent dir>/skills/<name>`; `name` must be a skill name, so no path
+/// component can leave the skills directory.
+fn skill_dir(agent_dir: &Path, name: &str) -> Result<PathBuf, String> {
+    if valid_name(name) {
+        // pa: allow-rule pa-unvalidated-name-path-join -- `valid_name` above is the skill-name charset check
         Ok(agent_dir.join("skills").join(name))
     } else {
         Err(format!(
@@ -90,8 +129,8 @@ fn skill_dir(agent_dir: &Path, name: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// The frontmatter of the `SKILL.md` at `path`; `None` when there is no such file.
-fn read_frontmatter(path: &Path) -> Result<Option<Value>, String> {
+/// The frontmatter of the file at `path`; `None` when there is no such file.
+pub(crate) fn read_frontmatter(path: &Path) -> Result<Option<Value>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(parse_frontmatter(&text).0)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -99,16 +138,23 @@ fn read_frontmatter(path: &Path) -> Result<Option<Value>, String> {
     }
 }
 
-/// Whether this crate may change the skill: it wrote it and nobody pinned it.
-fn is_agent_owned(frontmatter: &Value) -> bool {
+pub(crate) fn created_by_agent(frontmatter: &Value) -> bool {
     frontmatter.get("created_by").and_then(Value::as_str) == Some(CREATED_BY_AGENT)
-        && frontmatter.get("pinned").and_then(Value::as_bool) != Some(true)
 }
 
-/// Whether a skill of this name is loaded from anywhere the session reads
-/// skills (the agent directory, the project, Claude's user and project
-/// skill directories).
-fn name_in_use(name: &str, agent_dir: &Path, context: &ExtensionContext) -> bool {
+pub(crate) fn pinned(frontmatter: &Value) -> bool {
+    frontmatter.get("pinned").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether this crate may change the skill directly: it wrote it and nobody
+/// pinned it.
+fn is_agent_owned(frontmatter: &Value) -> bool {
+    created_by_agent(frontmatter) && !pinned(frontmatter)
+}
+
+/// Every skill the session reads, from anywhere it reads skills (the agent
+/// directory, the project, Claude's user and project skill directories).
+fn session_skills(agent_dir: &Path, context: &ExtensionContext) -> Vec<Skill> {
     let home = pa_types::platform::home_dir();
     let loaded = load_skills(&LoadSkillsOptions {
         cwd: context.cwd.clone(),
@@ -123,11 +169,37 @@ fn name_in_use(name: &str, agent_dir: &Path, context: &ExtensionContext) -> bool
         project_dirs: project_claude_dirs(&context.cwd, CLAUDE_SKILLS_DIR, home.as_deref()),
         ..ClaudeSkillRoots::default()
     });
-    loaded
-        .skills
-        .iter()
-        .chain(&claude.skills)
-        .any(|skill| skill.name == name)
+    loaded.skills.into_iter().chain(claude.skills).collect()
+}
+
+/// Where an edit of `name` lands.
+fn target(name: &str, agent_dir: &Path, context: &ExtensionContext) -> Result<Target, String> {
+    let own = skill_dir(agent_dir, name)?.join(SKILL_FILE);
+    let path = if own.exists() {
+        own
+    } else {
+        match session_skills(agent_dir, context)
+            .into_iter()
+            .find(|skill| skill.name == name)
+        {
+            Some(skill) => skill.file_path,
+            None => return Ok(Target::New(own)),
+        }
+    };
+    if path.starts_with(agent_dir.join("runtime")) {
+        return Err(format!(
+            "skill `{name}` ships with Prime Agent and is never changed"
+        ));
+    }
+    let frontmatter = read_frontmatter(&path)?.unwrap_or(Value::Null);
+    if pinned(&frontmatter) {
+        return Err(format!("skill `{name}` is pinned and is never changed"));
+    }
+    Ok(if created_by_agent(&frontmatter) {
+        Target::Learned(path)
+    } else {
+        Target::Users(path)
+    })
 }
 
 impl RefinementExtension for LearnedSkills {
@@ -167,6 +239,40 @@ impl RefinementExtension for LearnedSkills {
                 .take(MAX_LISTED)
                 .collect()
         });
+        let users: Vec<String> = agent_dir.map_or_else(Vec::new, |dir| {
+            let home = pa_types::platform::home_dir();
+            let claude = load_claude_skills(&ClaudeSkillRoots {
+                user_dir: home
+                    .as_ref()
+                    .map(|home| home.join(".claude").join(CLAUDE_SKILLS_DIR)),
+                ..ClaudeSkillRoots::default()
+            });
+            let own = load_skills(&LoadSkillsOptions {
+                cwd: dir.to_path_buf(),
+                agent_dir: dir.to_path_buf(),
+                skill_paths: Vec::new(),
+                include_defaults: true,
+            });
+            let mut names: Vec<String> = own
+                .skills
+                .into_iter()
+                .chain(claude.skills)
+                .filter(|skill| !skill.file_path.starts_with(dir.join("runtime")))
+                .filter(|skill| {
+                    read_frontmatter(&skill.file_path)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|frontmatter| {
+                            !created_by_agent(&frontmatter) && !pinned(&frontmatter)
+                        })
+                })
+                .map(|skill| skill.name)
+                .collect();
+            names.sort();
+            names.dedup();
+            names.truncate(MAX_USER_LISTED);
+            names
+        });
         let mut text = GUIDANCE.to_string();
         if learned.is_empty() {
             text.push_str(" No learned skills exist yet.");
@@ -176,13 +282,20 @@ impl RefinementExtension for LearnedSkills {
                 let _ = write!(text, "\n  - {name}: {description}");
             }
         }
+        if !users.is_empty() {
+            let _ = write!(
+                text,
+                "\n  The user's own skills (an update to one is proposed for review): {}",
+                users.join(", ")
+            );
+        }
         text
     }
 
     fn validate(&self, edit: &ExtensionEdit, context: &ExtensionContext) -> Result<(), String> {
         let agent_dir = agent_dir(context)?;
         let name = edit.id.as_deref().unwrap_or_default();
-        let dir = skill_dir(agent_dir, name)?;
+        skill_dir(agent_dir, name)?;
         let description = edit.title.as_deref().unwrap_or_default().trim();
         if description.is_empty() || description.contains('\n') {
             return Err("the title is the skill's description: one non-empty line".to_string());
@@ -205,23 +318,33 @@ impl RefinementExtension for LearnedSkills {
                     .to_string(),
             );
         }
-        match read_frontmatter(&dir.join(SKILL_FILE))? {
-            Some(existing) if is_agent_owned(&existing) => Ok(()),
-            Some(_) => Err(format!(
-                "skill `{name}` was not created by a refinement or is pinned: only learned skills are changed"
-            )),
-            None if name_in_use(name, agent_dir, context) => {
-                Err(format!("a skill named `{name}` already exists"))
-            }
-            None => Ok(()),
-        }
+        target(name, agent_dir, context).map(|_| ())
     }
 
     fn apply(&self, edit: &ExtensionEdit, context: &ExtensionContext) -> Result<String, String> {
         let agent_dir = agent_dir(context)?;
         let name = edit.id.as_deref().unwrap_or_default();
-        let dir = skill_dir(agent_dir, name)?;
-        let file = dir.join(SKILL_FILE);
+        let description = edit.title.as_deref().unwrap_or_default().trim();
+        let source = format!("refinement:{}", context.proposal_id);
+        let file = match target(name, agent_dir, context)? {
+            Target::Users(path) => {
+                let current = std::fs::read_to_string(&path)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                let text = definitions::with_body(&current, Some(description), &edit.content);
+                let proposal = proposals::create(
+                    agent_dir,
+                    DefinitionKind::Skill,
+                    name,
+                    &path,
+                    &text,
+                    edit.reason.as_deref(),
+                    &source,
+                )
+                .map_err(|error| error.to_string())?;
+                return Ok(format!("{PROPOSED_PREFIX}{}", proposal.id));
+            }
+            Target::New(path) | Target::Learned(path) => path,
+        };
         let now = pa_core::session::manager::format_iso_now();
         let created_at = read_frontmatter(&file)?
             .as_ref()
@@ -231,20 +354,22 @@ impl RefinementExtension for LearnedSkills {
         let quoted = |text: &str| Value::String(text.to_string());
         let text = format!(
             "---\nname: {name}\ndescription: {}\ncreated_by: {CREATED_BY_AGENT}\ncreated_at: {}\nupdated_at: {}\nrefinement: {}\n---\n\n{}\n",
-            quoted(edit.title.as_deref().unwrap_or_default().trim()),
+            quoted(description),
             quoted(&created_at),
             quoted(&now),
             quoted(&context.proposal_id),
             edit.content.trim(),
         );
-        let io = |error: std::io::Error| format!("{}: {error}", file.display());
-        std::fs::create_dir_all(&dir).map_err(io)?;
-        if file.exists() {
-            std::fs::copy(&file, dir.join(format!("{SKILL_FILE}.prev"))).map_err(io)?;
-        }
-        let staged = dir.join(format!("{SKILL_FILE}.tmp"));
-        std::fs::write(&staged, text).map_err(io)?;
-        std::fs::rename(&staged, &file).map_err(io)?;
+        definitions::save(
+            agent_dir,
+            DefinitionKind::Skill,
+            name,
+            &file,
+            &text,
+            &source,
+            edit.reason.as_deref(),
+        )
+        .map_err(|error| error.to_string())?;
         Ok(file.display().to_string())
     }
 }
@@ -350,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn an_update_keeps_created_at_and_backs_up_the_previous_text() {
+    fn an_update_keeps_created_at_and_records_the_previous_text_as_a_version() {
         let env = env();
         let first = skill_edit("deploys", "Use when deploying", "1. Build.");
         let path = PathBuf::from(store(&env, &first).expect("created"));
@@ -368,39 +493,67 @@ mod tests {
         assert_eq!(frontmatter["created_at"], created_at);
         assert_eq!(frontmatter["description"], "Use when deploying a release");
         assert!(body.ends_with("2. Tag."));
-        let backup = path.with_file_name(format!("{SKILL_FILE}.prev"));
-        assert_eq!(std::fs::read_to_string(backup).expect("backup"), before);
+        let versions = pa_core::definitions::history::versions(
+            &env.agent_dir,
+            DefinitionKind::Skill,
+            "deploys",
+        );
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].text, before);
+        assert!(versions[1].source.starts_with("refinement:"));
     }
 
     #[test]
-    fn hand_written_and_pinned_skills_are_never_changed() {
+    fn a_hand_written_skill_gets_a_proposal_and_a_pinned_one_is_refused() {
         let env = env();
         let skills = env.agent_dir.join("skills");
-        write_skill(&skills, "hand-written", "description: Mine\n");
+        write_skill(
+            &skills,
+            "hand-written",
+            "description: Mine\nallowed-tools: Bash\n",
+        );
         write_skill(
             &skills,
             "pinned",
             "description: Kept\ncreated_by: agent\npinned: true\n",
         );
-        for name in ["hand-written", "pinned"] {
-            let refused = store(&env, &skill_edit(name, "Use when x", "Body"));
-            assert!(refused.is_err(), "{name} must be refused");
-        }
+        let refused =
+            store(&env, &skill_edit("pinned", "Use when x", "Body")).expect_err("refused");
+        assert!(refused.contains("pinned"), "{refused}");
+
+        let location = store(
+            &env,
+            &skill_edit("hand-written", "Use when mine", "1. Better."),
+        )
+        .expect("proposed");
+        let id = location
+            .strip_prefix(PROPOSED_PREFIX)
+            .expect("a proposal, not a write");
         let kept =
             std::fs::read_to_string(skills.join("hand-written").join(SKILL_FILE)).expect("file");
-        assert!(kept.contains("description: Mine"));
+        assert!(kept.contains("description: Mine") && kept.contains("Body"));
+        let proposal = proposals::get(&env.agent_dir, id).expect("pending");
+        assert!(
+            proposal.text.contains("allowed-tools: Bash"),
+            "the user's settings are kept"
+        );
+        assert!(proposal.text.contains("1. Better."));
+        assert!(proposal.source.starts_with("refinement:"));
     }
 
     #[test]
-    fn a_name_another_skill_already_uses_is_refused() {
+    fn a_project_skill_of_the_same_name_gets_a_proposal_not_a_duplicate() {
         let env = env();
-        write_skill(
-            &env.cwd.join(".claude").join("skills"),
-            "taken",
-            "description: Project skill\n",
+        let project = env.cwd.join(".claude").join("skills");
+        write_skill(&project, "taken", "description: Project skill\n");
+        let location =
+            store(&env, &skill_edit("taken", "Use when x", "New body")).expect("proposed");
+        assert!(location.starts_with(PROPOSED_PREFIX));
+        assert!(!env.agent_dir.join("skills").join("taken").exists());
+        assert_eq!(
+            proposals::list(&env.agent_dir)[0].path,
+            project.join("taken").join(SKILL_FILE)
         );
-        let refused = store(&env, &skill_edit("taken", "Use when x", "Body")).expect_err("refused");
-        assert!(refused.contains("already exists"), "{refused}");
     }
 
     #[test]
@@ -431,13 +584,13 @@ mod tests {
     }
 
     #[test]
-    fn the_refiner_is_told_about_learned_skills_only() {
+    fn the_refiner_is_told_which_skills_are_learned_and_which_are_the_users() {
         let env = env();
         let skills = env.agent_dir.join("skills");
         assert!(
             LearnedSkills
                 .guidance_in(Some(&env.agent_dir))
-                .ends_with("No learned skills exist yet.")
+                .contains("No learned skills exist yet.")
         );
         write_skill(&skills, "hand-written", "description: Not learned\n");
         store(
@@ -451,6 +604,14 @@ mod tests {
             "{guidance}"
         );
         assert!(!guidance.contains("- hand-written"), "{guidance}");
+        let users = guidance
+            .split("The user's own skills (an update to one is proposed for review): ")
+            .nth(1)
+            .expect("the user's skills are named");
+        assert!(
+            users.split(", ").any(|name| name.trim() == "hand-written"),
+            "{guidance}"
+        );
         assert_eq!(
             LearnedSkills.guidance_in(None),
             LearnedSkills.guidance_in(None)

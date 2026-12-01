@@ -291,6 +291,10 @@ pub fn install_feature_registries() {
     pa_core::refinement::extension::register_refinement_extension(Arc::new(
         pa_skill_learning::LearnedSkills::new(),
     ));
+    #[cfg(feature = "skill-learning")]
+    pa_core::refinement::extension::register_refinement_extension(Arc::new(
+        pa_skill_learning::LearnedTeammates::new(),
+    ));
 }
 
 /// Install the enabled features' provider credential sources and request

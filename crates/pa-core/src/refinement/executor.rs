@@ -451,9 +451,10 @@ pub async fn plan_refinement(
         );
         sections.join("\n\n")
     };
+    let system_prompt = super::extension::refinement_system_prompt(REFINEMENT_SYSTEM_PROMPT);
     let (request_max_tokens, user_prompt) = refinement_request(
         model,
-        super::planner::REFINEMENT_SYSTEM_PROMPT,
+        system_prompt,
         &conversation_text,
         &build_prompt,
         REFINEMENT_MAX_OUTPUT_TOKENS,
@@ -462,7 +463,7 @@ pub async fn plan_refinement(
     request_model.max_tokens = request_max_tokens.min(REFINEMENT_MAX_OUTPUT_TOKENS);
 
     let max_tokens = request_model.max_tokens;
-    let reply = refine_call(request_model, REFINEMENT_SYSTEM_PROMPT, user_prompt).await?;
+    let reply = refine_call(request_model, system_prompt, user_prompt).await?;
     let text = reply_text(&reply, max_tokens, "Refinement failed")?;
     Ok(RefinementPlan {
         proposal: parse_proposal(&text).map_err(anyhow::Error::msg)?,

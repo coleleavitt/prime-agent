@@ -76,6 +76,13 @@ pub trait RefinementExtension: Send + Sync {
         None
     }
 
+    /// A native kind this one takes over (`subagent` for teammates): the
+    /// refiner is pointed at this kind instead, and an edit of the native
+    /// kind is stored as this kind. `None` (the default) replaces nothing.
+    fn replaces_native_kind(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The deterministic gate: `Err` (the reason) refuses the edit before
     /// any gate or model judges it. Must not write anything.
     ///
@@ -145,23 +152,87 @@ pub fn extension_edit(edit: &RefinementEdit) -> Option<ExtensionEdit> {
     })
 }
 
-/// A raw proposal edit whose `kind` names a registered extension: move the
-/// kind into `metadata.extensionKind`, so the edit parses (its native
-/// `kind` is absent). Anything else is left alone.
+/// The extension that took over native `kind`, when one did.
+fn replacing(kind: &str) -> Option<Arc<dyn RefinementExtension>> {
+    refinement_extensions()
+        .into_iter()
+        .find(|extension| extension.replaces_native_kind() == Some(kind))
+}
+
+/// The refiner's system prompt with each native kind an extension took
+/// over pointed at that extension's kind (its line in the prompt's kind
+/// list is replaced). The refiner call takes a `'static` prompt, and the
+/// result depends only on the registered extensions, so each distinct
+/// prompt is built once and kept.
+#[must_use]
+pub fn refinement_system_prompt(base: &'static str) -> &'static str {
+    static BUILT: OnceLock<RwLock<Vec<&'static str>>> = OnceLock::new();
+    let prompt = replaced_kinds_prompt(base);
+    if prompt == base {
+        return base;
+    }
+    let built = BUILT.get_or_init(RwLock::default);
+    if let Some(known) = built
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|known| **known == prompt)
+    {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(prompt.into_boxed_str());
+    built
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(leaked);
+    leaked
+}
+
+fn replaced_kinds_prompt(base: &str) -> String {
+    let mut prompt = base.to_string();
+    for extension in refinement_extensions() {
+        let Some(native) = extension.replaces_native_kind() else {
+            continue;
+        };
+        let marker = format!("\n- {native}:");
+        let Some(start) = prompt.find(&marker) else {
+            continue;
+        };
+        let end = prompt[start + 1..]
+            .find('\n')
+            .map_or(prompt.len(), |offset| start + 1 + offset);
+        let line = format!(
+            "\n- {native}: replaced by the `{}` kind described in <extension_kinds>; propose `{}` edits for it (a `{native}` edit is stored as one).",
+            extension.kind(),
+            extension.kind()
+        );
+        prompt.replace_range(start..end, &line);
+    }
+    prompt
+}
+
+/// A raw proposal edit whose `kind` names a registered extension, or a
+/// native kind an extension took over: move the extension's kind into
+/// `metadata.extensionKind`, so the edit parses (its native `kind` is
+/// absent). Anything else is left alone.
 pub fn lift_extension_kind(edit: &mut Value) {
     let Some(object) = edit.as_object_mut() else {
         return;
     };
-    let Some(kind) = object
+    let Some(raw_kind) = object
         .get("kind")
         .and_then(Value::as_str)
         .map(str::to_string)
     else {
         return;
     };
-    if REFINEMENT_KINDS.contains(&kind.as_str()) || find(&kind).is_none() {
+    let kind = if let Some(extension) = replacing(&raw_kind) {
+        extension.kind().to_string()
+    } else if REFINEMENT_KINDS.contains(&raw_kind.as_str()) || find(&raw_kind).is_none() {
         return;
-    }
+    } else {
+        raw_kind
+    };
     object.remove("kind");
     let metadata = object
         .entry("metadata")
@@ -320,8 +391,13 @@ fn record(
     value
 }
 
-/// One history line (`store learned-skill:<id>`) per applied extension edit
-/// recorded in `extensions[EXTENSION_EDITS_KEY]`.
+/// What [`RefinementExtension::apply`] returns, before the proposal id,
+/// when it filed the edit for the user to review instead of storing it.
+pub const PROPOSED_PREFIX: &str = "proposal:";
+
+/// One history line per applied extension edit recorded in
+/// `extensions[EXTENSION_EDITS_KEY]`: `store learned-skill:<id>`, or for an
+/// edit filed for review `propose learned-skill:<id> for review (...)`.
 #[must_use]
 pub fn applied_extension_changes(extensions: &serde_json::Map<String, Value>) -> Vec<String> {
     extensions
@@ -331,11 +407,17 @@ pub fn applied_extension_changes(extensions: &serde_json::Map<String, Value>) ->
         .flatten()
         .filter(|record| record["applied"] == true)
         .map(|record| {
-            format!(
-                "store {}:{}",
-                record["kind"].as_str().unwrap_or_default(),
-                record["id"].as_str().unwrap_or_default()
-            )
+            let kind = record["kind"].as_str().unwrap_or_default();
+            let id = record["id"].as_str().unwrap_or_default();
+            match record["location"]
+                .as_str()
+                .and_then(|location| location.strip_prefix(PROPOSED_PREFIX))
+            {
+                Some(proposal) => format!(
+                    "propose {kind}:{id} for review (prime-agent proposals show {proposal})"
+                ),
+                None => format!("store {kind}:{id}"),
+            }
         })
         .collect()
 }
