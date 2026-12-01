@@ -645,3 +645,33 @@ fn hint(kb: &KeybindingsManager, multi_select: bool) -> String {
         .collect::<Vec<String>>()
         .join(" \u{b7} ")
 }
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+
+    use super::*;
+
+    fn press(panel: &mut AskQuestionPanel, kb: &KeybindingsManager, code: KeyCode) -> AskAction {
+        panel.handle_key(kb, &KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn a_question_without_options_is_answered_by_typing() {
+        let kb = KeybindingsManager::new();
+        let payload = json!({
+            "questions": [ { "question": "What should the service be called?", "header": "Name" } ]
+        });
+        let mut panel = AskQuestionPanel::from_payload("q1", &payload).unwrap();
+        assert_eq!(press(&mut panel, &kb, KeyCode::Enter), AskAction::None);
+        for ch in "kestrel".chars() {
+            assert_eq!(press(&mut panel, &kb, KeyCode::Char(ch)), AskAction::None);
+        }
+        assert_eq!(
+            press(&mut panel, &kb, KeyCode::Enter),
+            AskAction::Submit(json!({
+                "answers": { "What should the service be called?": "kestrel" }
+            }))
+        );
+    }
+}
