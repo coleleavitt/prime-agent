@@ -65,6 +65,7 @@ pub(crate) mod tailscale;
 pub(crate) mod teammates_command;
 pub(crate) mod telemetry_notice;
 pub(crate) mod traces_login;
+pub(crate) mod webhook_command;
 pub(crate) mod workspace_trust_gate;
 pub(crate) mod worktree_launch;
 
@@ -176,6 +177,14 @@ fn main_impl(args: &[String], runtime: &dyn mode::Runtime) -> Result<i32, String
             &args,
             &crate::config::get_agent_dir(),
             &cwd,
+        ));
+    }
+
+    if args.first().map(String::as_str) == Some("webhook") {
+        crate::config::require_agent_dir()?;
+        return Ok(crate::webhook_command::run(
+            &args,
+            &crate::config::get_agent_dir(),
         ));
     }
 
