@@ -37,7 +37,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any
 
-from . import file_access, plan_guard, trace
+from . import cell_precheck, file_access, plan_guard, trace
 from .bash import _kill_live_handles
 
 PROTOCOL_VERSION = 6
@@ -1160,8 +1160,16 @@ def _sleep_refusal(tree: ast.Module, code: str) -> str | None:
     return cell_wait.refusal(tree, code, bypass=bool(getattr(bash_module, "_SLEEP_BYPASS_AT_KERNEL_START", False)))
 
 
-def _compile_cell(code: str, filename: str) -> tuple[list[types.CodeType], bool]:
-    """Compile a cell; a trailing expression compiles separately in eval mode."""
+def _compile_cell(
+    code: str, filename: str, ns: dict[str, Any] | None = None
+) -> tuple[list[types.CodeType], bool]:
+    """Compile a cell; a trailing expression compiles separately in eval mode.
+
+    With the namespace given, the cell is prechecked first (`cell_precheck`):
+    a stdlib module it uses unqualified but never imports is imported into the
+    namespace (and the cell says so), and a call to a kernel API that does not
+    exist refuses the cell before it runs.
+    """
     linecache.cache[filename] = (len(code), None, code.splitlines(keepends=True), filename)
     tree = ast.parse(code, filename)
     refused = _sleep_refusal(tree, code)
@@ -1169,6 +1177,15 @@ def _compile_cell(code: str, filename: str) -> tuple[list[types.CodeType], bool]
         # Raised by the cell itself, so it reports like any cell error.
         raising = f"from rlm.bash import SleepRefusalError as _PaSleepRefusal\nraise _PaSleepRefusal({refused!r})"
         return [compile(raising, filename, "exec", dont_inherit=True)], False
+    if ns is not None:
+        precheck = cell_precheck.check(tree, ns)
+        if precheck.refusal is not None:
+            raising = f"raise AttributeError({precheck.refusal!r})"
+            return [compile(raising, filename, "exec", dont_inherit=True)], False
+        if precheck.imports:
+            for statement in precheck.imports:
+                exec(statement, ns)  # noqa: S102 - fixed stdlib import statements from cell_precheck
+            print(f"[kernel] imported for this cell: {'; '.join(precheck.imports)}", file=sys.stderr)
     trailing: ast.Expression | None = None
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         trailing = ast.Expression(tree.body.pop().value)
@@ -1251,7 +1268,7 @@ async def _handle_execute(req: dict[str, Any], ns: dict[str, Any]) -> None:
         # The span ends (and its trace event ships) before this request's
         # result/error/done frames, keeping done the last event of the id.
         with trace.start_span("kernel.cell", **_span_attrs(req)) as span:
-            codes, has_trailing = _compile_cell(req["code"], filename)
+            codes, has_trailing = _compile_cell(req["code"], filename, ns)
             assert _loop is not None
             # Created inside the span: the cell (and tasks it spawns) sees it as current.
             task = _loop.create_task(_run_codes(codes, ns))

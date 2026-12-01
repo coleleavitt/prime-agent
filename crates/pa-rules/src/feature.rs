@@ -113,6 +113,8 @@ struct SessionRules {
     surfaced: HashSet<String>,
     /// The session's settings, read once.
     settings: Option<Arc<RulesSettings>>,
+    /// Whether the session was already told its enforced guards.
+    guards_told: bool,
 }
 
 /// The loaded rule sets, shared by the hooks and the `rules.*` handlers.
@@ -413,6 +415,19 @@ impl RulesFeature {
     }
 
     /// The pending reminders, drained.
+    /// The enforced refusals on commands, cells and host requests, once per
+    /// session: telling the agent up front costs one short list, while
+    /// learning each guard by being refused cost dozens of sessions each
+    /// (self-matching `pkill -f` 50, sudo 42, sleep loops 26).
+    fn guards_once(&self, context: &SessionFeatureContext) -> Option<String> {
+        if self.with_session(context, |session| {
+            std::mem::replace(&mut session.guards_told, true)
+        }) {
+            return None;
+        }
+        guards_text(&self.rules(context))
+    }
+
     fn take_reminder(&self, context: &SessionFeatureContext) -> Option<String> {
         let (pending, encyclopedia) = self.with_session(context, |session| {
             (
@@ -811,8 +826,13 @@ impl SessionFeature for RulesFeature {
         context: &Arc<SessionFeatureContext>,
         _prompt: &str,
     ) -> FeatureFuture<PromptDecision> {
+        let guards = self.guards_once(context);
         let reminder = self.take_reminder(context);
-        Box::pin(async move { PromptDecision::Continue { context: reminder } })
+        let joined = match (guards, reminder) {
+            (Some(guards), Some(reminder)) => Some(format!("{guards}\n{reminder}")),
+            (guards, reminder) => guards.or(reminder),
+        };
+        Box::pin(async move { PromptDecision::Continue { context: joined } })
     }
 
     fn on_session_end(&self, context: &Arc<SessionFeatureContext>, _reason: &str) {
@@ -940,5 +960,71 @@ impl RulesHost {
                 serde_json::json!({ "error": format!("unknown rules request {other}"), "code": "invalid_request" })
             }
         }
+    }
+}
+
+/// One line per enforced refusal on a command, a cell or a host request.
+fn guards_text(set: &RuleSet) -> Option<String> {
+    let mut lines: Vec<String> = set
+        .rules
+        .iter()
+        .filter(|loaded| loaded.action == Some(Action::Refuse))
+        .filter(|loaded| {
+            matches!(
+                loaded.rule.scope,
+                Scope::Bash | Scope::Cell | Scope::HostRequest
+            )
+        })
+        .map(|loaded| {
+            let message = loaded
+                .rule
+                .message
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim();
+            format!("- {}: {message}", loaded.rule.id)
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines.sort();
+    lines.dedup();
+    Some(format!(
+        "<enforced_guards>\nThese are refused before they run; avoid them instead of learning each by refusal \
+         (an override needs `# pa: allow-rule <id> -- <why>` on the line):\n{}\n</enforced_guards>",
+        lines.join("\n")
+    ))
+}
+
+#[cfg(test)]
+mod guards_tests {
+    use super::*;
+
+    #[test]
+    fn the_enforced_builtin_guards_are_listed_once_and_drafts_are_not() {
+        let (rules, errors) = crate::builtin::load();
+        assert!(errors.is_empty(), "{errors:?}");
+        let set = RuleSet::from_rules(rules);
+        let text = guards_text(&set).expect("the builtin guards refuse");
+        assert!(text.starts_with("<enforced_guards>"));
+        let listed = text.lines().filter(|line| line.starts_with("- ")).count();
+        let refusing = set
+            .rules
+            .iter()
+            .filter(|loaded| loaded.action == Some(Action::Refuse))
+            .filter(|loaded| {
+                matches!(
+                    loaded.rule.scope,
+                    Scope::Bash | Scope::Cell | Scope::HostRequest
+                )
+            })
+            .count();
+        assert!(
+            listed > 0 && listed <= refusing,
+            "{listed} of {refusing}\n{text}"
+        );
+        assert!(guards_text(&RuleSet::default()).is_none());
     }
 }

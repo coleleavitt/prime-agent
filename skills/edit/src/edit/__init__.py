@@ -21,6 +21,11 @@ async def run(path: str, old_str: str, new_str: str, replace_all: bool = False) 
     empty ``old_str`` creates the file with ``new_str`` (or fills an empty
     one). Prefer this over rewriting a whole file for targeted edits.
 
+    A file that changed on disk since it was read (a formatter or linter ran)
+    is still edited when ``old_str`` matches its current text exactly once:
+    the match is made against what is on disk now. Otherwise the stale read
+    is refused.
+
     Args:
         path: File to edit, relative to the working directory, absolute, or
             `~`-prefixed (the leading `~`/`~user` is expanded to the home dir).
@@ -35,7 +40,8 @@ async def run(path: str, old_str: str, new_str: str, replace_all: bool = False) 
         FileNotFoundError: If ``path`` does not exist (and ``old_str`` is not empty).
         ValueError: If ``old_str`` is absent, matches more than once without
             ``replace_all``, equals ``new_str``, or the file is not UTF-8/UTF-16
-            text, a notebook, or was modified since it was read.
+            text, a notebook, or was modified since it was read and
+            ``old_str`` no longer matches it exactly once.
         PermissionError: If the session's permission rules refuse the edit.
     """
     filepath, absolute = _io._target(path)
@@ -47,7 +53,15 @@ async def run(path: str, old_str: str, new_str: str, replace_all: bool = False) 
     if not exists and old_str:
         raise FileNotFoundError(f"File does not exist: {path}")
     # Before this function reads the file itself (which counts as a read).
-    _check_read_state(absolute, exists)
+    # A replacement whose old_str still matches the current text exactly is
+    # safe even when the file changed since it was read (a formatter or
+    # linter rewrote it): the match below is made against what is on disk
+    # now, so nothing the model has not seen is overwritten. The stale-read
+    # refusal stays for a whole-file write and for an old_str that no longer
+    # matches once.
+    stale = _stale_read(absolute, exists) if old_str else None
+    if not old_str:
+        _check_read_state(absolute, exists)
     resolved = str(filepath.resolve())
     if exists:
         decoded = _text._decode(filepath.read_bytes())
@@ -65,8 +79,12 @@ async def run(path: str, old_str: str, new_str: str, replace_all: bool = False) 
         return f"{verb} {resolved}"
     match = _text._find(content, old_str, new_str)
     if match is None:
+        if stale is not None:
+            raise ValueError(stale)
         raise ValueError(f"String to replace not found in {path}.\nString: {old_str}")
     count = content.count(match.old)
+    if stale is not None and count != 1:
+        raise ValueError(stale)
     if count > 1 and not replace_all:
         raise ValueError(
             f"Found {count} matches of the string to replace, but replace_all is False. "
@@ -81,9 +99,14 @@ async def run(path: str, old_str: str, new_str: str, replace_all: bool = False) 
     await _io._write_bytes(filepath, resolved, decoded.encode(updated))
     _io._note_written(absolute)
     _io._emit_diff(resolved, _text._display(old), _text._display(match.new), start_line, f"Edited {resolved}")
+    note = (
+        " (the file had changed since it was read, likely a formatter; old_str still matched exactly once, so the edit was applied to the current text)"
+        if stale is not None
+        else ""
+    )
     if replace_all and count > 1:
-        return f"Edited {resolved} ({count} replacements)"
-    return f"Edited {resolved}"
+        return f"Edited {resolved} ({count} replacements){note}"
+    return f"Edited {resolved}{note}"
 
 
 async def write(path: str, content: str) -> str:
@@ -187,6 +210,11 @@ async def notebook_edit(
         summary = f"Updated cell {edited_id}"
         _io._emit_diff(resolved, previous or "", new_source, 1, f"{summary} in {resolved}")
     return f"{summary} in {resolved}"
+
+
+def _stale_read(absolute: str, exists: bool) -> str | None:
+    """The read-state refusal for ``absolute``, returned instead of raised."""
+    return _io._read_refusal(absolute) if exists else None
 
 
 def _check_read_state(absolute: str, exists: bool) -> None:
