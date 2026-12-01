@@ -52,6 +52,7 @@ pub(crate) mod prompt_command;
 pub(crate) mod provider_login;
 pub(crate) mod prune_command;
 pub(crate) mod public_command;
+pub(crate) mod recipe_command;
 pub(crate) mod resume_selector;
 #[cfg(feature = "rules")]
 pub(crate) mod rules_command;
@@ -160,6 +161,11 @@ fn main_impl(args: &[String], runtime: &dyn mode::Runtime) -> Result<i32, String
             &crate::config::get_agent_dir(),
             &cwd,
         ));
+    }
+
+    if args.first().map(String::as_str) == Some("recipe") {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        return Ok(crate::recipe_command::run(&args, &cwd));
     }
 
     let parsed = args::parse_args(&args);
