@@ -500,9 +500,10 @@ pub fn load_refinement_history(
 }
 
 /// The session's local harness state directory: `<session artifact dir>/harness`, the store
-/// the kernel's `rlm.harness` and the harness digest read (`RLM_HARNESS_STATE_DIR`). The session
-/// dir is shared by every session saved there, so only a session without an artifact dir (not
-/// persisted) keeps its store under it.
+/// the kernel's `rlm.harness` and the harness digest read (`RLM_HARNESS_STATE_DIR`). A daemon
+/// worker's engine session is in memory (the worker owns the durable file), so its artifact dir
+/// is the one its conversation log implies, as the engine wires it. The session dir is shared by
+/// every session saved there, so only a session with neither keeps its store under it.
 ///
 /// # Panics
 ///
@@ -511,6 +512,11 @@ pub fn load_refinement_history(
 pub fn local_harness_state_dir(session: &SessionManager) -> PathBuf {
     let dir = session
         .get_session_artifact_dir()
+        .or_else(|| {
+            crate::features::session_transcript_path(session.get_session_id())
+                .as_deref()
+                .and_then(super::harness_digest::session_artifact_dir_for_log)
+        })
         .unwrap_or_else(|| session.get_session_dir().to_path_buf());
     crate::refinement::get_local_harness_state_dir(Some(&dir))
         .expect("a dir always yields a local harness dir")
@@ -1417,4 +1423,37 @@ pub fn default_refiner_call(
             Ok(pa_ai::complete_simple(&model, &context, Some(stream_options)).await?)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_harness_state_dir;
+    use crate::session::manager::{NewSessionOptions, SessionManager};
+
+    /// A daemon worker's engine session is in memory; its local harness store
+    /// is the artifact dir its conversation log implies, not the shared
+    /// session dir.
+    #[test]
+    fn in_memory_session_stores_under_its_transcript_artifacts() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let sessions = root.path().join("sessions");
+        let mut session = SessionManager::in_memory_in_session_dir(root.path(), &sessions);
+        session.new_session(&NewSessionOptions {
+            id: Some("refine-dir-test".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(local_harness_state_dir(&session), sessions.join("harness"));
+
+        crate::features::set_session_transcript_path(
+            "refine-dir-test",
+            Some(sessions.join("refine-dir-test.jsonl")),
+        );
+        assert_eq!(
+            local_harness_state_dir(&session),
+            root.path()
+                .join("session-artifacts")
+                .join("refine-dir-test")
+                .join("harness")
+        );
+    }
 }
