@@ -73,11 +73,17 @@ pub(crate) fn status(session: &ContextSession) -> Value {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     let report = snapshot.map(|snapshot| snapshot.report).unwrap_or_default();
+    // Before the first request no report exists; the session's model window stands in.
+    let window = if report.window == 0 {
+        session.window
+    } else {
+        report.window
+    };
     let mut biggest = report.outputs.clone();
     biggest.sort_by(|a, b| b.tokens.cmp(&a.tokens).then(a.tag.cmp(&b.tag)));
     json!({
         "usageTokens": report.usage,
-        "window": session.window,
+        "window": window,
         "usagePercent": (report.share() * 1000.0).round() / 10.0,
         "tags": state.last_tag,
         "dropped": state.dropped.len(),
