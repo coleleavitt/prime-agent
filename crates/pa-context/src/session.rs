@@ -13,7 +13,7 @@ use pa_core::session_engine::side_model::{SideBill, SideModel, SideRequest};
 
 use crate::historian;
 use crate::state::{self, ContextState};
-use crate::transform::{self, Inputs, Job, Placement, Report};
+use crate::transform::{self, Held, Inputs, Job, Placement, Report};
 
 /// The provider's prompt cache is assumed cold after this long idle when
 /// the provider did not say how long it keeps this conversation's prefix
@@ -376,13 +376,20 @@ impl ContextSession {
         // A rewrite on a warm cache costs the provider's cache after the first
         // changed message: each one is logged with what it dropped and how
         // full the window was.
-        if report.flush_deferred {
-            tracing::debug!(
+        match report.held {
+            Some(Held::Flush) => tracing::debug!(
                 target: "pa_context",
                 session = %self.session_id,
                 usage = report.usage,
                 "ctx.flush held until the cache is cold or the context passes the execute share"
-            );
+            ),
+            Some(Held::Pressure) => tracing::debug!(
+                target: "pa_context",
+                session = %self.session_id,
+                usage = report.usage,
+                "pressure rewrite held: it would free too little to pay for the warm cache"
+            ),
+            None => {}
         }
         if report.permitted && !cold && report.changed {
             tracing::info!(
@@ -485,7 +492,17 @@ impl ContextSession {
         }
         let session = Arc::clone(self);
         runtime.spawn(async move {
-            let outcome = session.fold(&model, &job).await;
+            // The fold runs as its own task, so a panic in it (the
+            // 2026-12-01 range clamp) is a failed run with its backoff, not
+            // a historian that stays marked running for the worker's life.
+            let fold = {
+                let session = Arc::clone(&session);
+                let job = job.clone();
+                tokio::spawn(async move { session.fold(&model, &job).await })
+            };
+            let outcome = fold
+                .await
+                .unwrap_or_else(|failure| Err(anyhow::anyhow!("the historian failed: {failure}")));
             session.publish(&job, outcome, &selector);
             session.historian_running.store(false, Ordering::SeqCst);
         });

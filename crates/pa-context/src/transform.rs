@@ -28,6 +28,14 @@ const EMERGENCY_TARGET: f64 = 0.75;
 /// trace: a session parked at 0.78-0.85 rewrote, and broke a 150k-token
 /// cache, every three to five minutes).
 const PRESSURE_TARGET: f64 = 0.5;
+/// The share of the window a rewrite that pressure alone permits (a warm
+/// cache, usage between [`EXECUTE`] and [`FORCE`]) must free, or it is held
+/// and the cache kept. With nothing left to drop or fold, the 2026-12-01
+/// session rewrote its whole 620k-token prefix every two or three requests
+/// for three hours, each time to free about 8k tokens; held, the
+/// conversation grows on a warm cache until a historian fold pays, the cache
+/// goes cold, or the emergency drop.
+const PRESSURE_MIN_SHARE: f64 = 0.1;
 /// The share of the context an explicit `ctx.flush`'s queued drops must free
 /// before it rewrites a warm cache.
 const FLUSH_MIN_SHARE: f64 = 0.2;
@@ -105,9 +113,8 @@ pub(crate) struct Report {
     /// This request's bytes differ from what the state sent before (a drop,
     /// a fold applied or refolded): a warm cache pays for it.
     pub(crate) changed: bool,
-    /// `ctx.flush` was asked for but held back: its queued drops free too
-    /// little of the context to pay for a warm cache's rewrite.
-    pub(crate) flush_deferred: bool,
+    /// A rewrite this request held back to keep a warm cache.
+    pub(crate) held: Option<Held>,
     /// Tags dropped on this request because a later run of the same call
     /// superseded them.
     pub(crate) superseded: Vec<u32>,
@@ -115,6 +122,17 @@ pub(crate) struct Report {
     pub(crate) newest_tags: Vec<u32>,
     pub(crate) placement: Placement,
     pub(crate) job: Option<Job>,
+}
+
+/// Why a request kept a warm cache instead of rewriting it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// `ctx.flush` was asked for, but its queued drops free too little of
+    /// the context ([`FLUSH_MIN_SHARE`]).
+    Flush,
+    /// Usage passed [`EXECUTE`], but the rewrite would free less than
+    /// [`PRESSURE_MIN_SHARE`] of the window.
+    Pressure,
 }
 
 /// Where the applied history found its span among a request's messages.
@@ -309,6 +327,100 @@ fn place_history(
     }
 }
 
+/// This request's rewrite of the state: queued work lands when the request
+/// is permitted (a cold cache, a paying `ctx.flush`, usage at [`EXECUTE`]),
+/// the emergency drop runs at [`FORCE`], and a warm-cache pressure rewrite
+/// drops deep enough to leave headroom; one that pressure alone permitted
+/// and that frees under [`PRESSURE_MIN_SHARE`] is undone to keep the cache.
+/// Returns the applied history's range.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the request's per-message vectors ride every step of the pass"
+)]
+fn rewrite(
+    messages: &[AgentMessage],
+    tokens: &[usize],
+    tags: &[Option<u32>],
+    keys: &[Option<String>],
+    state: &mut ContextState,
+    inputs: &Inputs,
+    report: &mut Report,
+    flush: bool,
+) -> Option<(usize, usize)> {
+    let share = report.share();
+    report.permitted = inputs.cold || flush || share >= EXECUTE;
+    // A rewrite only pressure permits must pay for the warm cache it costs.
+    let unrewritten =
+        (!inputs.cold && !flush && (EXECUTE..FORCE).contains(&share)).then(|| state.clone());
+    if report.permitted {
+        apply_queued(messages, tags, state, report);
+    }
+
+    let mut cut = cut(keys, state);
+    if share >= FORCE && state.queued.is_empty() {
+        let dropped = drop_oldest(messages, tokens, tags, cut, state, report, EMERGENCY_TARGET);
+        report.emergency_dropped = dropped;
+    }
+    // A rewrite that pressure forced on a warm cache goes deep enough to
+    // leave headroom (a cold cache rewrites for free, so it drops nothing
+    // extra).
+    if report.permitted && !inputs.cold && share >= EXECUTE {
+        let dropped = drop_oldest(messages, tokens, tags, cut, state, report, PRESSURE_TARGET);
+        report.pressure_dropped = dropped;
+    }
+    if let Some(unrewritten) = unrewritten
+        && report.permitted
+        && rewrite_frees(messages, tokens, tags, keys, &unrewritten, state)
+            < scaled(inputs.window, PRESSURE_MIN_SHARE)
+    {
+        *state = unrewritten;
+        cut = self::cut(keys, state);
+        report.permitted = false;
+        report.held = Some(Held::Pressure);
+        report.superseded.clear();
+        report.pressure_dropped.clear();
+        report.freed_tokens = 0;
+    }
+    cut
+}
+
+/// The estimated tokens a rewrite from `before` to `after` takes out of the
+/// request: the messages newly inside the history's range (less the
+/// compartments' text that replaces them) and the tool outputs newly
+/// dropped outside it.
+fn rewrite_frees(
+    messages: &[AgentMessage],
+    tokens: &[usize],
+    tags: &[Option<u32>],
+    keys: &[Option<String>],
+    before: &ContextState,
+    after: &ContextState,
+) -> usize {
+    let (old_cut, new_cut) = (cut(keys, before), cut(keys, after));
+    let dropped_in = |state: &ContextState, index: usize| {
+        message::kind(&messages[index]) == Kind::ToolResult
+            && tags[index].is_some_and(|tag| state.dropped.contains(&tag))
+    };
+    let freed: usize = (0..messages.len())
+        .filter(|&index| {
+            if inside(new_cut, index) {
+                !inside(old_cut, index) && !dropped_in(before, index)
+            } else {
+                dropped_in(after, index) && !dropped_in(before, index)
+            }
+        })
+        .map(|index| tokens[index])
+        .sum();
+    let history: usize = after
+        .compartments
+        .get(before.applied..after.applied)
+        .unwrap_or_default()
+        .iter()
+        .map(|compartment| compartment.tiers[0].len() / 4)
+        .sum();
+    freed.saturating_sub(history)
+}
+
 /// Whether `index` lies inside the applied history's range.
 fn inside(cut: Option<(usize, usize)>, index: usize) -> bool {
     cut.is_some_and(|(start, end)| (start..=end).contains(&index))
@@ -470,40 +582,19 @@ pub(crate) fn run(
     let share = report.share();
     let before = sent(state);
     let flush = state.flush_requested && flush_pays(&tags, &tokens, state, report.usage);
-    report.flush_deferred = state.flush_requested && !flush && !inputs.cold && share < EXECUTE;
-    report.permitted = inputs.cold || flush || share >= EXECUTE;
-    if report.permitted {
-        apply_queued(messages, &tags, state, &mut report);
+    if state.flush_requested && !flush && !inputs.cold && share < EXECUTE {
+        report.held = Some(Held::Flush);
     }
-
-    let cut = cut(&keys, state);
-    if share >= FORCE && state.queued.is_empty() {
-        let dropped = drop_oldest(
-            messages,
-            &tokens,
-            &tags,
-            cut,
-            state,
-            &mut report,
-            EMERGENCY_TARGET,
-        );
-        report.emergency_dropped = dropped;
-    }
-    // A rewrite that pressure forced on a warm cache goes deep enough to
-    // leave headroom (a cold cache rewrites for free, so it drops nothing
-    // extra).
-    if report.permitted && !inputs.cold && share >= EXECUTE {
-        let dropped = drop_oldest(
-            messages,
-            &tokens,
-            &tags,
-            cut,
-            state,
-            &mut report,
-            PRESSURE_TARGET,
-        );
-        report.pressure_dropped = dropped;
-    }
+    let cut = rewrite(
+        messages,
+        &tokens,
+        &tags,
+        &keys,
+        state,
+        inputs,
+        &mut report,
+        flush,
+    );
     let history = cut.map(|_| history_text(state, inputs, report.permitted));
 
     let mut out = Vec::with_capacity(messages.len());
