@@ -28,6 +28,7 @@ default = [
     "refusal",
     "retrieval",
     "rules",
+    "session-db",
     "session-index",
     "ship",
     "skill-learning",
@@ -123,6 +124,10 @@ rules = ["dep:pa-rules"]
 skill-learning = ["dep:pa-skill-learning"]
 # The persisted saved-session catalog index, session-index.ndjson (crates/pa-session-index).
 session-index = ["dep:pa-session-index"]
+# The saved-session database, sessions.db (crates/pa-session-db): every session
+# JSONL file mirrored into SQLite with full-text search, kept current as sessions
+# append; `session db` backfills, searches, verifies and exports.
+session-db = ["dep:pa-session-db"]
 # `rlm.toolforge.publish`: the gated path from agent-written Python to a skill.
 # Ship and watch (crates/pa-ship): `/ship` and `/steward` put the branch's
 # pull request up and watch it until it is merged or closed, behind a fence
@@ -163,6 +168,7 @@ pa-dream = { path = "../pa-dream", optional = true }
 pa-trace = { path = "../pa-trace", optional = true }
 pa-ledger = { path = "../pa-ledger", optional = true }
 pa-session-index = { path = "../pa-session-index", optional = true }
+pa-session-db = { path = "../pa-session-db", optional = true }
 pa-ravo = { path = "../pa-ravo", optional = true }
 pa-learning = { path = "../pa-learning", optional = true }
 pa-anthropic-auth = { path = "../pa-anthropic-auth", optional = true }

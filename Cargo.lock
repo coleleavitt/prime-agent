@@ -2866,6 +2866,7 @@ dependencies = [
  "pa-refusal",
  "pa-retrieval",
  "pa-rules",
+ "pa-session-db",
  "pa-session-index",
  "pa-ship",
  "pa-skill-learning",
@@ -3306,6 +3307,18 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "pa-session-db"
+version = "0.10.3"
+dependencies = [
+ "anyhow",
+ "pa-core",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

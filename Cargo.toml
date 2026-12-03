@@ -23,6 +23,7 @@ members = [
     "crates/pa-ravo",
     "crates/pa-learning",
     "crates/pa-session-index",
+    "crates/pa-session-db",
     "crates/pa-anthropic-auth",
     "crates/pa-computer-use",
     "crates/pa-plugins",

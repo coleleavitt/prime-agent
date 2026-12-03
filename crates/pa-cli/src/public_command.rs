@@ -223,6 +223,10 @@ pub fn handle_public_command(args: &[String]) -> PublicCommandResult {
             ))
         }
         "model" => rewrite_nested_command("model", "list", "--list-models", &rest),
+        #[cfg(feature = "session-db")]
+        "session" if rest.first().is_some_and(|sub| sub == "db") => {
+            handled_with_exit(crate::session_db_command::run(&rest[1..]))
+        }
         "session" => rewrite_nested_command("session", "export", "--export", &rest),
         "prompt" => handled_with_exit(crate::prompt_command::run_prompt_command(&rest)),
         "prune" => handled_with_exit(crate::prune_command::run(&rest)),

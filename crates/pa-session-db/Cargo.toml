@@ -1,0 +1,20 @@
+[package]
+name = "pa-session-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The saved-session database: every session JSONL file mirrored into one SQLite file with full-text search, kept current by an incremental sync (docs/session-db-design.md)."
+
+[dependencies]
+anyhow = { workspace = true }
+pa-core = { path = "../pa-core" }
+# The same driver and version as pa-memory (bundled: FTS5 is compiled in).
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

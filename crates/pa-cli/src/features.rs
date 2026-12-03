@@ -194,6 +194,10 @@ pub fn install_enabled_features() -> InstalledFeatures {
     }
     install_session_sources();
     install_harness_documents();
+    #[cfg(feature = "session-db")]
+    if crate::config::require_agent_dir().is_ok() {
+        pa_session_db::observer::install(crate::config::get_agent_dir());
+    }
     #[cfg(feature = "session-index")]
     let session_index = {
         let index = pa_session_index::SessionIndex::new();

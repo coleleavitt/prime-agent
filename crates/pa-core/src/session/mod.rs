@@ -1,6 +1,7 @@
 //! Session entry parsing, migration, context reconstruction, and tree.
 pub mod billed_row;
 pub mod catalog_cache;
+pub mod persist_observer;
 pub mod discovery;
 pub mod external_sessions;
 pub mod manager;

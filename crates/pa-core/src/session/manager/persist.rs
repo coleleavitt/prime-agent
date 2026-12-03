@@ -94,6 +94,7 @@ impl SessionManager {
         let Some(session_file) = &self.session_file else {
             return;
         };
+        crate::session::persist_observer::notify(session_file);
         for listener in &self.persist_listeners {
             listener(session_file);
         }

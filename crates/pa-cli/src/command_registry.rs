@@ -660,6 +660,12 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         "session export <file> [output]",
         "Export a saved session to HTML",
     ),
+    #[cfg(feature = "session-db")]
+    CommandSpec::new(
+        &["session", "db"],
+        "session db status|backfill|search|verify|export",
+        "The saved-session database: backfill, full-text search, byte-exact verify and export",
+    ),
     CommandSpec::new(
         &["prune"],
         "prune <session> [list|<index>…|biggest N|restore]",
