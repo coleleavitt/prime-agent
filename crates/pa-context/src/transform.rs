@@ -3,6 +3,7 @@
 //! messages and the session state, so a request that changes nothing
 //! replays the previous request's bytes (the provider's prompt cache).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use pa_agent::types::{AgentMessage, Message};
@@ -112,7 +113,21 @@ pub(crate) struct Report {
     pub(crate) superseded: Vec<u32>,
     /// The newest tags (protected from `ctx.reduce`).
     pub(crate) newest_tags: Vec<u32>,
+    pub(crate) placement: Placement,
     pub(crate) job: Option<Job>,
+}
+
+/// Where the applied history found its span among a request's messages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// Its anchors name messages (or no history is applied).
+    #[default]
+    Exact,
+    /// This many anchors were re-found through their tool outputs.
+    Repaired(usize),
+    /// It names no span: the request carries the folded messages raw, so
+    /// its usage is their estimate rather than the last measured request.
+    Unplaced,
 }
 
 impl Report {
@@ -142,12 +157,14 @@ fn scaled(window: usize, share: f64) -> usize {
 
 /// The request's token estimate: the last reply's measured prompt (input and
 /// cache tokens) plus the estimate of what came after it, else the estimate
-/// of everything.
-fn usage(messages: &[AgentMessage], tokens: &[usize]) -> usize {
+/// of everything. An unplaced history goes out raw, so the measured request
+/// (which had it folded) says nothing about this one.
+fn usage(messages: &[AgentMessage], tokens: &[usize], placement: Placement) -> usize {
     let last = messages.iter().rposition(|message| {
         matches!(message, AgentMessage::Standard(Message::Assistant(assistant))
             if assistant.usage.input + assistant.usage.cache_read + assistant.usage.cache_write > 0)
     });
+    let last = last.filter(|_| placement != Placement::Unplaced);
     match last {
         Some(index) => {
             let AgentMessage::Standard(Message::Assistant(assistant)) = &messages[index] else {
@@ -170,6 +187,97 @@ fn cut(keys: &[Option<String>], state: &ContextState) -> Option<(usize, usize)> 
     let position = |wanted: &str| keys.iter().position(|key| key.as_deref() == Some(wanted));
     let (start, end) = (position(start_key)?, position(end_key)?);
     (start <= end).then_some((start, end))
+}
+
+/// Re-anchors each folded chunk whose start or end key names no message
+/// here: a state written while user and custom rows were keyed by their
+/// timestamps, read after a restart (`message::keys`). A chunk is found
+/// through its tool outputs, whose call-id keys never changed: it starts at
+/// the boundary before its first output and ends before the boundary after
+/// its last. A repaired chunk lies inside the span the historian folded, so
+/// no message is hidden without its summary (a few may show beside it).
+/// Returns where the applied history stands.
+fn place_history(
+    messages: &[AgentMessage],
+    keys: &[Option<String>],
+    tags: &[Option<u32>],
+    state: &mut ContextState,
+) -> Placement {
+    let index_of: HashMap<&str, usize> = keys
+        .iter()
+        .enumerate()
+        .filter_map(|(index, key)| key.as_deref().map(|key| (key, index)))
+        .collect();
+    let find = |key: Option<&String>| key.and_then(|key| index_of.get(key.as_str()).copied());
+    let mut repaired = 0;
+    // Where the next chunk may start: after the previous chunk's end.
+    let mut lower = 0;
+    let mut opening = None;
+    for closing in 0..state.compartments.len() {
+        if state.compartments[closing].start_key.is_some() {
+            opening = Some(closing);
+        }
+        if state.compartments[closing].end_key.is_none() {
+            continue;
+        }
+        let Some(first) = opening.take() else {
+            continue;
+        };
+        let mut start = find(state.compartments[first].start_key.as_ref());
+        let mut end = find(state.compartments[closing].end_key.as_ref());
+        if start.is_none() || end.is_none() {
+            let upper = state.compartments[closing + 1..]
+                .iter()
+                .find_map(|compartment| find(compartment.start_key.as_ref()))
+                .unwrap_or(messages.len());
+            let span = state.compartments[first].start_tag..=state.compartments[closing].end_tag;
+            let outputs: Vec<usize> = (lower..upper.max(lower))
+                .filter(|&index| {
+                    message::kind(&messages[index]) == Kind::ToolResult
+                        && tags[index].is_some_and(|tag| span.contains(&tag))
+                })
+                .collect();
+            if start.is_none()
+                && let Some(&first_output) = outputs.first()
+                && let Some(boundary) = (lower..=first_output)
+                    .rev()
+                    .find(|&index| message::is_boundary(&messages[index]))
+            {
+                state.compartments[first]
+                    .start_key
+                    .clone_from(&keys[boundary]);
+                start = Some(boundary);
+                repaired += 1;
+            }
+            if end.is_none()
+                && let Some(&last_output) = outputs.last()
+            {
+                let next_boundary = (last_output + 1..messages.len())
+                    .find(|&index| message::is_boundary(&messages[index]))
+                    .unwrap_or(messages.len());
+                if let Some(last) = (last_output..next_boundary)
+                    .rev()
+                    .find(|&index| keys[index].is_some())
+                {
+                    state.compartments[closing].end_key.clone_from(&keys[last]);
+                    end = Some(last);
+                    repaired += 1;
+                }
+            }
+        }
+        if let Some(end) = end
+            && start.is_some_and(|start| start <= end)
+        {
+            lower = end + 1;
+        }
+    }
+    if state.applied > 0 && cut(keys, state).is_none() {
+        Placement::Unplaced
+    } else if repaired > 0 {
+        Placement::Repaired(repaired)
+    } else {
+        Placement::Exact
+    }
 }
 
 /// Whether `index` lies inside the applied history's range.
@@ -323,9 +431,11 @@ pub(crate) fn run(
         })
         .collect();
 
+    let placement = place_history(messages, &keys, &tags, state);
     let mut report = Report {
-        usage: usage(messages, &tokens).max(inputs.min_usage),
+        usage: usage(messages, &tokens, placement).max(inputs.min_usage),
         window: inputs.window,
+        placement,
         ..Report::default()
     };
     let share = report.share();
@@ -488,13 +598,16 @@ fn job(
     let end = (start..end_exclusive)
         .rev()
         .find(|&index| keys[index].is_some())?;
-    let range_tags: Vec<u32> = tags[start..=end].iter().flatten().copied().collect();
+    // The span's lowest and highest tags: a message keyed anew after the
+    // state was written (an older key scheme) holds a tag above its
+    // neighbours', so the first and last in order need not bound the rest.
+    let range_tags = tags[start..=end].iter().flatten().copied();
     Some(Job {
         after: last_end,
         start_key: keys[start].clone()?,
         end_key: keys[end].clone()?,
-        first_tag: *range_tags.first()?,
-        last_tag: *range_tags.last()?,
+        first_tag: range_tags.clone().min()?,
+        last_tag: range_tags.max()?,
         tokens: range_tokens,
         transcript: transcript(
             &messages[start..=end],

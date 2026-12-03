@@ -56,12 +56,64 @@ fn custom_timestamp(custom: &CustomAgentMessage) -> Option<i64> {
     custom.payload["timestamp"].as_i64()
 }
 
+/// FNV-1a (64-bit) of `parts`, each followed by a separator: a fixed
+/// function, so a key computed by a later build matches one a stored state
+/// holds.
+fn fingerprint<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = OFFSET;
+    for part in parts {
+        for byte in part.bytes().chain([0xff]) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    format!("{hash:016x}")
+}
+
+/// The texts of a user message, images left out: a turn whose images were
+/// delegated runs text-only while its journal row keeps them.
+fn user_texts(user: &pa_agent::types::UserMessage) -> Vec<&str> {
+    match &user.content {
+        UserContent::Text(text) => vec![text.as_str()],
+        UserContent::Parts(parts) => parts
+            .iter()
+            .filter_map(|part| match part {
+                UserPart::Text(text) => Some(text.text.as_str()),
+                UserPart::Image(_) => None,
+            })
+            .collect(),
+    }
+}
+
+/// The type and texts of a custom row.
+fn custom_texts(custom: &CustomAgentMessage) -> Vec<&str> {
+    let mut texts = vec![custom.payload["customType"].as_str().unwrap_or_default()];
+    match &custom.payload["content"] {
+        serde_json::Value::String(text) => texts.push(text),
+        serde_json::Value::Array(parts) => {
+            texts.extend(parts.iter().filter_map(|part| part["text"].as_str()));
+        }
+        _ => {}
+    }
+    texts
+}
+
 /// The identity key of every message, in order: a tool result's call id (a
 /// provider that reuses ids, `call_0` every turn, gets the occurrence suffix
-/// too, so two outputs never share a tag or a drop); a
-/// user, assistant or displayed custom message's role and timestamp, with
-/// its occurrence when several share one; `None` for hidden custom rows
-/// (session context, reminders), which are neither keyed nor boundaries.
+/// too, so two outputs never share a tag or a drop); an assistant message's
+/// timestamp; a user or displayed custom message's text fingerprint; each
+/// with its occurrence when several share one; `None` for hidden custom
+/// rows (session context, reminders), which are neither keyed nor
+/// boundaries.
+///
+/// A key must name the same message once the session is rebuilt from its
+/// journal (a worker restart, a compaction). User and custom timestamps do
+/// not survive that: the worker journals a prompt's accepted row before the
+/// engine admits its own copy with a later clock, and a custom row's journal
+/// entry keeps only its write time. Keyed by timestamp, the 2026-12-03
+/// session lost its folded history on a restart and sent 2.2M tokens.
 pub(crate) fn keys(messages: &[AgentMessage]) -> Vec<Option<String>> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     messages
@@ -71,14 +123,16 @@ pub(crate) fn keys(messages: &[AgentMessage]) -> Vec<Option<String>> {
                 AgentMessage::Standard(Message::ToolResult(result)) => {
                     format!("t:{}", result.tool_call_id)
                 }
-                AgentMessage::Standard(Message::User(user)) => format!("u:{}", user.timestamp),
+                AgentMessage::Standard(Message::User(user)) => {
+                    format!("u:{}", fingerprint(user_texts(user)))
+                }
                 AgentMessage::Standard(Message::Assistant(assistant)) => {
                     format!("a:{}", assistant.timestamp)
                 }
-                AgentMessage::Custom(custom) => match (kind(message), custom_timestamp(custom)) {
-                    (Kind::Input, Some(timestamp)) => format!("c:{timestamp}"),
-                    _ => return None,
-                },
+                AgentMessage::Custom(custom) if kind(message) == Kind::Input => {
+                    format!("c:{}", fingerprint(custom_texts(custom)))
+                }
+                AgentMessage::Custom(_) => return None,
             };
             let occurrence = seen.entry(base.clone()).or_insert(0);
             *occurrence += 1;

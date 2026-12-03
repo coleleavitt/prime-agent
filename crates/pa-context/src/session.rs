@@ -13,7 +13,7 @@ use pa_core::session_engine::side_model::{SideBill, SideModel, SideRequest};
 
 use crate::historian;
 use crate::state::{self, ContextState};
-use crate::transform::{self, Inputs, Job, Report};
+use crate::transform::{self, Inputs, Job, Placement, Report};
 
 /// The provider's prompt cache is assumed cold after this long idle when
 /// the provider did not say how long it keeps this conversation's prefix
@@ -310,6 +310,10 @@ impl ContextSession {
 
     /// One pass over `messages`: a request to `target` (`provider`, `id`,
     /// catalog window), or a recompute (`None`).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass: the window and cache state, the transform under the state lock, and the log line each outcome owes"
+    )]
     pub(crate) fn transform(
         self: &Arc<Self>,
         messages: Vec<AgentMessage>,
@@ -405,6 +409,21 @@ impl ContextSession {
                 freed_tokens = report.freed_tokens,
                 "emergency drop"
             );
+        }
+        match report.placement {
+            Placement::Exact => {}
+            Placement::Repaired(repaired) => tracing::info!(
+                target: "pa_context",
+                session = %self.session_id,
+                repaired,
+                "folded history re-anchored through its tool outputs"
+            ),
+            Placement::Unplaced => tracing::warn!(
+                target: "pa_context",
+                session = %self.session_id,
+                usage = report.usage,
+                "the folded history names no span of this conversation; the request carries it raw"
+            ),
         }
         if !report.superseded.is_empty() {
             tracing::info!(
