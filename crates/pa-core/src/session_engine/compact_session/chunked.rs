@@ -30,13 +30,16 @@ const ELIDED: &str = "\n[... cut to fit the summarizer's context window ...]\n";
 /// is `window`, given the request's fixed parts: the system prompt, the
 /// completion budget (twice: the reply, and the summary so far that the
 /// next call carries, which is bounded by it) and the recent-state anchor.
-/// `None` when the window is unknown or too small to chunk into.
-pub(crate) fn chunk_budget(window: u64, fixed: u64, completion: u64) -> Option<u64> {
+/// `halvings` halves the conversation's share that many times, after the
+/// provider refused a request the estimate said would fit. `None` when the
+/// window is unknown or too small to chunk into.
+pub(crate) fn chunk_budget(window: u64, fixed: u64, completion: u64, halvings: u32) -> Option<u64> {
     let usable = window.checked_mul(WINDOW_SHARE.0)? / WINDOW_SHARE.1;
     let budget = usable
         .checked_sub(fixed)?
         .checked_sub(completion.saturating_mul(2))?
-        .checked_sub(PROMPT_HEADROOM)?;
+        .checked_sub(PROMPT_HEADROOM)?
+        .checked_shr(halvings)?;
     (budget >= MIN_CHUNK_TOKENS).then_some(budget)
 }
 
