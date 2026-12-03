@@ -72,28 +72,88 @@ pub(crate) fn create_aborted_assistant_message(
     config: &AgentLoopConfig,
     partial_message: Option<&AssistantMessage>,
 ) -> AssistantMessage {
+    match partial_message {
+        Some(partial) => aborted_from_partial(partial),
+        None => AssistantMessage {
+            content: vec![AssistantContent::Text(crate::types::TextContent {
+                text: String::new(),
+                text_signature: None,
+            })],
+            api: config.model.api.clone(),
+            provider: config.model.provider.clone(),
+            model: config.model.id.clone(),
+            response_model: None,
+            response_id: None,
+            diagnostics: None,
+            usage: crate::types::Usage::zero(),
+            stop_reason: StopReason::Aborted,
+            stop_reason_raw: None,
+            error_message: Some(ABORT_ERROR_MESSAGE.to_string()),
+            timestamp: crate::now_ms(),
+            discarded_usage: None,
+        },
+    }
+}
+
+/// The aborted message of a request that had started streaming: what arrived
+/// so far, and the response identity and usage the provider reported before
+/// the abort (the request's prompt tokens were billed whether or not it
+/// finished).
+fn aborted_from_partial(partial: &AssistantMessage) -> AssistantMessage {
     AssistantMessage {
-        content: partial_message.map_or_else(
-            || {
-                vec![AssistantContent::Text(crate::types::TextContent {
-                    text: String::new(),
-                    text_signature: None,
-                })]
-            },
-            |partial| clone_assistant_content(&partial.content),
-        ),
-        api: partial_message.map_or_else(|| config.model.api.clone(), |p| p.api.clone()),
-        provider: partial_message
-            .map_or_else(|| config.model.provider.clone(), |p| p.provider.clone()),
-        model: partial_message.map_or_else(|| config.model.id.clone(), |p| p.model.clone()),
-        response_model: None,
-        response_id: None,
+        content: clone_assistant_content(&partial.content),
+        api: partial.api.clone(),
+        provider: partial.provider.clone(),
+        model: partial.model.clone(),
+        response_model: partial.response_model.clone(),
+        response_id: partial.response_id.clone(),
         diagnostics: None,
-        usage: partial_message.map_or_else(crate::types::Usage::zero, |p| p.usage.clone()),
+        usage: partial.usage.clone(),
         stop_reason: StopReason::Aborted,
         stop_reason_raw: None,
         error_message: Some(ABORT_ERROR_MESSAGE.to_string()),
         timestamp: crate::now_ms(),
         discarded_usage: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::aborted_from_partial;
+    use crate::types::{AssistantContent, AssistantMessage, StopReason, ThinkingContent, Usage};
+
+    #[test]
+    fn an_aborted_stream_keeps_its_usage_and_response_id() {
+        let mut usage = Usage::zero();
+        usage.input = 12;
+        usage.cache_read = 3400;
+        usage.cache_write = 56;
+        usage.total_tokens = 3468;
+        let partial = AssistantMessage {
+            content: vec![AssistantContent::Thinking(ThinkingContent {
+                thinking: "working".to_owned(),
+                thinking_signature: None,
+                redacted: None,
+            })],
+            api: "anthropic-messages".to_owned(),
+            provider: "anthropic".to_owned(),
+            model: "claude-opus-5-5".to_owned(),
+            response_model: Some("claude-opus-5-5".to_owned()),
+            response_id: Some("msg_1".to_owned()),
+            diagnostics: None,
+            usage,
+            stop_reason: StopReason::Stop,
+            stop_reason_raw: None,
+            error_message: None,
+            timestamp: 1,
+            discarded_usage: None,
+        };
+        let aborted = aborted_from_partial(&partial);
+        assert_eq!(aborted.stop_reason, StopReason::Aborted);
+        assert_eq!(aborted.usage.input, 12);
+        assert_eq!(aborted.usage.cache_read, 3400);
+        assert_eq!(aborted.usage.total_tokens, 3468);
+        assert_eq!(aborted.response_id.as_deref(), Some("msg_1"));
+        assert_eq!(aborted.content.len(), 1);
     }
 }

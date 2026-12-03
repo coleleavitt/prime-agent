@@ -450,8 +450,13 @@ async fn run_stream(
                             if let Some(id) = message.get("id").and_then(|value| value.as_str()) {
                                 output.response_id = Some(id.to_string());
                             }
+                            // The usage is nested in the message (`message.usage`); reading
+                            // the message itself left every stream's input and cache tokens
+                            // at zero until `message_delta`, which an interrupted request
+                            // never reaches (2026-12-03 token audit, bug 5).
+                            let usage = message_start_usage(message);
                             let get = |field: &str| {
-                                message
+                                usage
                                     .get(field)
                                     .and_then(|value| value.as_u64())
                                     .unwrap_or(0)
@@ -463,7 +468,7 @@ async fn run_stream(
                             output.usage.total_tokens =
                                 crate::types::usage_total_tokens(&output.usage);
                             if cache_control.is_some() && uses_anthropic_cache_pricing {
-                                let creation = message
+                                let creation = usage
                                     .get("cache_creation")
                                     .and_then(|value| value.as_object())
                                     .map(|map| AnthropicCacheCreationUsage {
@@ -1137,4 +1142,46 @@ where
     };
     on_event(event).map_err(ProviderError::Message)?;
     Ok(())
+}
+
+/// The object holding a `message_start` message's token counts: Anthropic nests
+/// them in `message.usage`; a message that carries them at its own level is
+/// read as is.
+fn message_start_usage(message: &Value) -> &Value {
+    message
+        .get("usage")
+        .filter(|usage| usage.is_object())
+        .unwrap_or(message)
+}
+
+#[cfg(test)]
+mod message_start_tests {
+    use serde_json::json;
+
+    use super::message_start_usage;
+
+    #[test]
+    fn counts_are_read_from_the_nested_usage() {
+        let message = json!({
+            "id": "msg_1",
+            "usage": {
+                "input_tokens": 12,
+                "cache_read_input_tokens": 3400,
+                "cache_creation_input_tokens": 56,
+                "output_tokens": 1,
+                "cache_creation": {"ephemeral_5m_input_tokens": 56}
+            }
+        });
+        let usage = message_start_usage(&message);
+        assert_eq!(usage["input_tokens"], 12);
+        assert_eq!(usage["cache_read_input_tokens"], 3400);
+        assert_eq!(usage["cache_creation_input_tokens"], 56);
+        assert!(usage["cache_creation"].is_object());
+    }
+
+    #[test]
+    fn counts_at_the_message_level_are_still_read() {
+        let message = json!({"id": "msg_1", "input_tokens": 7});
+        assert_eq!(message_start_usage(&message)["input_tokens"], 7);
+    }
 }
