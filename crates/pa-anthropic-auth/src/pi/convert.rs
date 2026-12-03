@@ -491,15 +491,62 @@ fn prepend_prompt_block(messages: &mut [Value], text: &str) {
     }
 }
 
-/// `addEphemeralCacheControl`: the last tool, the last system block, the
-/// last user message's last block (a string turn becomes one text block).
+/// `addEphemeralCacheControl`: the last system block, the last user
+/// message's last block (a string turn becomes one text block), and the
+/// previous request's end: the last user message before the newest reply.
+///
+/// The provider looks for an earlier request's cache entry at most 20
+/// blocks back from a breakpoint, so a request that appends 20 or more
+/// blocks (a burst of `[bash-done]` notices: 30 to 59 on 2026-12-02) found
+/// none and rewrote a 230-290k-token prefix on every such request. The
+/// breakpoint on the previous request's end reads that request's entry. It
+/// takes the last tool's slot (four at most): the system block's prefix
+/// already covers the tools, so the tools keep theirs only on a first
+/// request.
 fn add_ephemeral_cache_control(body: &mut Map<String, Value>) {
     let ephemeral = || json!({ "type": "ephemeral" });
-    if let Some(tool) = body
-        .get_mut("tools")
-        .and_then(Value::as_array_mut)
-        .and_then(|tools| tools.last_mut())
-        .and_then(Value::as_object_mut)
+    let mark_last_block = |message: &mut Value| {
+        let Some(content) = message.get_mut("content") else {
+            return;
+        };
+        match content {
+            Value::Array(blocks) => {
+                if let Some(last) = blocks.last_mut().and_then(Value::as_object_mut) {
+                    last.insert("cache_control".to_string(), ephemeral());
+                }
+            }
+            Value::String(text) => {
+                let text = std::mem::take(text);
+                *content = json!([{ "type": "text", "text": text, "cache_control": ephemeral() }]);
+            }
+            _ => {}
+        }
+    };
+    let role_is =
+        |message: &Value, role: &str| message.get("role").and_then(Value::as_str) == Some(role);
+    let (last_user, previous_end) =
+        body.get("messages")
+            .and_then(Value::as_array)
+            .map_or((None, None), |messages| {
+                let last_user = messages
+                    .iter()
+                    .rposition(|message| role_is(message, "user"));
+                let previous_end = messages
+                    .iter()
+                    .rposition(|message| role_is(message, "assistant"))
+                    .and_then(|reply| {
+                        messages[..reply]
+                            .iter()
+                            .rposition(|message| role_is(message, "user"))
+                    });
+                (last_user, previous_end)
+            });
+    if previous_end.is_none()
+        && let Some(tool) = body
+            .get_mut("tools")
+            .and_then(Value::as_array_mut)
+            .and_then(|tools| tools.last_mut())
+            .and_then(Value::as_object_mut)
     {
         tool.insert("cache_control".to_string(), ephemeral());
     }
@@ -514,27 +561,8 @@ fn add_ephemeral_cache_control(body: &mut Map<String, Value>) {
     let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
     };
-    let Some(message) = messages
-        .iter_mut()
-        .rev()
-        .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-    else {
-        return;
-    };
-    let Some(content) = message.get_mut("content") else {
-        return;
-    };
-    match content {
-        Value::Array(blocks) => {
-            if let Some(last) = blocks.last_mut().and_then(Value::as_object_mut) {
-                last.insert("cache_control".to_string(), ephemeral());
-            }
-        }
-        Value::String(text) => {
-            let text = std::mem::take(text);
-            *content = json!([{ "type": "text", "text": text, "cache_control": ephemeral() }]);
-        }
-        _ => {}
+    for index in [previous_end, last_user].into_iter().flatten() {
+        mark_last_block(&mut messages[index]);
     }
 }
 

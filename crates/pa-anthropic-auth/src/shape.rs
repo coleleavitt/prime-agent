@@ -126,7 +126,10 @@ pub(crate) fn select_betas(
 /// Claude Code's `x-claude-code-request-class`: `main` for a conversation
 /// turn, `auxiliary` for a cache warm or touch (whose
 /// `x-claude-1p-request-class` Claude Code still sends as `main`).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per header source the plugin reads"
+)]
 pub(crate) fn claude_code_headers(
     token: &str,
     body: &Value,
