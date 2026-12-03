@@ -123,8 +123,9 @@ pub(crate) enum Placement {
     /// Its anchors name messages (or no history is applied).
     #[default]
     Exact,
-    /// This many anchors were re-found through their tool outputs.
-    Repaired(usize),
+    /// Anchors re-found through their tool outputs, and compartments
+    /// dropped whose messages are all gone.
+    Repaired { anchors: usize, dropped: usize },
     /// It names no span: the request carries the folded messages raw, so
     /// its usage is their estimate rather than the last measured request.
     Unplaced,
@@ -189,14 +190,19 @@ fn cut(keys: &[Option<String>], state: &ContextState) -> Option<(usize, usize)> 
     (start <= end).then_some((start, end))
 }
 
-/// Re-anchors each folded chunk whose start or end key names no message
-/// here: a state written while user and custom rows were keyed by their
-/// timestamps, read after a restart (`message::keys`). A chunk is found
-/// through its tool outputs, whose call-id keys never changed: it starts at
-/// the boundary before its first output and ends before the boundary after
-/// its last. A repaired chunk lies inside the span the historian folded, so
-/// no message is hidden without its summary (a few may show beside it).
-/// Returns where the applied history stands.
+/// Places the folded history among `messages`, repairing what an older
+/// state or a changed conversation left behind:
+///
+/// - A chunk whose start or end key names no message (a state written while
+///   user and custom rows were keyed by their timestamps, `message::keys`)
+///   is re-found through its tool outputs, whose call-id keys never
+///   changed: it starts at the boundary before its first output and ends
+///   before the boundary after its last, inside the span the historian
+///   folded, so no message is hidden without its summary.
+/// - Chunks at either end whose messages are all gone (a rewind or branch
+///   switch past them, a compaction this state did not see) are dropped:
+///   kept, they left the cut unplaceable and the historian stopped for good
+///   (it continues after the last chunk's end key).
 fn place_history(
     messages: &[AgentMessage],
     keys: &[Option<String>],
@@ -209,7 +215,9 @@ fn place_history(
         .filter_map(|(index, key)| key.as_deref().map(|key| (key, index)))
         .collect();
     let find = |key: Option<&String>| key.and_then(|key| index_of.get(key.as_str()).copied());
-    let mut repaired = 0;
+    let mut anchors = 0;
+    // Each chunk's first and last compartment, and whether it was placed.
+    let mut chunks: Vec<(usize, usize, bool)> = Vec::new();
     // Where the next chunk may start: after the previous chunk's end.
     let mut lower = 0;
     let mut opening = None;
@@ -247,7 +255,7 @@ fn place_history(
                     .start_key
                     .clone_from(&keys[boundary]);
                 start = Some(boundary);
-                repaired += 1;
+                anchors += 1;
             }
             if end.is_none()
                 && let Some(&last_output) = outputs.last()
@@ -261,20 +269,41 @@ fn place_history(
                 {
                     state.compartments[closing].end_key.clone_from(&keys[last]);
                     end = Some(last);
-                    repaired += 1;
+                    anchors += 1;
                 }
             }
         }
-        if let Some(end) = end
-            && start.is_some_and(|start| start <= end)
-        {
+        let placed = matches!((start, end), (Some(start), Some(end)) if start <= end);
+        if let (true, Some(end)) = (placed, end) {
             lower = end + 1;
+        }
+        chunks.push((first, closing, placed));
+    }
+    let keep_from = chunks
+        .iter()
+        .find(|(_, _, placed)| *placed)
+        .map_or(state.compartments.len(), |(first, _, _)| *first);
+    let keep_to = chunks
+        .iter()
+        .rev()
+        .find(|(_, _, placed)| *placed)
+        .map_or(keep_from, |(_, closing, _)| closing + 1);
+    let dropped = state.compartments.len() - (keep_to - keep_from);
+    if dropped > 0 {
+        state.compartments.truncate(keep_to);
+        state.compartments.drain(..keep_from);
+        state.applied = state
+            .applied
+            .saturating_sub(keep_from)
+            .min(state.compartments.len());
+        if keep_from > 0 {
+            state.frozen = None;
         }
     }
     if state.applied > 0 && cut(keys, state).is_none() {
         Placement::Unplaced
-    } else if repaired > 0 {
-        Placement::Repaired(repaired)
+    } else if anchors + dropped > 0 {
+        Placement::Repaired { anchors, dropped }
     } else {
         Placement::Exact
     }

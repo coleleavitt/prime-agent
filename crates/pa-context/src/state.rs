@@ -159,11 +159,18 @@ impl ContextState {
     }
 
     /// Forget every compartment (the history they covered is gone, e.g.
-    /// after a native compaction); tags and drops stay valid.
+    /// after a native compaction), and the user messages' tags: a user key
+    /// counts repeats of the same text (`u:<hash>#2`), so once the earlier
+    /// copies are gone a kept message would take an older copy's tag and a
+    /// new one a stale low tag, out of order with its neighbours. The
+    /// summary rewrote the prefix anyway, so renumbering them costs no cache.
+    /// Tool outputs keep their tags (call ids never repeat), and with them
+    /// their drops.
     pub(crate) fn clear_compartments(&mut self) {
         self.compartments.clear();
         self.applied = 0;
         self.frozen = None;
+        self.tags.retain(|key, _| key.starts_with("t:"));
     }
 }
 

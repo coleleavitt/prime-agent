@@ -412,11 +412,12 @@ impl ContextSession {
         }
         match report.placement {
             Placement::Exact => {}
-            Placement::Repaired(repaired) => tracing::info!(
+            Placement::Repaired { anchors, dropped } => tracing::info!(
                 target: "pa_context",
                 session = %self.session_id,
-                repaired,
-                "folded history re-anchored through its tool outputs"
+                anchors,
+                dropped,
+                "folded history repaired: anchors re-found through their tool outputs, compartments whose messages are gone dropped"
             ),
             Placement::Unplaced => tracing::warn!(
                 target: "pa_context",
