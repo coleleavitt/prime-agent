@@ -3,12 +3,14 @@
 //! `cch.ts` / `claude-version.ts`, as pi's `buildAnthropicRequest` and
 //! `sendAnthropicRequestUnrecorded` apply them):
 //!
-//! - the headers `applyClaudeCodeHeaders` sets on a fresh request: the
-//!   Claude Code beta tuple chosen by body shape (plus `fast-mode` for
-//!   `speed:"fast"`, `context-1m` for a 1M-capable model, then the request's
-//!   own betas), the `claude-cli/<version> (external, <entrypoint>)` user
-//!   agent, the Claude Code `x-stainless-*` set, `x-claude-code-session-id`
-//!   and a fresh `x-client-request-id`, the environment-forwarded headers;
+//! - the headers `applyClaudeCodeHeaders` sets on a fresh request: Claude
+//!   Code 2.1.335's beta list for the body's model
+//!   (`anthropic::claude_code::select_claude_code_betas`: `fast-mode` for
+//!   `speed:"fast"`, `context-1m` where the model's 1M window needs it, then
+//!   the request's own betas), the `claude-cli/<version> (external,
+//!   <entrypoint>)` user agent, the request-class headers, the Claude Code
+//!   `x-stainless-*` set, `x-claude-code-session-id` and a fresh
+//!   `x-client-request-id`, the environment-forwarded headers;
 //! - the pieces of pi's body built in `pi/convert.rs`: the billing block
 //!   (`x-anthropic-billing-header: cc_version=<version>.<suffix>;
 //!   cc_entrypoint=cli; cch=00000;`) and `metadata.user_id` (device id,
@@ -20,33 +22,14 @@
 use anthropic::claude_code::{
     CLAUDE_CODE_STAINLESS_PACKAGE_VERSION,
     CLAUDE_CODE_STAINLESS_RUNTIME_VERSION,
-    CONTEXT_1M_BETA,
-    EFFORT_BETA,
-    FAST_MODE_BETA,
     encode_header_value,
+    select_claude_code_betas,
     stainless_arch,
     stainless_os,
 };
 use anthropic::claude_version::{UserAgentDetails, claude_code_user_agent};
-use anthropic::models::model_supports_context_1m;
 use serde_json::Value;
 
-/// The plugin's base tuple (`CLAUDE_CODE_BASE_BETAS`).
-const BASE_BETAS: [&str; 9] = [
-    "claude-code-20250219",
-    "oauth-2025-04-20",
-    "interleaved-thinking-2025-05-14",
-    "thinking-token-count-2026-05-13",
-    "context-management-2025-06-27",
-    "prompt-caching-scope-2026-01-05",
-    EFFORT_BETA,
-    "extended-cache-ttl-2025-04-11",
-    "cache-diagnosis-2026-04-07",
-];
-/// What the full-agent tuple adds to the base one.
-const FULL_AGENT_BETAS: [&str; 2] = ["advisor-tool-2026-03-01", "advanced-tool-use-2025-11-20"];
-/// What the structured-output tuple adds to the base one.
-const STRUCTURED_OUTPUT_BETA: &str = "structured-outputs-2025-12-15";
 /// The billing block's entrypoint (`CLAUDE_CODE_ENTRYPOINT`).
 const BILLING_ENTRYPOINT: &str = "cli";
 /// Character positions of the first user text the version suffix samples.
@@ -126,67 +109,24 @@ impl ShapeEnv {
     }
 }
 
-fn is_record(value: Option<&Value>) -> bool {
-    value.is_some_and(Value::is_object)
-}
-
-/// The plugin's `selectClaudeCodeBetas`: the tuple by body shape, then
-/// `fast-mode`, `context-1m`, and `extra`, first occurrence kept.
+/// Claude Code 2.1.335's betas for the request
+/// (`anthropic::claude_code::select_claude_code_betas`), `extra` merged after
+/// them, first occurrence kept.
 pub(crate) fn select_betas(
     body: Option<&Value>,
     extra: &[&str],
     suppress_context_1m: bool,
 ) -> String {
-    let mut selected: Vec<&str> = BASE_BETAS.to_vec();
-    if let Some(body) = body {
-        let full_agent = body
-            .get("tools")
-            .and_then(Value::as_array)
-            .is_some_and(|tools| !tools.is_empty())
-            && body.get("system").is_some_and(Value::is_array)
-            && is_record(body.get("thinking"))
-            && is_record(body.get("context_management"))
-            && is_record(body.get("output_config"))
-            && is_record(body.get("diagnostics"));
-        let structured = body
-            .pointer("/output_config/format/type")
-            .and_then(Value::as_str)
-            == Some("json_schema");
-        if full_agent {
-            selected.extend(FULL_AGENT_BETAS);
-        } else if structured {
-            selected.push(STRUCTURED_OUTPUT_BETA);
-        }
-        if body.get("speed").and_then(Value::as_str) == Some("fast") {
-            selected.push(FAST_MODE_BETA);
-        }
-        if !suppress_context_1m
-            && body
-                .get("model")
-                .and_then(Value::as_str)
-                .is_some_and(model_supports_context_1m)
-        {
-            selected.push(CONTEXT_1M_BETA);
-        }
-    }
-    selected.extend(
-        extra
-            .iter()
-            .map(|beta| beta.trim())
-            .filter(|beta| !beta.is_empty()),
-    );
-    let mut unique: Vec<&str> = Vec::with_capacity(selected.len());
-    for beta in selected {
-        if !unique.contains(&beta) {
-            unique.push(beta);
-        }
-    }
-    unique.join(",")
+    select_claude_code_betas(body, extra, suppress_context_1m)
 }
 
 /// The header set the plugin builds on a fresh request
 /// (`applyClaudeCodeHeaders`), in the order it sets them; `incoming_betas`
-/// are the request's own (merged after the tuple).
+/// are the request's own (merged after the tuple). `request_class` is
+/// Claude Code's `x-claude-code-request-class`: `main` for a conversation
+/// turn, `auxiliary` for a cache warm or touch (whose
+/// `x-claude-1p-request-class` Claude Code still sends as `main`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn claude_code_headers(
     token: &str,
     body: &Value,
@@ -195,6 +135,7 @@ pub(crate) fn claude_code_headers(
     env: &ShapeEnv,
     incoming_betas: &str,
     request_id: &str,
+    request_class: &str,
 ) -> Vec<(String, String)> {
     let extra: Vec<&str> = incoming_betas
         .split(',')
@@ -213,6 +154,8 @@ pub(crate) fn claude_code_headers(
         ),
         ("anthropic-version", "2023-06-01".to_string()),
         ("x-app", "cli".to_string()),
+        ("x-claude-1p-request-class", "main".to_string()),
+        ("x-claude-code-request-class", request_class.to_string()),
         ("x-client-request-id", request_id.to_string()),
         ("x-claude-code-session-id", identity.session_id.clone()),
         ("x-stainless-arch", stainless_arch().to_string()),
@@ -305,7 +248,7 @@ pub(crate) fn metadata_user_id(identity: &ShapeIdentity) -> Option<String> {
 /// Header names the shape replaces (compared case-insensitively), besides
 /// `x-api-key`, which an OAuth request never carries.
 fn replaced(name: &str) -> bool {
-    const SET: [&str; 23] = [
+    const SET: [&str; 25] = [
         "accept",
         "authorization",
         "content-type",
@@ -314,6 +257,8 @@ fn replaced(name: &str) -> bool {
         "anthropic-dangerous-direct-browser-access",
         "anthropic-version",
         "x-app",
+        "x-claude-1p-request-class",
+        "x-claude-code-request-class",
         "x-client-request-id",
         "x-claude-code-session-id",
         "x-stainless-arch",
@@ -357,6 +302,7 @@ pub(crate) fn shape_headers(
         env,
         "",
         request_id,
+        "main",
     );
     // pi merges its own betas into the tuple (`mergeAnthropicBetas`).
     if let Some((_, betas)) = headers

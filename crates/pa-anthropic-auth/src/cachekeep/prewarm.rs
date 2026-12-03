@@ -36,7 +36,16 @@ pub(crate) fn prewarm_headers(
     env: &ShapeEnv,
     request_id: &str,
 ) -> Vec<(String, String)> {
-    let mut headers = claude_code_headers(token, body, identity, version, env, "", request_id);
+    let mut headers = claude_code_headers(
+        token,
+        body,
+        identity,
+        version,
+        env,
+        "",
+        request_id,
+        "auxiliary",
+    );
     if let Some((_, betas)) = headers
         .iter_mut()
         .find(|(name, _)| name == "anthropic-beta")

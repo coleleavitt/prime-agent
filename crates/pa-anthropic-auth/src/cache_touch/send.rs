@@ -111,6 +111,7 @@ impl SharedStoreSource {
             &ShapeEnv::from_env(),
             "",
             &uuid::Uuid::new_v4().to_string(),
+            "auxiliary",
         );
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("anthropic-beta"));
         headers.push(("anthropic-beta".to_string(), format!("{OAUTH_BETA},{BETA}")));

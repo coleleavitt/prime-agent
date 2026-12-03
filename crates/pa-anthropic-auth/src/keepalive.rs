@@ -2,9 +2,10 @@
 //! credential, never at install, never on a paint or startup path):
 //!
 //! - the plugins' machine-wide pass (`keepAliveOnce`, the opencode
-//!   plugin's ten-minute tick): idle logins whose refresh token nears its
-//!   expiry are refreshed, one process per machine at a time behind the
-//!   store's keep-alive lease;
+//!   plugin's ten-minute tick): idle logins without an access token are
+//!   refreshed, one process per machine at a time behind the store's
+//!   keep-alive lease (a refresh never moves a login's deadline, so a near
+//!   deadline is no reason to refresh);
 //! - the live Claude Code version the requests claim (the npm registry's
 //!   `latest`, read hourly; never below the verified floor). The process's
 //!   first read is shared with the first request, which waits for it;
