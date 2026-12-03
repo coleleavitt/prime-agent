@@ -110,13 +110,23 @@ pub fn split_summary(history: &str, turn_prefix: &str) -> String {
 }
 
 /// The serialized prefix conversation under the turn-prefix instruction —
-/// no custom instructions, no previous summary, no kernel note.
+/// no custom instructions, no previous summary, no kernel note. A prefix
+/// summarized in chunks carries its earlier chunks' summary
+/// (`earlier_summary`) in front of the last chunk.
 #[must_use]
-pub fn build_turn_prefix_request(messages: &[AgentMessage]) -> Vec<AgentMessage> {
+pub fn build_turn_prefix_request(
+    messages: &[AgentMessage],
+    earlier_summary: Option<&str>,
+) -> Vec<AgentMessage> {
     let llm_messages = convert_to_llm(messages);
     let conversation_text = super::compaction_utils::serialize_conversation(&llm_messages);
+    let earlier = earlier_summary.map_or_else(String::new, |summary| {
+        format!(
+            "<earlier-in-turn>\nA summary of this prefix's earlier part (it was too large for one request); the conversation below continues it.\n\n{summary}\n</earlier-in-turn>\n\n"
+        )
+    });
     let prompt_text = format!(
-        "<conversation>\n{conversation_text}\n</conversation>\n\n{}",
+        "{earlier}<conversation>\n{conversation_text}\n</conversation>\n\n{}",
         super::compaction::TURN_PREFIX_SUMMARIZATION_PROMPT
     );
     vec![AgentMessage::User(UserMessage {

@@ -65,7 +65,7 @@ pub fn estimate_summary_request_tokens(
     // The prefix summary is a separate request with its own body and a
     // smaller completion budget, so it can exceed the history slice.
     if !turn_prefix.is_empty() {
-        let request = super::compaction_exec::build_turn_prefix_request(turn_prefix);
+        let request = super::compaction_exec::build_turn_prefix_request(turn_prefix, None);
         required = required.max(
             system_prompt_tokens
                 + summarizer_request_tokens(&request)

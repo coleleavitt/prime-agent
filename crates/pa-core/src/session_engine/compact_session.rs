@@ -372,12 +372,52 @@ async fn summary_call_with_retry(
     })
 }
 
-/// How many times a history summary the provider refused as too long is
-/// retried, each time in chunks half the size: the chars/4 estimate
-/// undercounts some histories past the window share it keeps (the
-/// 2026-12-03 overflow compaction estimated under 750k tokens and was
-/// refused at 1.13M against a 1M window).
+/// How many times a summary the provider refused as too long is retried,
+/// each time in chunks half the size: the chars/4 estimate undercounts
+/// some histories past the window share it keeps (the 2026-12-03 overflow
+/// compaction estimated 658k tokens and was refused at 1.13M against a 1M
+/// window).
 const OVERFLOW_RETRIES: u32 = 3;
+
+/// One summary slice: `summarize(halvings)` with no halving first, then,
+/// each time the provider refuses the request as too long, in chunks halved
+/// once more, up to [`OVERFLOW_RETRIES`]. `summarize` answers `None` when
+/// it cannot chunk that finer; the last refusal then stands.
+async fn retry_overflow<F, Fut>(
+    model: &pa_types::ai::Model,
+    mut summarize: F,
+) -> anyhow::Result<SummarySlice>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Option<SummarySlice>>>,
+{
+    let mut halvings = 0;
+    let mut refused = None;
+    loop {
+        let refusal = match summarize(halvings).await {
+            Ok(Some(slice)) => return Ok(slice),
+            // It cannot chunk finer: the last refusal stands.
+            Ok(None) => {
+                return Err(
+                    refused.unwrap_or_else(|| anyhow::anyhow!("the summarizer sent no request"))
+                );
+            }
+            Err(error) => error,
+        };
+        if halvings == OVERFLOW_RETRIES
+            || !pa_ai::utils::overflow::error_message_has_overflow(&format!("{refusal:#}"))
+        {
+            return Err(refusal);
+        }
+        halvings += 1;
+        tracing::warn!(
+            model = %model.id,
+            halvings,
+            "the summarizer refused the request as too long ({refusal:#}); retrying in smaller chunks"
+        );
+        refused = Some(refusal);
+    }
+}
 
 /// The history summary for a history too large for `model`'s window in one
 /// request: one call per chunk (see [`chunked`]), each reading its chunk
@@ -470,17 +510,146 @@ async fn summarize_history_in_chunks(
             "Summarization failed",
         )
         .await?;
-        if let Some(slice_usage) = &slice.usage {
-            match usage.as_mut() {
-                Some(total) => add_assistant_usage(total, slice_usage),
-                None => usage = Some(*slice_usage),
-            }
-        }
-        truncated |= slice.truncated;
+        add_slice(&mut usage, &mut truncated, &slice);
         summary = Some(slice.summary);
     }
     Ok(Some(SummarySlice {
         summary: summary.unwrap_or_default(),
+        usage,
+        truncated,
+    }))
+}
+
+/// One chunk's slice into a chunked summary's running usage and truncation.
+fn add_slice(usage: &mut Option<pa_types::ai::Usage>, truncated: &mut bool, slice: &SummarySlice) {
+    if let Some(slice_usage) = &slice.usage {
+        match usage.as_mut() {
+            Some(total) => add_assistant_usage(total, slice_usage),
+            None => *usage = Some(*slice_usage),
+        }
+    }
+    *truncated |= slice.truncated;
+}
+
+/// A split turn's prefix summary: one request when it fits `model`'s window
+/// and none was refused yet (`halvings` 0), else in chunks (see
+/// [`chunked`]): the earlier chunks fold into a running summary, and the
+/// last goes out under the turn-prefix instruction with that summary in
+/// front. A turn of an autonomous run can outgrow the window by itself.
+/// `None` when a refused prefix cannot be chunked finer.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the routed model, its key and headers, and the retry's halvings ride every call"
+)]
+async fn summarize_turn_prefix(
+    attempt: &CompactionAttempt,
+    options: &CompactOptions<'_>,
+    bill: &SummaryBill,
+    model: &pa_types::ai::Model,
+    api_key: Option<String>,
+    summary_headers: Option<std::collections::BTreeMap<String, String>>,
+    max_tokens: u64,
+    halvings: u32,
+) -> anyhow::Result<Option<SummarySlice>> {
+    const FAILURE: &str = "Turn prefix summarization failed";
+    let prefix = &attempt.turn_prefix_messages;
+    let system = (compaction_utils::SUMMARIZATION_SYSTEM_PROMPT
+        .chars()
+        .count() as u64)
+        .div_ceil(4);
+    let single = build_turn_prefix_request(prefix, None);
+    let fits = halvings == 0
+        && chunked::fits(
+            model.context_window,
+            system + summarizer_request_tokens(&single) + max_tokens,
+        );
+    let budget = if fits {
+        None
+    } else {
+        chunked::chunk_budget(model.context_window, system, max_tokens, halvings)
+    };
+    let Some(budget) = budget else {
+        if halvings > 0 {
+            return Ok(None);
+        }
+        return summary_call_with_retry(
+            bill,
+            attempt.semantic_compaction.as_ref(),
+            summary_headers,
+            model,
+            &attempt.session_id,
+            api_key,
+            max_tokens,
+            single,
+            None,
+            FAILURE,
+        )
+        .await
+        .map(Some);
+    };
+    let chunks = chunked::history_chunks(prefix, budget);
+    super::compaction_trace::trace(
+        "compact.turn_prefix_chunked",
+        &serde_json::json!({
+            "window": model.context_window,
+            "chunks": chunks.len(),
+            "budget": budget,
+            "halvings": halvings,
+        }),
+    );
+    tracing::info!(
+        model = %model.id,
+        window = model.context_window,
+        chunks = chunks.len(),
+        halvings,
+        "the split turn's prefix exceeds the summarizer's window; summarizing in chunks"
+    );
+    let Some((last, earlier)) = chunks.split_last() else {
+        return Ok(None);
+    };
+    let mut summary: Option<String> = None;
+    let mut usage = None;
+    let mut truncated = false;
+    for chunk in earlier {
+        let request = build_summarization_request(
+            chunk,
+            None,
+            summary.as_deref(),
+            None,
+            options.settings.reserve_tokens,
+        );
+        let slice = summary_call_with_retry(
+            bill,
+            attempt.semantic_compaction.as_ref(),
+            summary_headers.clone(),
+            model,
+            &attempt.session_id,
+            api_key.clone(),
+            max_tokens,
+            request,
+            None,
+            FAILURE,
+        )
+        .await?;
+        add_slice(&mut usage, &mut truncated, &slice);
+        summary = Some(slice.summary);
+    }
+    let slice = summary_call_with_retry(
+        bill,
+        attempt.semantic_compaction.as_ref(),
+        summary_headers,
+        model,
+        &attempt.session_id,
+        api_key,
+        max_tokens,
+        build_turn_prefix_request(last, summary.as_deref()),
+        None,
+        FAILURE,
+    )
+    .await?;
+    add_slice(&mut usage, &mut truncated, &slice);
+    Ok(Some(SummarySlice {
+        summary: slice.summary,
         usage,
         truncated,
     }))
@@ -676,94 +845,76 @@ async fn summarize_on_model(
                 truncated: false,
             });
         }
-        let mut halvings = 0;
-        let mut refused: Option<anyhow::Error> = None;
-        loop {
-            let outcome = match summarize_history_in_chunks(
-                attempt,
-                options,
-                bill,
-                model,
-                api_key.clone(),
-                summary_headers.clone(),
-                history_max_tokens,
-                halvings,
-            )
-            .await
-            {
-                Ok(Some(slice)) => Ok(slice),
-                Ok(None) => {
-                    // The window cannot be chunked any finer: the refusal stands.
-                    if let Some(error) = refused.take() {
-                        break Err(error);
-                    }
-                    let request = build_summarization_request(
-                        &attempt.history,
-                        options.custom_instructions,
-                        attempt.previous_summary.as_deref(),
-                        attempt.recent_state_anchor.as_deref(),
-                        options.settings.reserve_tokens,
-                    );
-                    summary_call_with_retry(
-                        bill,
-                        attempt.semantic_compaction.as_ref(),
-                        summary_headers.clone(),
-                        model,
-                        &attempt.session_id,
-                        api_key.clone(),
-                        history_max_tokens,
-                        request,
-                        options.summary_delta.clone(),
-                        "Summarization failed",
-                    )
-                    .await
-                }
-                Err(error) => Err(error),
-            };
-            match outcome {
-                Err(error)
-                    if halvings < OVERFLOW_RETRIES
-                        && pa_ai::utils::overflow::error_message_has_overflow(&format!(
-                            "{error:#}"
-                        )) =>
+        retry_overflow(model, |halvings| {
+            let api_key = api_key.clone();
+            let summary_headers = summary_headers.clone();
+            async move {
+                if let Some(slice) = summarize_history_in_chunks(
+                    attempt,
+                    options,
+                    bill,
+                    model,
+                    api_key.clone(),
+                    summary_headers.clone(),
+                    history_max_tokens,
+                    halvings,
+                )
+                .await?
                 {
-                    halvings += 1;
-                    tracing::warn!(
-                        model = %model.id,
-                        halvings,
-                        "the summarizer refused the history as too long ({error:#}); retrying in smaller chunks"
-                    );
-                    refused = Some(error);
+                    return Ok(Some(slice));
                 }
-                other => break other,
+                if halvings > 0 {
+                    return Ok(None);
+                }
+                let request = build_summarization_request(
+                    &attempt.history,
+                    options.custom_instructions,
+                    attempt.previous_summary.as_deref(),
+                    attempt.recent_state_anchor.as_deref(),
+                    options.settings.reserve_tokens,
+                );
+                summary_call_with_retry(
+                    bill,
+                    attempt.semantic_compaction.as_ref(),
+                    summary_headers,
+                    model,
+                    &attempt.session_id,
+                    api_key,
+                    history_max_tokens,
+                    request,
+                    options.summary_delta.clone(),
+                    "Summarization failed",
+                )
+                .await
+                .map(Some)
             }
-        }
+        })
+        .await
     };
     let turn_prefix_call = async {
         if !attempt.cut.is_split_turn || attempt.turn_prefix_messages.is_empty() {
             return Ok::<Option<SummarySlice>, anyhow::Error>(None);
         }
-        let request = build_turn_prefix_request(&attempt.turn_prefix_messages);
         // The turn-prefix call never streams live: the split join runs it
         // concurrently with the history call, and its chunks interleaved
         // into the live sink would land out of the final order (the
         // committed summary is history, split marker, prefix). The
         // completed prefix flushes through the sink after the join, so
         // the live block converges to the exact committed summary.
-        let slice = summary_call_with_retry(
-            bill,
-            attempt.semantic_compaction.as_ref(),
-            summary_headers.clone(),
-            model,
-            &attempt.session_id,
-            api_key.clone(),
-            turn_prefix_max_tokens,
-            request,
-            None,
-            "Turn prefix summarization failed",
-        )
-        .await?;
-        Ok(Some(slice))
+        retry_overflow(model, |halvings| {
+            summarize_turn_prefix(
+                attempt,
+                options,
+                bill,
+                model,
+                api_key.clone(),
+                summary_headers.clone(),
+                turn_prefix_max_tokens,
+                halvings,
+            )
+        })
+        .await
+        .map(Some)
     };
     let (history_slice, turn_prefix_slice) = tokio::join!(history_call, turn_prefix_call);
     finish_attempt(attempt, options, history_slice?, turn_prefix_slice?)
