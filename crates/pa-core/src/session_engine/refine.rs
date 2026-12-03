@@ -1413,6 +1413,10 @@ pub fn default_refiner_call(
                     api_key,
                     headers: headers.map(|headers| headers.into_iter().collect()),
                     session_id: Some(session_id),
+                    // Each review or refine prompt opens with a changing trigger line and is
+                    // sent about once, so a cache write buys no read (2026-12-03 audit: 321M
+                    // tokens written, 8M read): send it uncached, with no write surcharge.
+                    cache_retention: Some(pa_types::ai::CacheRetention::None),
                     // One-off prompts ride SSE: they keep the conversation id (cache key,
                     // opencode routing) but never take or replace the session's Codex
                     // WebSocket and its continuation.

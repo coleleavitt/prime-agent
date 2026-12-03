@@ -639,14 +639,15 @@ impl TurnRunner {
         // extractor fires at every settled turn. The engine-side
         // gate (`experimental.perTurnMemory`) + RAVO keep it cheap
         // by default; the marker on the session skips the next
-        // tick when no new user prose landed.
+        // tick when no new user prose landed. The count is user messages only:
+        // halving `message_count` also counted tool results, so the marker moved on
+        // every turn and the review never skipped (2026-12-03 token audit).
         let user_message_count = {
             let core = self.core.lock_or_recover();
             u32::try_from(
                 core.store
                     .as_ref()
-                    .map_or(0, crate::session_store::SessionFile::message_count)
-                    / 2,
+                    .map_or(0, crate::session_store::SessionFile::user_message_count),
             )
             .unwrap_or(u32::MAX)
         };

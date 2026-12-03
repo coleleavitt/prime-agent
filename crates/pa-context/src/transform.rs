@@ -174,6 +174,19 @@ fn scaled(window: usize, share: f64) -> usize {
     (window as f64 * share).max(0.0).round() as usize
 }
 
+/// The prompt a reply's usage measured. `total_tokens` is the reply's own
+/// request (input, cache and output); the four fields of a reply that spawned
+/// children also hold the children's tokens (`ChildUsageAttributed` folds them in),
+/// so they overstate the context by whatever the children spent. Without a
+/// total (older rows) the fields are the only measure.
+fn measured_prompt(usage: &pa_agent::types::Usage) -> u64 {
+    if usage.total_tokens > 0 {
+        usage.total_tokens.saturating_sub(usage.output)
+    } else {
+        usage.input + usage.cache_read + usage.cache_write
+    }
+}
+
 /// The request's token estimate: the last reply's measured prompt (input and
 /// cache tokens) plus the estimate of what came after it, else the estimate
 /// of everything. An unplaced history goes out raw, so the measured request
@@ -181,7 +194,7 @@ fn scaled(window: usize, share: f64) -> usize {
 fn usage(messages: &[AgentMessage], tokens: &[usize], placement: Placement) -> usize {
     let last = messages.iter().rposition(|message| {
         matches!(message, AgentMessage::Standard(Message::Assistant(assistant))
-            if assistant.usage.input + assistant.usage.cache_read + assistant.usage.cache_write > 0)
+            if measured_prompt(&assistant.usage) > 0)
     });
     let last = last.filter(|_| placement != Placement::Unplaced);
     match last {
@@ -189,8 +202,7 @@ fn usage(messages: &[AgentMessage], tokens: &[usize], placement: Placement) -> u
             let AgentMessage::Standard(Message::Assistant(assistant)) = &messages[index] else {
                 unreachable!("rposition matched an assistant message");
             };
-            let measured =
-                assistant.usage.input + assistant.usage.cache_read + assistant.usage.cache_write;
+            let measured = measured_prompt(&assistant.usage);
             usize::try_from(measured).unwrap_or(usize::MAX) + tokens[index..].iter().sum::<usize>()
         }
         None => tokens.iter().sum(),
@@ -766,4 +778,38 @@ pub(crate) fn transcript(
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod measured_prompt_tests {
+    use super::measured_prompt;
+
+    fn usage(
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        total: u64,
+    ) -> pa_agent::types::Usage {
+        pa_agent::types::Usage {
+            input,
+            output,
+            cache_read,
+            cache_write,
+            total_tokens: total,
+            ..pa_agent::types::Usage::zero()
+        }
+    }
+
+    #[test]
+    fn a_reply_without_a_total_is_measured_by_its_fields() {
+        assert_eq!(measured_prompt(&usage(10, 5, 100, 20, 0)), 130);
+    }
+
+    #[test]
+    fn the_total_excludes_the_children_folded_into_the_fields() {
+        // The fields hold 97.6M of children's cache reads; the total is the reply's own request.
+        let folded = usage(10, 5, 97_600_000, 20, 135);
+        assert_eq!(measured_prompt(&folded), 130);
+    }
 }

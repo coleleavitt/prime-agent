@@ -762,6 +762,25 @@ impl SessionFile {
         }
     }
 
+    /// Real user prompts in the file: `user` messages only, not the tool results
+    /// and assistant replies `message_count` also counts. The window's folded
+    /// prefix is included. The per-turn memory review compares it with its
+    /// marker to skip a turn that brought no new user prose.
+    #[must_use]
+    pub fn user_message_count(&self) -> usize {
+        let older = self.window.as_ref().map_or(0, |window| {
+            usize::try_from(window.older_path_stats.user_messages).unwrap_or(usize::MAX)
+        });
+        older
+            + self
+                .entries
+                .iter()
+                .filter(|entry| entry.type_ == "message")
+                .filter_map(|entry| entry.fields.get("message"))
+                .filter(|message| message_role(message) == Some("user"))
+                .count()
+    }
+
     /// The session's persisted tool calls on the ACTIVE BRANCH (gap-bridged,
     /// the same chain the usage accounting walks): `toolCall` blocks on
     /// assistant messages, the window's folded prefix included (the
