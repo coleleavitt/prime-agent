@@ -415,6 +415,8 @@ impl ContextSession {
                     window,
                     cold,
                     min_usage,
+                    now_ms: now,
+                    execute: transform::execute_share(),
                 },
             );
             if *state != before {
@@ -427,12 +429,6 @@ impl ContextSession {
         // changed message: each one is logged with what it dropped and how
         // full the window was.
         match report.held {
-            Some(Held::Flush) => tracing::debug!(
-                target: "pa_context",
-                session = %self.session_id,
-                usage = report.usage,
-                "ctx.flush held until the cache is cold or the context passes the execute share"
-            ),
             Some(Held::Pressure) => tracing::debug!(
                 target: "pa_context",
                 session = %self.session_id,

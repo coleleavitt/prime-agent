@@ -31,8 +31,9 @@ await ctx.status()                # usage, biggest outputs, queued drops
   (about 15k tokens at most; narrow the range if it is cut).
 - `await ctx.status() -> dict`: usage and window, biggest undropped outputs,
   queued drops, compartments, the historian's state, protected tags.
-- `await ctx.flush() -> dict`: apply queued drops on the next request (costs
-  one prompt-cache rebuild; use when usage is high).
+- `await ctx.flush() -> dict`: apply the queued drops on the next request,
+  paying one prompt-cache rebuild. Use it when usage is high and you want the
+  queued drops to land now instead of waiting for the cache to go cold.
 
 ## Habits
 

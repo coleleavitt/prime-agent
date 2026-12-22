@@ -116,6 +116,7 @@ document and leaves the file in place, unwritten from then on. Without a databas
 RLM children (`rlm_depth > 0`) run magic-context's subagent mode: tags, `ctx.reduce`, drops, the emergency drop
 and nudges, but no historian and so no folded history. `PRIME_AGENT_CONTEXT_MANAGER=0`
 turns the transform off; `PRIME_AGENT_CONTEXT_HISTORIAN=0` keeps tags and drops but runs no historian.
+`PRIME_AGENT_CONTEXT_EXECUTE_PCT=<percent>` overrides the execute share (default 65), clamped to leave headroom below the force band; the historian trigger and the drain-latch exit band follow it.
 
 ## Deferred
 

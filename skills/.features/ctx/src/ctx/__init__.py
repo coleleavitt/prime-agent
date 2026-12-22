@@ -60,6 +60,8 @@ async def status() -> dict[str, Any]:
 
 
 async def flush() -> dict[str, Any]:
-    """Apply queued drops on the next request (one prompt-cache rebuild)."""
+    """Apply the queued drops on the next request (one prompt-cache rebuild).
+    Use it when usage is high and you want the drops to land now instead of
+    waiting for the cache to go cold."""
     reply: dict[str, Any] = await host_request("ctx.flush", {})
     return dict(reply)

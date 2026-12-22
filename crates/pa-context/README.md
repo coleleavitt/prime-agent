@@ -44,7 +44,8 @@ the state). `pa-context` depends on `pa-memory` for the state document.
 ## Configuration
 
 `PRIME_AGENT_CONTEXT_MANAGER=0` turns the feature off; `PRIME_AGENT_CONTEXT_HISTORIAN=0` keeps tags and drops but
-runs no historian.
+runs no historian. `PRIME_AGENT_CONTEXT_EXECUTE_PCT=<percent>` overrides the execute share (default 65), clamped
+below the force band; the historian trigger and the drain-latch exit band follow it.
 
 ## Files owned
 

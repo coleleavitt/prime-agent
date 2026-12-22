@@ -106,8 +106,8 @@ pub(crate) fn status(session: &ContextSession) -> Value {
         })).collect::<Vec<_>>(),
         "protectedTags": report.newest_tags,
         "thresholds": {
-            "applyPercent": transform::EXECUTE * 100.0,
-            "historianPercent": transform::HISTORIAN_TRIGGER * 100.0,
+            "applyPercent": transform::execute_share() * 100.0,
+            "historianPercent": transform::historian_trigger() * 100.0,
             "emergencyPercent": transform::FORCE * 100.0,
         },
     })
@@ -221,7 +221,7 @@ pub(crate) fn expand(session: &ContextSession, data: &Value) -> anyhow::Result<V
     Ok(json!({ "text": text, "truncated": truncated }))
 }
 
-/// `ctx.flush`: let the next request apply queued work.
+/// `ctx.flush`: apply queued work on the next request (one cache rebuild).
 pub(crate) fn flush(session: &ContextSession) -> Value {
     let queued = session.update(|state| {
         let queued = state.queued.len();
@@ -235,8 +235,7 @@ pub(crate) fn flush(session: &ContextSession) -> Value {
     }
     json!({
         "queued": queued,
-        "appliesOn": "the next request when the queued drops free at least a fifth of the context; \
-                      otherwise once the cache goes cold or the context passes the execute share"
+        "appliesOn": "the next request (it costs one prompt-cache rebuild)"
     })
 }
 

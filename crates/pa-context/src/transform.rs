@@ -10,11 +10,34 @@ use pa_agent::types::{AgentMessage, Message};
 
 use crate::message::{self, Kind};
 use crate::render;
-use crate::state::{ContextState, Frozen};
+use crate::state::{ContextState, Frozen, Latch};
 
-/// Usage at or above which queued work applies (magic-context's execute
-/// threshold).
+/// The default usage share at or above which queued work applies
+/// (magic-context's execute threshold); [`EXECUTE_PCT_ENV`] overrides it.
 pub(crate) const EXECUTE: f64 = 0.65;
+/// The historian folds this far below the execute share, so a fold is ready
+/// just before queued work would apply (magic-context's proactive offset).
+const PROACTIVE_HISTORIAN_OFFSET: f64 = 0.02;
+/// Overrides the execute share with a percent such as `70`, clamped to keep
+/// headroom below [`FORCE`].
+pub(crate) const EXECUTE_PCT_ENV: &str = "PRIME_AGENT_CONTEXT_EXECUTE_PCT";
+
+/// The effective execute share: [`EXECUTE_PCT_ENV`] (clamped) or [`EXECUTE`].
+pub(crate) fn execute_share() -> f64 {
+    std::env::var(EXECUTE_PCT_ENV)
+        .ok()
+        // pa: allow-rule pa-float-parse-js-parity -- fork-only env knob, no TS predecessor to match
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|percent| percent.is_finite() && *percent > 0.0)
+        .map_or(EXECUTE, |percent| {
+            (percent / 100.0).clamp(0.30, FORCE - 0.05)
+        })
+}
+
+/// The share at or above which the historian folds older history.
+pub(crate) fn historian_trigger() -> f64 {
+    (execute_share() - PROACTIVE_HISTORIAN_OFFSET).max(0.0)
+}
 /// Usage at or above which the emergency drop runs.
 pub(crate) const FORCE: f64 = 0.85;
 /// The usage the emergency drop aims below.
@@ -36,12 +59,14 @@ const PRESSURE_TARGET: f64 = 0.5;
 /// conversation grows on a warm cache until a historian fold pays, the cache
 /// goes cold, or the emergency drop.
 const PRESSURE_MIN_SHARE: f64 = 0.1;
-/// The share of the context an explicit `ctx.flush`'s queued drops must free
-/// before it rewrites a warm cache.
-const FLUSH_MIN_SHARE: f64 = 0.2;
-/// Usage at or above which the historian folds older history (execute
-/// minus 2 points, so a fold is ready when queued work applies).
-pub(crate) const HISTORIAN_TRIGGER: f64 = 0.63;
+/// How far below [`EXECUTE`] usage must fall to clear the drain latch
+/// (magic-context's `EMERGENCY_DRAIN_EXIT_MARGIN`).
+const DRAIN_EXIT_MARGIN: f64 = 0.10;
+/// After a drain frees nothing, the latch's bypass is suppressed this long,
+/// so a drain that cannot free anything does not rewrite the cache each pass.
+const DRAIN_FAILURE_BACKOFF_MS: u64 = 60_000;
+/// The longest the drain latch stays armed without re-crossing the force band.
+const DRAIN_MAX_LATCH_MS: u64 = 30 * 60 * 1_000;
 /// The share of the window the rendered history may take.
 const HISTORY_BUDGET: f64 = 0.15;
 /// The share of the history budget fresh compartments may take before a
@@ -68,6 +93,10 @@ pub(crate) struct Inputs {
     /// just refused as too long (0 otherwise). The estimate can sit far
     /// under it when the window was wrong; the refusal is a measurement.
     pub(crate) min_usage: usize,
+    /// Wall-clock Unix ms for this pass, for the drain latch's hysteresis.
+    pub(crate) now_ms: u64,
+    /// The effective execute share for this pass ([`execute_share`]).
+    pub(crate) execute: f64,
 }
 
 /// One undropped tool output, for nudges and `ctx.status`.
@@ -131,9 +160,6 @@ pub(crate) struct Report {
 /// Why a request kept a warm cache instead of rewriting it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Held {
-    /// `ctx.flush` was asked for, but its queued drops free too little of
-    /// the context ([`FLUSH_MIN_SHARE`]).
-    Flush,
     /// Usage passed [`EXECUTE`], but the rewrite would free less than
     /// [`PRESSURE_MIN_SHARE`] of the window.
     Pressure,
@@ -344,11 +370,53 @@ fn place_history(
     }
 }
 
+/// The usage share at or below which the drain latch clears.
+fn drain_exit(execute: f64) -> f64 {
+    (execute - DRAIN_EXIT_MARGIN).max(0.0)
+}
+
+/// Advance the drain latch from this pass's usage share and the clock
+/// (magic-context's `advance_drain_latch`): it arms at [`FORCE`], holds while
+/// usage stays in the band above [`drain_exit`], and clears below that band
+/// or after [`DRAIN_MAX_LATCH_MS`].
+fn advance_latch(latch: Latch, share: f64, execute: f64, now_ms: u64) -> Latch {
+    if share >= FORCE {
+        return Latch {
+            active_since_ms: latch.active_since_ms.or(Some(now_ms)),
+            ..latch
+        };
+    }
+    let Some(since) = latch.active_since_ms else {
+        return latch;
+    };
+    let expired = now_ms.saturating_sub(since) > DRAIN_MAX_LATCH_MS;
+    if share < drain_exit(execute) || expired {
+        Latch {
+            active_since_ms: None,
+            ..latch
+        }
+    } else {
+        latch
+    }
+}
+
+/// Whether an active latch may drain a warm cache below [`EXECUTE`]
+/// (magic-context's `drain_bypass_allowed`): active, and not inside the
+/// backoff after a drain that freed nothing.
+fn drain_bypass(latch: Latch, now_ms: u64) -> bool {
+    latch.active_since_ms.is_some()
+        && !(latch.failure_at_ms > 0
+            && now_ms.saturating_sub(latch.failure_at_ms) < DRAIN_FAILURE_BACKOFF_MS)
+}
+
 /// This request's rewrite of the state: queued work lands when the request
-/// is permitted (a cold cache, a paying `ctx.flush`, usage at [`EXECUTE`]),
-/// the emergency drop runs at [`FORCE`], and a warm-cache pressure rewrite
-/// drops deep enough to leave headroom; one that pressure alone permitted
-/// and that frees under [`PRESSURE_MIN_SHARE`] is undone to keep the cache.
+/// is permitted (a cold cache, a `ctx.flush`, usage at [`EXECUTE`], or an
+/// active drain latch), the emergency drop runs at [`FORCE`], and a
+/// warm-cache pressure rewrite drops deep enough to leave headroom; one that
+/// pressure alone permitted and that frees under [`PRESSURE_MIN_SHARE`] is
+/// undone to keep the cache. Once usage crosses [`FORCE`] the drain latch
+/// keeps the drain running through the high-usage band (down to a margin
+/// below [`EXECUTE`]) instead of flapping a rewrite each turn near it.
 /// Returns the applied history's range.
 #[expect(
     clippy::too_many_arguments,
@@ -365,10 +433,17 @@ fn rewrite(
     flush: bool,
 ) -> Option<(usize, usize)> {
     let share = report.share();
-    report.permitted = inputs.cold || flush || share >= EXECUTE;
-    // A rewrite only pressure permits must pay for the warm cache it costs.
+    // The drain latch arms at the force band and keeps the drain running
+    // through the high-usage band, so it drains in one stretch instead of
+    // flapping a cache rewrite each turn near the threshold.
+    state.latch = advance_latch(state.latch, share, inputs.execute, inputs.now_ms);
+    let bypass = drain_bypass(state.latch, inputs.now_ms);
+    report.permitted = inputs.cold || flush || share >= inputs.execute || bypass;
+    // A rewrite only pressure permits must pay for the warm cache it costs,
+    // unless the latch is draining the high-usage band.
     let unrewritten =
-        (!inputs.cold && !flush && (EXECUTE..FORCE).contains(&share)).then(|| state.clone());
+        (!inputs.cold && !flush && !bypass && (inputs.execute..FORCE).contains(&share))
+            .then(|| state.clone());
     if report.permitted {
         apply_queued(messages, tokens, tags, state, report);
     }
@@ -380,8 +455,8 @@ fn rewrite(
     }
     // A rewrite that pressure forced on a warm cache goes deep enough to
     // leave headroom (a cold cache rewrites for free, so it drops nothing
-    // extra).
-    if report.permitted && !inputs.cold && share >= EXECUTE {
+    // extra); a latch bypass drains the band below the execute share too.
+    if report.permitted && !inputs.cold && (share >= inputs.execute || bypass) {
         let dropped = drop_oldest(messages, tokens, tags, cut, state, report, PRESSURE_TARGET);
         report.pressure_dropped = dropped;
     }
@@ -397,6 +472,16 @@ fn rewrite(
         report.superseded.clear();
         report.pressure_dropped.clear();
         report.freed_tokens = 0;
+    }
+    // A latched drain that could free nothing this pass backs off, so it does
+    // not keep rewriting a warm cache for no gain.
+    if state.latch.active_since_ms.is_some() {
+        state.latch.failure_at_ms =
+            if report.emergency_dropped.is_empty() && report.pressure_dropped.is_empty() {
+                inputs.now_ms
+            } else {
+                0
+            };
     }
     cut
 }
@@ -483,25 +568,6 @@ fn apply_queued(
         .sum::<usize>();
     state.applied = state.compartments.len();
     state.flush_requested = false;
-}
-
-/// Whether an explicit `ctx.flush` pays for a warm cache's rewrite: its
-/// queued drops free at least [`FLUSH_MIN_SHARE`] of the context. A subagent
-/// flushing a few outputs at 20% full otherwise rewrote a 200-300k-token
-/// cache for a few thousand tokens (2026-11-20 logs). A held-back flush stays
-/// requested and applies once the cache is cold or pressure permits.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "token counts fit an f64 exactly"
-)]
-fn flush_pays(tags: &[Option<u32>], tokens: &[usize], state: &ContextState, usage: usize) -> bool {
-    let queued: usize = tags
-        .iter()
-        .zip(tokens)
-        .filter(|(tag, _)| tag.is_some_and(|tag| state.queued.contains(&tag)))
-        .map(|(_, tokens)| *tokens)
-        .sum();
-    queued as f64 >= usage as f64 * FLUSH_MIN_SHARE
 }
 
 /// Drop the oldest tool outputs outside the history and the protected tail
@@ -610,10 +676,7 @@ pub(crate) fn run(
     };
     let share = report.share();
     let before = sent(state);
-    let flush = state.flush_requested && flush_pays(&tags, &tokens, state, report.usage);
-    if state.flush_requested && !flush && !inputs.cold && share < EXECUTE {
-        report.held = Some(Held::Flush);
-    }
+    let flush = state.flush_requested;
     let cut = rewrite(
         messages,
         &tokens,
@@ -677,7 +740,7 @@ pub(crate) fn run(
     newest.sort_unstable();
     report.newest_tags = newest.into_iter().rev().take(3).collect();
 
-    if share >= HISTORIAN_TRIGGER {
+    if share >= inputs.execute - PROACTIVE_HISTORIAN_OFFSET {
         report.job = job(messages, &keys, &tags, &tokens, state, inputs, share);
     }
     report.changed = before != sent(state);
@@ -719,7 +782,7 @@ fn job(
     };
     let start = (after..messages.len()).find(|&index| is_boundary(index))?;
 
-    let usable = inputs.window as f64 * EXECUTE;
+    let usable = inputs.window as f64 * inputs.execute;
     let floor = (usable * 0.08).round().clamp(2_000.0, 12_000.0);
     let ceiling = 96_000_f64.min(usable * 0.4).max(floor);
     let tail_target = (usable * 0.3 * (1.0 - share).max(0.0))
@@ -866,6 +929,8 @@ mod rewrite_tests {
             window: 100_000,
             cold: false,
             min_usage: 0,
+            now_ms: 0,
+            execute: EXECUTE,
         };
         let mut report = Report {
             usage: 70_000,
@@ -892,5 +957,35 @@ mod rewrite_tests {
             report.pressure_dropped
         );
         assert_eq!(state.dropped.len(), 2);
+    }
+
+    #[test]
+    fn the_drain_latch_arms_holds_and_clears_with_hysteresis() {
+        let now = 1_000_000;
+        // It arms at the force band.
+        let armed = advance_latch(Latch::default(), FORCE, EXECUTE, now);
+        assert_eq!(armed.active_since_ms, Some(now));
+        // It holds through the band above the exit share, and bypass is live.
+        let held = advance_latch(
+            armed,
+            f64::midpoint(drain_exit(EXECUTE), FORCE),
+            EXECUTE,
+            now + 1_000,
+        );
+        assert_eq!(held.active_since_ms, armed.active_since_ms);
+        assert!(drain_bypass(held, now + 1_000));
+        // It clears once usage falls below the exit share.
+        let cleared = advance_latch(held, drain_exit(EXECUTE) - 0.01, EXECUTE, now + 2_000);
+        assert!(cleared.active_since_ms.is_none());
+        // It clears on expiry even while usage is still in the band.
+        let expired = advance_latch(armed, EXECUTE, EXECUTE, now + DRAIN_MAX_LATCH_MS + 1);
+        assert!(expired.active_since_ms.is_none());
+        // A drain that froze nothing suppresses bypass for the backoff.
+        let failing = Latch {
+            active_since_ms: Some(now),
+            failure_at_ms: now + 10,
+        };
+        assert!(!drain_bypass(failing, now + 20));
+        assert!(drain_bypass(failing, now + 10 + DRAIN_FAILURE_BACKOFF_MS));
     }
 }
