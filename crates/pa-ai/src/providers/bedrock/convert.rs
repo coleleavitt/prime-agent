@@ -58,8 +58,8 @@ pub fn supports_adaptive_thinking(model_id: &str, model_name: Option<&str>) -> b
         })
 }
 
-/// Fable/Mythos models — and Claude Opus 5.5 — think every turn and reject sampling params with a
-/// 400.
+/// Fable/Mythos models — and Claude Opus 5.5, Opus 5.6 and Sonnet 5.6 — think every turn and
+/// reject sampling params with a 400.
 pub fn supports_always_on_adaptive_thinking(model_id: &str, model_name: Option<&str>) -> bool {
     get_model_match_candidates(model_id, model_name)
         .iter()
@@ -69,6 +69,10 @@ pub fn supports_always_on_adaptive_thinking(model_id: &str, model_name: Option<&
                 || s.contains("mythos-preview")
                 || s.contains("opus-5-5")
                 || s.contains("opus-5.5")
+                || s.contains("opus-5-6")
+                || s.contains("opus-5.6")
+                || s.contains("sonnet-5-6")
+                || s.contains("sonnet-5.6")
         })
 }
 
@@ -110,7 +114,7 @@ pub fn supports_prompt_caching(model: &Model) -> bool {
 /// (`-20250929`), or a parenthesised qualifier (`Claude Fable 5.1 (Global)`).
 static CACHEABLE_CURRENT_RELEASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?:^|[./-])claude-(?:opus-5(?:-5)?|sonnet-5|(?:fable|mythos)-5(?:-1)?|mythos-preview)(?:$|-(?:v\d+|20\d{6})(?:-|$)|-\()",
+        r"(?:^|[./-])claude-(?:opus-5(?:-[56])?|sonnet-5(?:-6)?|(?:fable|mythos)-5(?:-1)?|mythos-preview)(?:$|-(?:v\d+|20\d{6})(?:-|$)|-\()",
     )
     .expect("the cacheable-release pattern compiles")
 });
