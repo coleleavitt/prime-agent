@@ -280,6 +280,12 @@ pub trait IpythonKernelProvisioner: Send + Sync {
     fn log_session_id(&self) -> String {
         String::new()
     }
+
+    /// The session's private tasks directory, where an oversized cell output
+    /// is saved in full; `None` saves nothing and only truncates.
+    fn tasks_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// The one-time notice on the first cell after the kernel died on its own
@@ -287,7 +293,7 @@ pub trait IpythonKernelProvisioner: Send + Sync {
 #[must_use]
 pub fn kernel_crash_recovery_notice(exit: &crate::kernel::shared::KernelUnexpectedExit) -> String {
     format!(
-        "<ipython_kernel_reset>\nThe Python kernel was restarted after it exited unexpectedly ({}) at {}; variables were revived from the last snapshot, but imports, live handles, open resources, and background tasks from before are gone.\n</ipython_kernel_reset>",
+        "<ipython_kernel_reset>\nThe Python kernel was restarted after it exited unexpectedly ({}) at {}; variables and imports were revived from the last state snapshot (the restore notice lists them), but live handles, background tasks, open resources, and changes made after that snapshot are gone.\n</ipython_kernel_reset>",
         exit.cause(),
         crate::session::manager::format_iso(i64::try_from(exit.at_ms).unwrap_or(i64::MAX)),
     )
@@ -341,7 +347,7 @@ pub fn resolve_cell_auto_background_ms(raw: Option<&str>) -> Option<u64> {
 pub fn cell_timeout_notice(timeout_ms: u64, kernel_killed: bool) -> String {
     let seconds = timeout_ms.div_ceil(1_000);
     let outcome = if kernel_killed {
-        "The kernel did not stop after the interrupt, so it was killed. A fresh kernel starts on the next call: variables come back from the last snapshot, but imports, live handles, async tasks, and open resources from before are gone; recreate them before using them."
+        "The kernel did not stop after the interrupt, so it was killed. A fresh kernel starts on the next call: variables and imports come back from the last state snapshot (the restore notice lists them), but live handles, async tasks, open resources, and changes made after that snapshot do not; recreate them before using them."
     } else {
         "The kernel stopped the cell; its state is preserved."
     };
@@ -354,11 +360,11 @@ pub fn cell_timeout_notice(timeout_ms: u64, kernel_killed: bool) -> String {
 /// was killed so later calls do not find it busy.
 #[must_use]
 pub fn unresponsive_kernel_killed_notice() -> &'static str {
-    "<ipython_kernel_reset>\nThe cancelled cell did not stop after the interrupt, so the Python kernel was killed. A fresh kernel starts on the next call: variables come back from the last snapshot, but imports, live handles, async tasks, and open resources from before are gone; recreate them before using them.\n</ipython_kernel_reset>"
+    "<ipython_kernel_reset>\nThe cancelled cell did not stop after the interrupt, so the Python kernel was killed. A fresh kernel starts on the next call: variables and imports come back from the last state snapshot (the restore notice lists them), but live handles, async tasks, open resources, and changes made after that snapshot do not; recreate them before using them.\n</ipython_kernel_reset>"
 }
 
 pub fn kernel_restart_notice() -> &'static str {
-    "<ipython_kernel_reset>\nThe Python kernel was restarted after a previous interrupted cell kept running. Imports, live handles, async tasks, and open resources from before the restart are gone; recreate them before using them.\n</ipython_kernel_reset>"
+    "<ipython_kernel_reset>\nThe Python kernel was restarted after a previous interrupted cell kept running. Variables and imports come back from the last state snapshot (the restore report names them), but live handles, async tasks, open resources, and changes made after that snapshot do not; recreate them before using them.\n</ipython_kernel_reset>"
 }
 
 /// The restart notice plus what the restart did to the variables. `restore` is the
@@ -563,7 +569,7 @@ fn timeout_arg_ms(params: &serde_json::Value) -> Option<u64> {
 }
 
 pub fn ipython_tool_description() -> &'static str {
-    "Execute Python code in a persistent Python REPL. Top-level `await` is supported. Variables, imports, and loaded data persist across calls, and are revived on a best-effort basis when a session is resumed (objects that cannot be serialized are dropped and reported). Run shell commands with `bash('cmd')` / `await bash('cmd')`. Project imports, tests, scripts, CLIs, and dependency checks should run through the target project's own environment."
+    "Execute Python code in a persistent Python REPL. Top-level `await` is supported. Variables, imports, and loaded data persist across calls, and are revived from a state snapshot on a best-effort basis when the kernel restarts or a session is resumed; open handles, sockets, running tasks, and other objects that cannot be serialized are dropped, and the restore notice lists them. Run shell commands with `bash('cmd')` / `await bash('cmd')`. Project imports, tests, scripts, CLIs, and dependency checks should run through the target project's own environment."
 }
 
 #[tracing::instrument(
@@ -647,7 +653,10 @@ pub async fn execute_ipython(
     if kill_unresponsive {
         options.provisioner.kill().await;
     }
-    let mut text = format_execute_text(&r, r.background_output.as_deref(), kernel_restarted);
+    let mut text = cap_output_text(
+        format_execute_text(&r, r.background_output.as_deref(), kernel_restarted),
+        options.provisioner.tasks_dir().as_deref(),
+    );
     let escalation_notice = if r.timed_out {
         options
             .cell_timeout_ms
@@ -806,6 +815,52 @@ pub async fn execute_ipython(
         host_facts,
         terminate: r.ended_turn.then_some(true),
     })
+}
+
+/// The longest cell output sent to the model; the rest is saved to a file.
+const PYTHON_REPL_OUTPUT_MAX_CHARS: usize = 32_000;
+
+/// Keeps the head and tail of an oversized cell output and saves the whole
+/// text in the session's tasks directory, so the model can read it on demand
+/// and it goes away with the session.
+fn cap_output_text(text: String, tasks_dir: Option<&std::path::Path>) -> String {
+    let total = text.chars().count();
+    if total <= PYTHON_REPL_OUTPUT_MAX_CHARS {
+        return text;
+    }
+    let keep = PYTHON_REPL_OUTPUT_MAX_CHARS / 2;
+    let head_end = text.char_indices().nth(keep).map_or(text.len(), |(i, _)| i);
+    let tail_start = text
+        .char_indices()
+        .nth(total - keep)
+        .map_or(text.len(), |(i, _)| i);
+    let saved = tasks_dir.and_then(|dir| {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let path = dir.join(format!("python-output-{millis}.txt"));
+        match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, &text)) {
+            Ok(()) => Some(path),
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "python output not saved");
+                None
+            }
+        }
+    });
+    let dropped = total - 2 * keep;
+    let mut out = String::with_capacity(PYTHON_REPL_OUTPUT_MAX_CHARS + 200);
+    out.push_str(&text[..head_end]);
+    if let Some(path) = saved {
+        let _ = write!(
+            out,
+            "\n[... {dropped} chars truncated; full output at {}]\n",
+            path.display()
+        );
+    } else {
+        let _ = write!(out, "\n[... {dropped} chars truncated]\n");
+    }
+    out.push_str(&text[tail_start..]);
+    out
 }
 
 /// Files of a cell's bash diffs shown with their rows (Claude Code's
@@ -1015,5 +1070,58 @@ fn keep_project_accessed_paths(details: &mut serde_json::Value, roots: &[std::pa
         object.remove("accessedPaths");
     } else {
         object.insert("accessedPaths".to_string(), serde_json::Value::Array(kept));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PYTHON_REPL_OUTPUT_MAX_CHARS, cap_output_text};
+
+    #[test]
+    fn short_output_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "hello\nworld".to_string();
+        assert_eq!(cap_output_text(text.clone(), Some(dir.path())), text);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    fn long_text() -> String {
+        format!(
+            "HEAD{}é{}TAIL",
+            "a".repeat(PYTHON_REPL_OUTPUT_MAX_CHARS),
+            "ü".repeat(PYTHON_REPL_OUTPUT_MAX_CHARS)
+        )
+    }
+
+    #[test]
+    fn without_a_tasks_dir_long_output_is_only_truncated() {
+        let capped = cap_output_text(long_text(), None);
+        assert!(capped.starts_with("HEAD") && capped.ends_with("TAIL"));
+        assert!(capped.contains("chars truncated]"));
+    }
+
+    #[test]
+    fn long_output_keeps_head_and_tail_and_spills() {
+        let tasks = tempfile::tempdir().unwrap();
+        let dir = tasks.path().join("tasks");
+        let text = long_text();
+        let capped = cap_output_text(text.clone(), Some(&dir));
+        assert!(capped.chars().count() < PYTHON_REPL_OUTPUT_MAX_CHARS + 300);
+        assert!(capped.starts_with("HEAD"));
+        assert!(capped.ends_with("TAIL"));
+        assert!(capped.contains("chars truncated; full output at"));
+        let spilled: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(spilled.len(), 1);
+        assert!(
+            spilled[0]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("python-output-")
+        );
+        assert_eq!(std::fs::read_to_string(&spilled[0]).unwrap(), text);
     }
 }

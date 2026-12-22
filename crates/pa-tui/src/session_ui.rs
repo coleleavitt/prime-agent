@@ -268,6 +268,8 @@ pub(crate) struct SessionUi {
     /// edited is never delivered mid-edit.
     queue_hold: Option<(String, String)>,
     context: Option<crate::chrome::ContextUsage>,
+    /// Tokens pa-context has queued to drop (its `queuedTokens` status).
+    context_queued: u64,
     /// Monotonic id of the latest issued `get_session_stats` read; an older read's reply must
     /// not overwrite a newer tray value.
     stats_epoch: u64,

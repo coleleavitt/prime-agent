@@ -405,12 +405,7 @@ fn commit(inputs: &CommitInputs) -> Result<CommitOutcome, String> {
         ..
     } = inputs;
     let dir = stores.dir(inputs.scope).clone();
-    let guard = match inputs.scope {
-        HarnessScope::Global => {
-            Some(pa_ledger::acquire_harness_state_lock(&dir).map_err(|error| error.to_string())?)
-        }
-        HarnessScope::Local => None,
-    };
+    let guard = pa_ledger::acquire_harness_state_lock(&dir).map_err(|error| error.to_string())?;
     let mut current = load_harness_state(&dir, inputs.scope);
     let stored = normalize_assisted_ravo_state(current.extensions.get(RAVO_KEY));
     let baseline = canonical_json(
@@ -585,9 +580,7 @@ fn commit(inputs: &CommitInputs) -> Result<CommitOutcome, String> {
     set_stored_ravo_state(&mut current, &next);
     // A lock reclaimed mid-commit is another writer's now: never save over
     // its read-modify-write.
-    if let Some(guard) = &guard {
-        guard.ensure_owned().map_err(|error| error.to_string())?;
-    }
+    guard.ensure_owned().map_err(|error| error.to_string())?;
     save_harness_state(&dir, &current).map_err(|error| error.to_string())?;
     Ok(CommitOutcome::Applied(result.applied_edits.len()))
 }

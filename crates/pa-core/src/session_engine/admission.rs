@@ -546,12 +546,32 @@ impl AgentSession {
         &self,
         caller: &'static str,
     ) -> Vec<pa_agent::types::AgentMessage> {
-        let rows: Vec<pa_types::session::CustomMessage> = self
+        let mut rows: Vec<pa_types::session::CustomMessage> = self
             .pending_next_turn_rows
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain(..)
             .collect();
+        // Only the newest restore outcome is still true: a row queued outside `park_notice`
+        // (a plan-mode restart, a mailbox merged on adoption) must not ride along a second copy.
+        let restore_rows = rows
+            .iter()
+            .filter(|row| {
+                row.custom_type == super::state_restore_notice::IPYTHON_STATE_RESTORED_CUSTOM_TYPE
+            })
+            .count();
+        if restore_rows > 1 {
+            let mut skip = restore_rows - 1;
+            rows.retain(|row| {
+                let older_restore = skip > 0
+                    && row.custom_type
+                        == super::state_restore_notice::IPYTHON_STATE_RESTORED_CUSTOM_TYPE;
+                if older_restore {
+                    skip -= 1;
+                }
+                !older_restore
+            });
+        }
         if !rows.is_empty() {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

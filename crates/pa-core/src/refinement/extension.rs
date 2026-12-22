@@ -22,11 +22,15 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use serde_json::{Value, json};
 
-use super::REFINEMENT_KINDS;
 use super::planner::{RefinementEdit, RefinementProposal};
+use super::{HarnessScope, REFINEMENT_KINDS};
 
 /// The metadata key an extension edit carries its kind under.
 pub const EXTENSION_KIND_KEY: &str = "extensionKind";
+
+/// The metadata key an extension edit carries its planning-time
+/// [`ExtensionTarget`] under.
+pub const EXTENSION_TARGET_KEY: &str = "extensionTarget";
 
 /// The refinement result key the extension edits' outcomes ride under.
 pub const EXTENSION_EDITS_KEY: &str = "extensionEdits";
@@ -40,6 +44,40 @@ pub struct ExtensionEdit {
     /// The edit's payload (for a rule: one rule YAML document).
     pub content: String,
     pub reason: Option<String>,
+    /// What the edit's name resolved to when the refinement was planned;
+    /// `None` for an edit that was never validated at planning.
+    pub planned_target: Option<ExtensionTarget>,
+}
+
+/// What an extension edit's name resolves to in its extension's catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtensionTarget {
+    /// Nothing has the name: the edit creates it.
+    New,
+    /// One the extension wrote and may change directly.
+    Owned,
+    /// One someone else wrote (the user, a project): changed only through
+    /// a proposal the user reviews, or not at all.
+    Foreign,
+}
+
+impl ExtensionTarget {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Owned => "owned",
+            Self::Foreign => "foreign",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "new" => Some(Self::New),
+            "owned" => Some(Self::Owned),
+            "foreign" => Some(Self::Foreign),
+            _ => None,
+        }
+    }
 }
 
 /// Where a refinement runs.
@@ -51,6 +89,9 @@ pub struct ExtensionContext {
     pub agent_dir: Option<PathBuf>,
     /// The id the refinement is recorded under.
     pub proposal_id: String,
+    /// The store the refinement writes. A kind stored for every session
+    /// refuses a local refinement.
+    pub scope: HarnessScope,
 }
 
 /// An edit kind a feature owns.
@@ -84,12 +125,19 @@ pub trait RefinementExtension: Send + Sync {
     }
 
     /// The deterministic gate: `Err` (the reason) refuses the edit before
-    /// any gate or model judges it. Must not write anything.
+    /// any gate or model judges it; `Ok` says what the edit's name resolves
+    /// to now. It runs at planning and again at the commit, where a name
+    /// that was [`ExtensionTarget::New`] at planning and is
+    /// [`ExtensionTarget::Foreign`] now is refused. Must not write anything.
     ///
     /// # Errors
     ///
     /// Why the edit is refused.
-    fn validate(&self, edit: &ExtensionEdit, context: &ExtensionContext) -> Result<(), String>;
+    fn validate(
+        &self,
+        edit: &ExtensionEdit,
+        context: &ExtensionContext,
+    ) -> Result<ExtensionTarget, String>;
 
     /// Store an admitted edit; `Ok` says where.
     ///
@@ -149,6 +197,12 @@ pub fn extension_edit(edit: &RefinementEdit) -> Option<ExtensionEdit> {
         title: edit.title.clone(),
         content: edit.content.clone().unwrap_or_default(),
         reason: edit.reason.clone(),
+        planned_target: edit
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get(EXTENSION_TARGET_KEY))
+            .and_then(Value::as_str)
+            .and_then(ExtensionTarget::parse),
     })
 }
 
@@ -286,7 +340,8 @@ pub fn review_guidance() -> Option<String> {
         return None;
     }
     Some(format!(
-        "<extension_kinds>\n/refine can also write these kinds; evidence for one is a reason to refine:\n{}\n</extension_kinds>",
+        "<extension_kinds>\n/refine can also write these kinds. Each is stored for every session, so a local refine \
+         refuses it. The trajectory evidence each kind is made from:\n{}\n</extension_kinds>",
         hints.join("\n")
     ))
 }
@@ -314,22 +369,26 @@ pub fn judge_guidance() -> Option<String> {
 
 /// Run each extension edit of `proposal` through its extension's
 /// validation; refused edits (and edits of an unregistered kind) are
-/// removed from the proposal. Returns the refusals as result records.
+/// removed from the proposal, and each kept edit records what its name
+/// resolved to (the commit checks it again). Returns the refusals as
+/// result records.
 pub fn validate_extension_edits(
     proposal: &mut RefinementProposal,
     context: &ExtensionContext,
 ) -> Vec<Value> {
     let mut refused = Vec::new();
-    proposal.edits.retain(|edit| {
+    proposal.edits.retain_mut(|edit| {
         let Some(extension_edit) = extension_edit(edit) else {
             return true;
         };
-        let verdict = match find(&extension_edit.kind) {
-            Some(extension) => extension.validate(&extension_edit, context),
-            None => Err(format!("no extension owns kind `{}`", extension_edit.kind)),
-        };
-        match verdict {
-            Ok(()) => true,
+        match validate_one(&extension_edit, context) {
+            Ok((_, target)) => {
+                edit.metadata.get_or_insert_default().insert(
+                    EXTENSION_TARGET_KEY.to_string(),
+                    Value::String(target.as_str().to_string()),
+                );
+                true
+            }
             Err(reason) => {
                 refused.push(record(&extension_edit, false, None, Some(&reason)));
                 false
@@ -337,6 +396,30 @@ pub fn validate_extension_edits(
         }
     });
     refused
+}
+
+/// `edit` through its extension's validation, and, for an edit validated at
+/// planning, the check that a name free then was not taken by someone
+/// else's definition since (a concurrent refinement's own creation is
+/// updated instead).
+fn validate_one(
+    edit: &ExtensionEdit,
+    context: &ExtensionContext,
+) -> Result<(Arc<dyn RefinementExtension>, ExtensionTarget), String> {
+    let Some(extension) = find(&edit.kind) else {
+        return Err(format!("no extension owns kind `{}`", edit.kind));
+    };
+    let target = extension.validate(edit, context)?;
+    match (edit.planned_target, target) {
+        (Some(ExtensionTarget::New), ExtensionTarget::Foreign) => Err(format!(
+            "`{}` was created by someone else while this refinement was planned; it is left unchanged",
+            edit.id.as_deref().unwrap_or_default()
+        )),
+        (
+            Some(ExtensionTarget::New | ExtensionTarget::Owned | ExtensionTarget::Foreign) | None,
+            ExtensionTarget::New | ExtensionTarget::Owned | ExtensionTarget::Foreign,
+        ) => Ok((extension, target)),
+    }
 }
 
 /// Remove and return the extension edits of `proposal`.
@@ -348,20 +431,16 @@ pub fn take_extension_edits(proposal: &mut RefinementProposal) -> Vec<Refinement
     extension
 }
 
-/// Store each admitted extension edit through its extension; returns the
-/// outcome records.
+/// Store each admitted extension edit through its extension, validated
+/// again against the catalog as it is now; returns the outcome records.
 #[must_use]
 pub fn apply_extension_edits(edits: &[RefinementEdit], context: &ExtensionContext) -> Vec<Value> {
     edits
         .iter()
         .filter_map(extension_edit)
         .map(|edit| {
-            let outcome = match find(&edit.kind) {
-                Some(extension) => extension
-                    .validate(&edit, context)
-                    .and_then(|()| extension.apply(&edit, context)),
-                None => Err(format!("no extension owns kind `{}`", edit.kind)),
-            };
+            let outcome = validate_one(&edit, context)
+                .and_then(|(extension, _)| extension.apply(&edit, context));
             match outcome {
                 Ok(location) => record(&edit, true, Some(&location), None),
                 Err(error) => record(&edit, false, None, Some(&error)),
@@ -466,8 +545,8 @@ mod tests {
             &self,
             _edit: &ExtensionEdit,
             _context: &ExtensionContext,
-        ) -> Result<(), String> {
-            Ok(())
+        ) -> Result<ExtensionTarget, String> {
+            Ok(ExtensionTarget::New)
         }
 
         fn apply(
@@ -487,6 +566,7 @@ mod tests {
             title: None,
             content: String::new(),
             reason: None,
+            planned_target: None,
         };
         let mut extensions = serde_json::Map::new();
         record_extension_edits(
@@ -530,8 +610,8 @@ mod tests {
             &self,
             _edit: &ExtensionEdit,
             _context: &ExtensionContext,
-        ) -> Result<(), String> {
-            Ok(())
+        ) -> Result<ExtensionTarget, String> {
+            Ok(ExtensionTarget::New)
         }
 
         fn apply(
@@ -560,5 +640,81 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("test-dir-aware"), "{text}");
+    }
+
+    /// A catalog whose answer for every name the test sets.
+    static CATALOG: RwLock<ExtensionTarget> = RwLock::new(ExtensionTarget::New);
+
+    struct Catalog;
+
+    impl RefinementExtension for Catalog {
+        fn kind(&self) -> &'static str {
+            "test-catalog"
+        }
+
+        fn guidance(&self) -> String {
+            String::new()
+        }
+
+        fn validate(
+            &self,
+            _edit: &ExtensionEdit,
+            _context: &ExtensionContext,
+        ) -> Result<ExtensionTarget, String> {
+            Ok(*CATALOG.read().unwrap_or_else(PoisonError::into_inner))
+        }
+
+        fn apply(
+            &self,
+            _edit: &ExtensionEdit,
+            _context: &ExtensionContext,
+        ) -> Result<String, String> {
+            Ok("stored".to_string())
+        }
+    }
+
+    #[test]
+    fn a_name_taken_since_planning_is_updated_only_when_the_extension_owns_it() {
+        register_refinement_extension(Arc::new(Catalog));
+        let set_catalog =
+            |target| *CATALOG.write().unwrap_or_else(PoisonError::into_inner) = target;
+        let context = ExtensionContext {
+            cwd: PathBuf::from("/work"),
+            agent_dir: Some(PathBuf::from("/agent")),
+            proposal_id: "refine_test".to_string(),
+            scope: HarnessScope::Global,
+        };
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(EXTENSION_KIND_KEY.to_string(), json!("test-catalog"));
+        let mut proposal = RefinementProposal {
+            edits: vec![RefinementEdit {
+                id: Some("procedure".to_string()),
+                metadata: Some(metadata),
+                ..RefinementEdit::default()
+            }],
+            ..RefinementProposal::default()
+        };
+        set_catalog(ExtensionTarget::New);
+        assert!(validate_extension_edits(&mut proposal, &context).is_empty());
+        let edits = take_extension_edits(&mut proposal);
+        assert_eq!(
+            extension_edit(&edits[0]).and_then(|edit| edit.planned_target),
+            Some(ExtensionTarget::New)
+        );
+
+        set_catalog(ExtensionTarget::Foreign);
+        let refused = apply_extension_edits(&edits, &context);
+        assert_eq!(refused[0]["applied"], false);
+        assert!(
+            refused[0]["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("created by someone else")),
+            "{refused:?}"
+        );
+
+        set_catalog(ExtensionTarget::Owned);
+        let updated = apply_extension_edits(&edits, &context);
+        assert_eq!(updated[0]["applied"], true);
+        assert_eq!(updated[0]["location"], "stored");
     }
 }

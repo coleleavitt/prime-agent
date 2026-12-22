@@ -417,7 +417,7 @@ pub async fn plan_refinement(
 
     let conversation_text = conversation_text(messages, 80_000);
     let scope_instruction = if options.global {
-        "Requested refinement scope: global. Only propose stable cross-session continual harness edits, durable user preferences, reusable skills/subagents, or explicitly project-qualified facts that should affect future Prime Agent sessions. Do not persist session-only progress, temporary blockers, or current-run coordination globally. Package entries in the overview are read-only: create a global same-kind, same-id override instead of updating or deleting a package entry."
+        "Requested refinement scope: global. Only propose stable cross-session continual harness edits, durable user preferences, reusable skills/subagents, or explicitly project-qualified facts that should affect future Prime Agent sessions. Do not persist session-only progress, temporary blockers, or current-run coordination globally; status-lane notes are refused here. Package entries in the overview are read-only: create a global same-kind, same-id override instead of updating or deleting a package entry."
     } else {
         "Requested refinement scope: local. Prefer local continual harness edits for current task progress, temporary blockers, current-run coordination, and project facts that are not clearly reusable across Prime Agent sessions. Global entries in the overview are read-only context, and package entries are also read-only: do not propose update or delete edits for them; create a local same-kind, same-id entry instead if an override is needed."
     };
@@ -563,6 +563,16 @@ pub struct AutoRefineReview {
 }
 
 impl AutoRefineReview {
+    /// The scope the reviewer asked for: global only on an explicit
+    /// `"scope": "global"`; an absent or unknown scope is local.
+    #[must_use]
+    pub fn requested_scope(&self) -> HarnessScope {
+        match self.reply.get("scope").and_then(serde_json::Value::as_str) {
+            Some("global") => HarnessScope::Global,
+            Some(_) | None => HarnessScope::Local,
+        }
+    }
+
     /// Human-readable shape for the operator log: `"<verdict> score=N
     /// bar=M — <rationale>"`. Score/bar are omitted when the reviewer did
     /// not supply them (back-compat path).
@@ -590,7 +600,7 @@ impl AutoRefineReview {
 }
 
 /// The closing guidance of the native review prompt.
-pub const AUTO_REFINE_REVIEW_GUIDANCE: &str = "Return shouldRefine=true when the trajectory contains evidence useful to this session's future turns. Prefer local harness edits for current task progress, temporary blockers, and current-run coordination. Ask for global refinement only for durable cross-session lessons or explicitly project-qualified lessons likely to be reused in future sessions.";
+pub const AUTO_REFINE_REVIEW_GUIDANCE: &str = "Return shouldRefine=true only when the trajectory above holds evidence useful to future turns, and set scope by the rule in your instructions.";
 
 /// The refine an approved automatic review runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -615,26 +625,13 @@ pub trait AutoRefinePolicy: Send + Sync {
         AUTO_REFINE_REVIEW_GUIDANCE
     }
 
-    /// The refine an approved `review` (triggered by `reason`) runs. The
-    /// native policy honors the reviewer's own [`AutoRefineReview::reply`]
-    /// `"scope"` field: the review prompt ([`AUTO_REFINE_REVIEW_GUIDANCE`])
-    /// asks the model to pick `"local"` (default) or `"global"` (durable
-    /// cross-session lesson), and this method routes accordingly.
-    ///
-    /// Before 2026-11-10 the native policy hardcoded `global: false` and
-    /// dropped the reply's scope on the floor, so even a strong global-scope
-    /// signal from the reviewer landed as a local refinement and the global
-    /// store stopped growing after most sessions. This method restores the
-    /// signal.
+    /// The refine an approved `review` (triggered by `reason`) runs: in the
+    /// scope the reviewer asked for ([`AutoRefineReview::requested_scope`];
+    /// the review prompt [`AUTO_REFINE_REVIEW_SYSTEM_PROMPT`] states the
+    /// rule), with instructions for that scope.
     fn approved_refine(&self, reason: &str, review: &AutoRefineReview) -> AutoRefineRun {
-        let scope = review
-            .reply
-            .get("scope")
-            .and_then(serde_json::Value::as_str);
         AutoRefineRun {
-            // Only the explicit `"global"` promotes; unknown or `"local"`
-            // stays session-scoped. Mirrors the native guidance's defaults.
-            global: matches!(scope, Some("global")),
+            global: review.requested_scope() == HarnessScope::Global,
             instructions: native_auto_refine_instructions(reason, review),
         }
     }
@@ -646,7 +643,8 @@ pub struct NativeAutoRefinePolicy;
 
 impl AutoRefinePolicy for NativeAutoRefinePolicy {}
 
-/// The instructions a natively approved review carries into its local run.
+/// The instructions a natively approved review carries into its run, for
+/// the scope the reviewer asked for.
 #[must_use]
 pub fn native_auto_refine_instructions(reason: &str, review: &AutoRefineReview) -> String {
     let detail = review
@@ -660,8 +658,16 @@ Reviewer instructions: {instructions}"
             )
         })
         .unwrap_or_default();
+    let scope_rule = match review.requested_scope() {
+        HarnessScope::Local => {
+            "Keep this session-scoped: only create/update/delete local harness entries if there is clear evidence that should help this session continue."
+        }
+        HarnessScope::Global => {
+            "The reviewer asked for a global refine: create/update/delete global harness entries only for durable cross-session lessons (a standing preference or correction, a reusable procedure, an explicitly project-qualified fact) likely to help future sessions. Do not record session progress, task state, or status notes globally."
+        }
+    };
     format!(
-        "Automatic refine review triggered by {reason}. Only create/update/delete local harness entries if there is clear evidence that should help this session continue. Prefer an empty edits array over speculative or one-off memories. Do not promote anything global unless explicitly requested. Reviewer rationale: {}{detail}",
+        "Automatic refine review triggered by {reason}. {scope_rule} Prefer an empty edits array over speculative or one-off memories. Reviewer rationale: {}{detail}",
         review.rationale
     )
 }
@@ -692,8 +698,17 @@ fn parse_auto_refine_review(text: &str) -> anyhow::Result<AutoRefineReview> {
         Err(error) => return Err(anyhow::Error::msg(error)),
     };
     let record = value.as_object().cloned().unwrap_or_default();
+    let score = parse_u32_in_range(record.get("score"));
+    let bar = parse_u32_in_range(record.get("bar"));
+    // An approval whose own score misses its own bar is a decline; a reply
+    // without both numbers decides on `shouldRefine` alone.
+    let clears_bar = match (score, bar) {
+        (Some(score), Some(bar)) => score >= bar,
+        (Some(_) | None, None) | (None, Some(_)) => true,
+    };
     Ok(AutoRefineReview {
-        should_refine: record.get("shouldRefine") == Some(&serde_json::Value::Bool(true)),
+        should_refine: record.get("shouldRefine") == Some(&serde_json::Value::Bool(true))
+            && clears_bar,
         rationale: record
             .get("rationale")
             .and_then(|value| value.as_str())
@@ -703,8 +718,8 @@ fn parse_auto_refine_review(text: &str) -> anyhow::Result<AutoRefineReview> {
             .get("instructions")
             .and_then(|value| value.as_str())
             .map(std::string::ToString::to_string),
-        score: parse_u32_in_range(record.get("score")),
-        bar: parse_u32_in_range(record.get("bar")),
+        score,
+        bar,
         reply: record,
     })
 }
@@ -791,9 +806,65 @@ pub async fn review_auto_refine(
     request_model.max_tokens = request_max_tokens.min(AUTO_REFINE_REVIEW_MAX_OUTPUT_TOKENS);
     let max_tokens = request_model.max_tokens;
     let reply = review_call(request_model, system_prompt, user_prompt).await?;
-    parse_auto_refine_review(&reply_text(
+    let review = parse_auto_refine_review(&reply_text(
         &reply,
         max_tokens,
         "Auto-refine review failed",
-    )?)
+    )?)?;
+    if !review.should_refine {
+        tracing::debug!(target: "pa_core::refine", review = %review.summary(), reason = %context.reason, "auto-refine review declined");
+    }
+    Ok(review)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn review(reply: &str) -> AutoRefineReview {
+        parse_auto_refine_review(reply).expect("a review")
+    }
+
+    #[test]
+    fn an_approved_review_is_global_only_when_it_says_so() {
+        let absent = review(r#"{"shouldRefine": true, "rationale": "r"}"#);
+        let unknown = review(r#"{"shouldRefine": true, "rationale": "r", "scope": "project"}"#);
+        let local = review(r#"{"shouldRefine": true, "rationale": "r", "scope": "local"}"#);
+        let global = review(r#"{"shouldRefine": true, "rationale": "r", "scope": "global"}"#);
+        for review in [&absent, &unknown, &local] {
+            assert_eq!(review.requested_scope(), HarnessScope::Local);
+            let run = NativeAutoRefinePolicy.approved_refine("compaction", review);
+            assert!(!run.global);
+            assert!(run.instructions.contains("Keep this session-scoped"));
+        }
+        assert_eq!(global.requested_scope(), HarnessScope::Global);
+        let run = NativeAutoRefinePolicy.approved_refine("compaction", &global);
+        assert!(run.global);
+        assert!(
+            run.instructions.contains("global harness entries")
+                && !run.instructions.contains("session-scoped"),
+            "{}",
+            run.instructions
+        );
+    }
+
+    #[test]
+    fn an_approval_whose_score_misses_its_bar_is_a_decline() {
+        let below = review(r#"{"shouldRefine": true, "score": 40, "bar": 60, "rationale": "r"}"#);
+        assert!(!below.should_refine);
+        assert_eq!(below.summary(), "declined score=40 bar=60 \u{2014} r");
+        let at = review(r#"{"shouldRefine": true, "score": 60, "bar": 60, "rationale": "r"}"#);
+        assert!(at.should_refine);
+        let score_only = review(r#"{"shouldRefine": true, "score": 10, "rationale": "r"}"#);
+        assert!(score_only.should_refine);
+        let declined =
+            review(r#"{"shouldRefine": false, "score": 90, "bar": 60, "rationale": "r"}"#);
+        assert!(!declined.should_refine);
+    }
+
+    #[test]
+    fn the_review_prompt_asks_for_a_scope_that_defaults_to_local() {
+        assert!(AUTO_REFINE_REVIEW_SYSTEM_PROMPT.contains(r#""scope": "local"|"global""#));
+        assert!(AUTO_REFINE_REVIEW_SYSTEM_PROMPT.contains("An absent or unknown scope is local."));
+    }
 }

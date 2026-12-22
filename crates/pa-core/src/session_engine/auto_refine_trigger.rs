@@ -30,26 +30,16 @@ pub fn signal_observer_refine(session_id: &str) {
         .insert(session_id.to_string());
 }
 
-/// Take (and clear) the observer's refine signal for `session_id`.
-fn take_observer_refine_signal(session_id: &str) -> bool {
+/// Take (and clear) the observer's refine signal for `session_id`; the
+/// session's end clears it the same way, so a session that never reaches
+/// another boundary leaves nothing behind.
+pub(crate) fn take_observer_refine_signal(session_id: &str) -> bool {
     observer_refine_signals()
         .lock_or_recover()
         .remove(session_id)
 }
-use super::refine::{AutoRefineRound, now_millis};
-use crate::refinement::RefinementResult;
+use super::refine::{AutoRefineRound, CommittedRefinement, now_millis};
 use crate::refinement::executor::AutoRefineReview;
-
-/// The boundary a pending trigger is serviced at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompactAutoRefineSurface {
-    /// A turn boundary between runs: a trigger under the review
-    /// cooldown stays pending for a later boundary.
-    Checkpoint,
-    /// Session disposal: a trigger under cooldown drops without a
-    /// review; a fresh trigger runs its review.
-    Dispose,
-}
 
 #[derive(Debug, Default)]
 pub(crate) struct CompactAutoRefineState {
@@ -70,6 +60,22 @@ pub(crate) struct CompactAutoRefineState {
     pending_review: Option<AutoRefineReview>,
 }
 
+impl CompactAutoRefineState {
+    /// Whether the last review of either automatic trigger (compaction or
+    /// per turn) is still inside the `cooldown_ms` window.
+    pub(super) fn under_cooldown(&self, cooldown_ms: u64) -> bool {
+        self.last_review_at
+            .is_some_and(|last| now_millis().saturating_sub(last) < cooldown_ms)
+    }
+
+    /// Record a finished review attempt: it starts the cooldown both
+    /// triggers share and restarts the turns-since-review count.
+    pub(super) fn stamp_review(&mut self) {
+        self.last_review_at = Some(now_millis());
+        self.settled_turns_since_review = 0;
+    }
+}
+
 impl AgentSession {
     /// A successful compaction arms the compact-trigger review; sessions
     /// without the refine surface never arm — the trigger would never run.
@@ -80,11 +86,27 @@ impl AgentSession {
         self.compact_auto_refine.lock_or_recover().pending = true;
     }
 
-    /// Whether a trigger is armed or an approving review is retained:
-    /// the scheduling surfaces' cheap pre-check.
-    pub fn compact_auto_refine_pending(&self) -> bool {
-        let state = self.compact_auto_refine.lock_or_recover();
-        state.pending || state.pending_review.is_some()
+    /// Whether a trigger is armed, an approving review is retained, or the
+    /// background observer signalled this session: the scheduling
+    /// surfaces' cheap pre-check, true whenever a consumption has work.
+    pub async fn compact_auto_refine_pending(&self) -> bool {
+        {
+            let state = self.compact_auto_refine.lock_or_recover();
+            if state.pending || state.pending_review.is_some() {
+                return true;
+            }
+        }
+        let session_id = self.session_id().await;
+        observer_refine_signals()
+            .lock_or_recover()
+            .contains(&session_id)
+    }
+
+    /// The session's current branch version: a review round captures it
+    /// at its start, and a branch move since makes the round's approval
+    /// stale.
+    pub fn compact_auto_refine_branch_version(&self) -> u64 {
+        self.compact_auto_refine.lock_or_recover().branch_version
     }
 
     /// Whether the branch version is still the one the round captured:
@@ -113,9 +135,11 @@ impl AgentSession {
             .settled_turns_since_review += 1;
     }
 
-    /// Consume the armed trigger at one boundary. `Ok(None)` is every silent
-    /// outcome; `Ok(Some(result))` ran the refinement; `Err` is a failed
-    /// review or refinement run (cooldown stamped either way).
+    /// Consume the armed trigger at a turn boundary between runs.
+    /// `Ok(None)` is every silent outcome; `Ok(Some(result))` ran the
+    /// refinement; `Err` is a failed review or refinement run (cooldown
+    /// stamped either way). A trigger under the review cooldown stays
+    /// pending for a later boundary.
     ///
     /// # Errors
     ///
@@ -125,29 +149,16 @@ impl AgentSession {
         model: &Model,
         api_key: Option<String>,
         global_harness_dir: std::path::PathBuf,
-        surface: CompactAutoRefineSurface,
-    ) -> anyhow::Result<Option<RefinementResult>> {
+    ) -> anyhow::Result<Option<CommittedRefinement>> {
         let cancel = self.refinement_signal();
         let gates = self.auto_refine_gates();
         // The background observer's per-turn signal arms a review here: taken once,
         // it drives one review like a compaction trigger, under the same gates and
         // cooldown. No-op (and never set) when the observer is off.
         let observer_signal = take_observer_refine_signal(&self.session_id().await);
-        let (retained_review, settled_turns, branch_version) = {
+        let (retained_review, settled_turns, branch_version, flight) = {
             let mut state = self.compact_auto_refine.lock_or_recover();
-            // Session-end backstop: a session that never compacted (so nothing
-            // armed the trigger) still runs one fresh review at dispose if it did
-            // real work — this closes the gap where short, non-compacting sessions
-            // contribute no memory. Compaction and the observer signal arm the
-            // trigger sooner; the `enabled`/`compact` gates and the cooldown below
-            // apply to the backstop exactly as to any other trigger.
-            let dispose_backstop = surface == CompactAutoRefineSurface::Dispose
-                && state.settled_turns_since_review > 0;
-            if !state.pending
-                && state.pending_review.is_none()
-                && !dispose_backstop
-                && !observer_signal
-            {
+            if !state.pending && state.pending_review.is_none() && !observer_signal {
                 return Ok(None);
             }
             // Gate order: the refine surface, then the `enabled` gate, then the
@@ -157,22 +168,21 @@ impl AgentSession {
                 state.pending_review = None;
                 return Ok(None);
             }
-            let under_cooldown = state
-                .last_review_at
-                .is_some_and(|last| now_millis().saturating_sub(last) < gates.cooldown_ms);
-            if under_cooldown {
-                // The pending flag stays while the cooldown runs; the
-                // disposal drain drops the trigger.
-                if surface == CompactAutoRefineSurface::Dispose {
-                    state.pending = false;
-                }
+            // Under the cooldown, or behind a round already in flight, the
+            // trigger (a taken observer signal included) stays armed for a
+            // later boundary instead of stacking.
+            if state.under_cooldown(gates.cooldown_ms) || state.in_flight {
+                state.pending |= observer_signal;
                 return Ok(None);
             }
-            // A round already in flight owns the review: this consumption
-            // re-arms the trigger for the next boundary instead of stacking.
-            if state.in_flight {
+            // Another refinement (a `/refine`, a per-turn round) holds the
+            // session's flight: the trigger, an observer signal included,
+            // stays armed for a later boundary.
+            let Some(flight) = self.try_enter_refinement_flight() else {
+                state.pending |= observer_signal;
+                tracing::debug!(target: "pa_core::refine", "compaction auto-refine skipped: a refinement is in flight");
                 return Ok(None);
-            }
+            };
             // An approving review deferred behind an active turn runs
             // its refinement here without a new review model call.
             if let Some(review) = state.pending_review.clone() {
@@ -181,18 +191,24 @@ impl AgentSession {
                     Some(review),
                     state.settled_turns_since_review,
                     state.branch_version,
+                    flight,
                 )
             } else {
                 state.pending = false;
                 state.in_flight = true;
-                (None, state.settled_turns_since_review, state.branch_version)
+                (
+                    None,
+                    state.settled_turns_since_review,
+                    state.branch_version,
+                    flight,
+                )
             }
         };
         let outcome = if let Some(review) = retained_review.as_ref() {
             // The branch fence: a branch move since the retained round's start
             // dropped this review — the refinement never starts.
             if self.compact_auto_refine_branch_version_unchanged(branch_version) {
-                self.run_approved_refine(review, model, api_key, global_harness_dir, cancel)
+                self.run_approved_refine(flight, review, model, api_key, global_harness_dir, cancel)
                     .await
                     .map(AutoRefineRound::Ran)
             } else {
@@ -221,6 +237,7 @@ impl AgentSession {
                         Ok(AutoRefineRound::Declined)
                     } else {
                         self.run_approved_refine(
+                            flight,
                             &review,
                             model,
                             api_key,
@@ -252,8 +269,7 @@ impl AgentSession {
             }
             // Every fresh attempt — decline, success, and failure
             // alike — stamps the cooldown and resets the counter.
-            state.last_review_at = Some(now_millis());
-            state.settled_turns_since_review = 0;
+            state.stamp_review();
             // A retained review's terminal outcomes consume it; a
             // failed retained run keeps it for a post-cooldown retry.
             if retained_review.is_some()

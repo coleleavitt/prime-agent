@@ -18,11 +18,13 @@ use super::{
     RefinementSessionDirs,
     RefinementSource,
     RefinementTranscript,
+    appended_entries_by_ids,
     apply_staged_recurrence_reverts,
-    context_rows_by_ids,
     create_refinement_notice_message,
     create_refinement_outcome_message,
+    custom_message_rows,
     refine_planning_inputs,
+    refinement_notice_due,
     strip_display_prefixes,
 };
 use crate::refinement::executor::{
@@ -159,23 +161,40 @@ pub async fn execute_refinement_gated(
     .await
 }
 
-/// Counts the refinement runs currently planning or committing — the
-/// counter `refine.status` answers `in_flight` from. The guard spans a
-/// run's whole body, so every source reports its flight at the one
-/// shared start.
-struct RefinementFlightGuard(Arc<AtomicUsize>);
+/// The session's refinement flight, held: one refinement at a time plans
+/// and commits, so each plans against what the one before it committed.
+/// An automatic round takes it before its review and keeps it through the
+/// commit. While held it counts in the counter `refine.status` answers
+/// `in_flight` from.
+pub(crate) struct RefinementFlightGuard {
+    _run: tokio::sync::OwnedMutexGuard<()>,
+    in_flight: Arc<AtomicUsize>,
+}
 
 impl RefinementFlightGuard {
-    fn enter(in_flight: Arc<AtomicUsize>) -> Self {
+    pub(super) fn held(run: tokio::sync::OwnedMutexGuard<()>, in_flight: Arc<AtomicUsize>) -> Self {
         in_flight.fetch_add(1, Ordering::AcqRel);
-        Self(in_flight)
+        Self {
+            _run: run,
+            in_flight,
+        }
     }
 }
 
 impl Drop for RefinementFlightGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// How a refinement run enters the session's flight.
+pub(crate) enum RefinementAdmission {
+    /// Wait for the run in flight to finish (`/refine`, the model's
+    /// `refine.run`); the session's cancellation ends the wait.
+    Wait,
+    /// The caller already holds the flight (an automatic round, which skips
+    /// instead of waiting).
+    Held(RefinementFlightGuard),
 }
 
 /// What a refinement run needs from its session, owned so the run can live
@@ -186,6 +205,8 @@ pub(crate) struct RefinementRuntime {
     pub(crate) session: Arc<tokio::sync::Mutex<SessionManager>>,
     pub(crate) agent: Arc<pa_agent::agent::Agent>,
     pub(crate) compaction_flight: Arc<tokio::sync::Mutex<()>>,
+    /// The session's single refinement flight (see [`RefinementFlightGuard`]).
+    pub(crate) refinement_flight: Arc<tokio::sync::Mutex<()>>,
     pub(crate) refinements_in_flight: Arc<AtomicUsize>,
     pub(crate) cancel: pa_agent::abort::AbortSignal,
     pub(crate) agent_dir: Option<PathBuf>,
@@ -259,6 +280,7 @@ impl RefinementRuntime {
     /// Returns the run's failure (see [`run_refinement`]).
     pub(crate) async fn run(
         self,
+        admission: RefinementAdmission,
         options: RefineOptions,
         source: RefinementSource,
         model: pa_types::ai::Model,
@@ -271,6 +293,7 @@ impl RefinementRuntime {
             None => None,
         };
         self.run_with_calls(
+            admission,
             options,
             source,
             model,
@@ -289,8 +312,13 @@ impl RefinementRuntime {
     /// # Errors
     ///
     /// Returns the run's failure (see [`run_refinement`]).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one refine funnel: the admission, options, source, model and the two model calls ride the same call"
+    )]
     pub(crate) async fn run_with_calls(
         self,
+        admission: RefinementAdmission,
         mut options: RefineOptions,
         source: RefinementSource,
         model: pa_types::ai::Model,
@@ -312,6 +340,7 @@ impl RefinementRuntime {
         };
         run_refinement(
             &self,
+            admission,
             options,
             source,
             model,
@@ -323,10 +352,16 @@ impl RefinementRuntime {
     }
 }
 
-/// One refinement run: planning (cancellable, no session lock held), then
-/// the commit at a full-run idle boundary.
+/// One refinement run: the session's flight (held from planning through
+/// the commit), planning (cancellable, no session lock held), then the
+/// commit at a full-run idle boundary.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one refine funnel: the runtime, admission, options, source, model, model call, gate and store ride the same call"
+)]
 pub(crate) async fn run_refinement(
     runtime: &RefinementRuntime,
+    admission: RefinementAdmission,
     options: RefineOptions,
     source: RefinementSource,
     model: pa_types::ai::Model,
@@ -334,7 +369,17 @@ pub(crate) async fn run_refinement(
     gating: Option<RefinementGating>,
     global_harness_dir: PathBuf,
 ) -> anyhow::Result<CommittedRefinement> {
-    let _flight = RefinementFlightGuard::enter(Arc::clone(&runtime.refinements_in_flight));
+    let _flight = match admission {
+        RefinementAdmission::Held(flight) => flight,
+        RefinementAdmission::Wait => RefinementFlightGuard::held(
+            pa_agent::abort::race_with_abort(
+                Arc::clone(&runtime.refinement_flight).lock_owned(),
+                &runtime.cancel,
+            )
+            .await?,
+            Arc::clone(&runtime.refinements_in_flight),
+        ),
+    };
     let ready = pa_agent::abort::race_with_abort(
         async {
             // The transcript's consumed artifacts are extracted under this first
@@ -546,8 +591,17 @@ pub(crate) async fn prepare_refinement(
         cwd: session_cwd,
         agent_dir: agent_dir.map(Path::to_path_buf),
         proposal_id: plan.id.clone(),
+        scope: target_scope,
     };
     let mut plan = plan;
+    // A status create at an existing note's (kind, path) becomes an update
+    // of that note here, before the gate, so the gate judges the edit the
+    // commit applies (the commit re-runs the rewrite for a note created
+    // since).
+    plan.proposal = crate::refinement::planner::rewrite_status_replace_in_place(
+        &plan.proposal,
+        &baseline_state,
+    );
     let refused_extension_edits = if plan.rollback_of.is_none() {
         let mut proposal = plan.proposal.clone();
         let context = extension_context.clone();
@@ -586,7 +640,9 @@ pub(crate) async fn prepare_refinement(
     };
     let target_dir = match target_scope {
         HarnessScope::Global => global_harness_dir.to_path_buf(),
-        HarnessScope::Local => session_dirs.local_harness_dir,
+        HarnessScope::Local => session_dirs
+            .local_harness_dir
+            .ok_or_else(|| anyhow::anyhow!(super::NO_LOCAL_HARNESS_STORE))?,
     };
     // The probe staged revert plans on this scope's harness state (see
     // `stage_pending_reverts`); the commit draws them down under the same
@@ -791,13 +847,27 @@ pub(crate) async fn commit_refinement(
         );
         let extension_changes =
             crate::refinement::extension::applied_extension_changes(&result.extensions);
-        if let Some(event) = state
-            .refinements
-            .iter_mut()
-            .rev()
-            .find(|event| event.id == result.id)
-        {
-            event.changes.extend(extension_changes);
+        if !extension_changes.is_empty() {
+            if let Some(event) = state
+                .refinements
+                .iter_mut()
+                .rev()
+                .find(|event| event.id == result.id)
+            {
+                event.changes.extend(extension_changes);
+            } else {
+                state
+                    .refinements
+                    .push(crate::refinement::HarnessRefinementEvent {
+                        id: result.id.clone(),
+                        trigger: result.summary.clone(),
+                        changes: extension_changes,
+                        evidence: result.rationale.clone(),
+                        outcome: result.expected_outcome.clone(),
+                        created_at: crate::session::manager::format_iso_now(),
+                        reason: None,
+                    });
+            }
         }
         store_lock.ensure_owned()?;
         result.harness_state_path = save_harness_state(&target_dir, &state)?
@@ -815,11 +885,11 @@ pub(crate) async fn commit_refinement(
     // The audit append is attempted first; a failed write is caught (the row
     // stays live-indexed) and its error surfaces only after the outcome
     // records — the user's view and the durable stores do not diverge.
-    let (_, audit_write) = session.append_custom_entry_retained(
+    let (audit_id, audit_write) = session.append_custom_entry_retained(
         REFINEMENT_AUDIT_CUSTOM_TYPE,
         Some(serde_json::to_value(&result)?),
     );
-    // Outcome for the TUI; notice for the model (only when edits applied).
+    // Outcome for the TUI; notice for the model (`refinement_notice_due`).
     let outcome = create_refinement_outcome_message(&result);
     let (outcome_id, outcome_write) = session.append_custom_message_retained(
         &outcome.custom_type,
@@ -827,13 +897,9 @@ pub(crate) async fn commit_refinement(
         outcome.display,
         outcome.details.clone(),
     );
-    let mut context_row_ids = vec![outcome_id];
+    let mut appended_ids = vec![audit_id, outcome_id];
     let mut notice_write = None;
-    if applied
-        && (result.applied_edits.iter().any(|edit| edit.applied)
-            || !crate::refinement::extension::applied_extension_changes(&result.extensions)
-                .is_empty())
-    {
+    if applied && refinement_notice_due(&result) {
         let notice = create_refinement_notice_message(&result, source);
         let (notice_id, error) = session.append_custom_message_retained(
             &notice.custom_type,
@@ -842,10 +908,10 @@ pub(crate) async fn commit_refinement(
             notice.details.clone(),
         );
         notice_write = error;
-        context_row_ids.push(notice_id);
+        appended_ids.push(notice_id);
     }
-    let rows: Vec<CustomMessage> =
-        context_rows_by_ids(session.retained_entries(), &context_row_ids);
+    let entries = appended_entries_by_ids(session.retained_entries(), &appended_ids);
+    let rows: Vec<CustomMessage> = custom_message_rows(&entries);
     // The rows push onto the live context, never a full rebuild — a rebuild
     // would resurrect a retried turn's dropped trailing assistant.
     let loop_rows = rows
@@ -871,7 +937,11 @@ pub(crate) async fn commit_refinement(
             failures.join("; ")
         );
     }
-    Ok(CommittedRefinement { result, rows })
+    Ok(CommittedRefinement {
+        result,
+        rows,
+        entries,
+    })
 }
 
 /// Record the result in the refinement history: the global history for a
@@ -932,4 +1002,198 @@ pub(crate) fn recorded_refiner_call(
             Ok(reply)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{ReadyRefinement, commit_refinement};
+    use crate::refinement::executor::{
+        RefineOptions as CoreRefineOptions,
+        RefinementPlan,
+        generate_refinement_id,
+    };
+    use crate::refinement::extension::ExtensionContext;
+    use crate::refinement::planner::{RefinementEdit, RefinementProposal};
+    use crate::refinement::{
+        HarnessEntry,
+        HarnessScope,
+        RefinementAction,
+        RefinementKind,
+        RefinementLane,
+        empty_harness_state,
+        load_harness_state,
+        save_harness_state,
+    };
+    use crate::session::manager::{NewSessionOptions, SessionManager};
+    use crate::session_engine::refine::{
+        CommittedRefinement,
+        REFINEMENT_NOTICE_CUSTOM_TYPE,
+        RefinementSource,
+    };
+
+    fn note_edit(lane: Option<RefinementLane>, id: &str, content: &str) -> RefinementEdit {
+        RefinementEdit {
+            action: Some(RefinementAction::Create),
+            kind: Some(RefinementKind::Memory),
+            id: Some(id.to_string()),
+            title: Some(id.to_string()),
+            content: Some(content.to_string()),
+            path: Some(format!("session/{id}")),
+            lane,
+            ..RefinementEdit::default()
+        }
+    }
+
+    /// Commit `edits` to the local store at `store` the way an approved
+    /// automatic run does, against the store as it is now.
+    async fn commit(root: &Path, store: &Path, edits: Vec<RefinementEdit>) -> CommittedRefinement {
+        let mut manager = SessionManager::in_memory_in_session_dir(root, &root.join("sessions"));
+        manager.new_session(&NewSessionOptions::default());
+        let session = tokio::sync::Mutex::new(manager);
+        let agent = pa_agent::agent::Agent::new(pa_agent::agent::AgentOptions::default());
+        let id = generate_refinement_id();
+        let ready = ReadyRefinement {
+            plan: RefinementPlan {
+                proposal: RefinementProposal {
+                    summary: "notes".to_string(),
+                    edits,
+                    ..RefinementProposal::default()
+                },
+                id: id.clone(),
+                rollback_of: None,
+                rollback_scope: None,
+            },
+            core_options: CoreRefineOptions::default(),
+            baseline_state: load_harness_state(store, HarnessScope::Local),
+            target_scope: HarnessScope::Local,
+            target_dir: store.to_path_buf(),
+            global_harness_dir: root.join("global"),
+            settings: None,
+            verdict: None,
+            revert_apply_on: false,
+            _refine_guard: None,
+            extension_context: ExtensionContext {
+                cwd: root.to_path_buf(),
+                agent_dir: None,
+                proposal_id: id,
+                scope: HarnessScope::Local,
+            },
+            refused_extension_edits: Vec::new(),
+        };
+        commit_refinement(
+            &session,
+            &agent,
+            ready,
+            RefinementSource::Auto,
+            None,
+            None,
+            &pa_agent::abort::AbortSignal::default(),
+        )
+        .await
+        .expect("the commit")
+    }
+
+    fn has_notice(committed: &CommittedRefinement) -> bool {
+        committed
+            .rows
+            .iter()
+            .any(|row| row.custom_type == REFINEMENT_NOTICE_CUSTOM_TYPE)
+    }
+
+    fn stored(store: &Path, id: &str) -> HarnessEntry {
+        load_harness_state(store, HarnessScope::Local).entries[&RefinementKind::Memory][id].clone()
+    }
+
+    /// A run that only rewrote a status note tells the model nothing; a run
+    /// that wrote a lesson does.
+    #[tokio::test]
+    async fn a_status_only_run_appends_no_notice() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let store = root.path().join("harness");
+        let mut state = empty_harness_state();
+        crate::refinement::planner::apply_refinement_proposal(
+            &mut state,
+            &RefinementProposal {
+                edits: vec![note_edit(Some(RefinementLane::Status), "cwd", "/work/repo")],
+                ..RefinementProposal::default()
+            },
+            crate::refinement::planner::ApplyOptions {
+                id: "seed".to_string(),
+                rollback_of: None,
+                scope: Some(HarnessScope::Local),
+                baseline_state: None,
+                factory_enabled: false,
+                package_state: None,
+            },
+        );
+        state
+            .entries
+            .get_mut(&RefinementKind::Memory)
+            .and_then(|entries| entries.get_mut("cwd"))
+            .expect("the seeded note")
+            .updated_at = "2026-01-01T00:00:00.000Z".to_string();
+        save_harness_state(&store, &state).expect("seed the store");
+
+        let status = commit(
+            root.path(),
+            &store,
+            vec![note_edit(
+                Some(RefinementLane::Status),
+                "cwd",
+                "/work/other",
+            )],
+        )
+        .await;
+        let row = &status.result.applied_edits[0];
+        assert!(row.applied, "{:?}", row.error);
+        assert_eq!(row.action, RefinementAction::Update);
+        assert_eq!(stored(&store, "cwd").content, "/work/other");
+        assert!(!has_notice(&status), "{:?}", status.rows);
+
+        let lesson = commit(
+            root.path(),
+            &store,
+            vec![note_edit(None, "tests", "cargo test -p pa-core --lib")],
+        )
+        .await;
+        assert!(lesson.result.applied_edits[0].applied);
+        assert!(has_notice(&lesson));
+    }
+
+    /// Committing an entry's current values again changes nothing: no
+    /// version bump, no refinement event, no notice.
+    #[tokio::test]
+    async fn an_unchanged_update_commits_nothing() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let store = root.path().join("harness");
+        let lesson = note_edit(None, "tests", "cargo test -p pa-core --lib");
+        assert!(
+            commit(root.path(), &store, vec![lesson.clone()])
+                .await
+                .result
+                .applied_edits[0]
+                .applied
+        );
+        let before = stored(&store, "tests");
+        let events = load_harness_state(&store, HarnessScope::Local)
+            .refinements
+            .len();
+
+        let same = RefinementEdit {
+            action: Some(RefinementAction::Update),
+            ..lesson
+        };
+        let committed = commit(root.path(), &store, vec![same]).await;
+        assert!(!committed.result.applied_edits[0].applied);
+        assert!(!has_notice(&committed));
+        assert_eq!(stored(&store, "tests"), before);
+        assert_eq!(
+            load_harness_state(&store, HarnessScope::Local)
+                .refinements
+                .len(),
+            events
+        );
+    }
 }

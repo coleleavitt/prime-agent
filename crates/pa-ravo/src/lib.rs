@@ -3,7 +3,6 @@
 //! are judged against, and the recording of provisional regressions.
 
 mod authority;
-mod auto_refine;
 mod command;
 mod feature;
 mod gate;
@@ -22,7 +21,6 @@ mod trust_runtime;
 mod verification;
 
 pub use authority::*;
-pub use auto_refine::*;
 pub use command::{
     ArcAgiTarget,
     RAVO_COMMAND,

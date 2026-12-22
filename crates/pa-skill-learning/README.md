@@ -1,7 +1,8 @@
 # pa-skill-learning
 
 Learned skills (fork feature crate, `docs/fork-feature-crates.md`). When a trajectory shows a procedure worth keeping
-(work that took trial and error, or a correction of how a recurring kind of task should be done), the refiner writes it
+for a kind of task likely to recur (a workflow that took trial and error to get right, or a correction of how a
+recurring kind of task should be done; a task done once does not qualify), the refiner writes it
 as a Markdown skill, `<agent dir>/skills/<name>/SKILL.md`, and later revises that same skill instead of adding
 near-duplicates. It is the Markdown counterpart of the harness `skill` kind, which holds installed Python callables and
 sends prose procedures to prompt notes.

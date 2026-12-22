@@ -169,10 +169,7 @@ fn unavailable(what: &str, outcome: SideUxOutcome) -> String {
     match outcome {
         SideUxOutcome::Failed(error) => format!("Couldn't generate {what}: {error}"),
         SideUxOutcome::Disabled => format!("Couldn't generate {what}: the setting is off"),
-        SideUxOutcome::Nothing
-        | SideUxOutcome::Text(_)
-        | SideUxOutcome::RefinementApplied { .. }
-        | SideUxOutcome::RefinementDeclined { .. } => {
+        SideUxOutcome::Nothing | SideUxOutcome::Text(_) => {
             format!("Couldn't generate {what}: this session has no model to ask")
         }
     }

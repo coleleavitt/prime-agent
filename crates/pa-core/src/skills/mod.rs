@@ -144,7 +144,7 @@ impl Skill {
     }
 
     /// The kind label the prompt inventory and telemetry share
-    /// (`<type>` in `format_skills_for_prompt`, `skill_kind` in events).
+    /// (`skill_kind` in events).
     #[must_use]
     pub fn kind_label(&self) -> &'static str {
         if self.is_python() {
@@ -235,8 +235,8 @@ pub(crate) fn validate_description(description: &str) -> Vec<String> {
 pub(crate) use validate_description as validate_skill_description;
 pub(crate) use validate_name as validate_skill_name;
 
-/// Format skills for a system prompt (Agent Skills XML standard); skills
-/// with disableModelInvocation are excluded.
+/// Format skills for a system prompt; skills with disableModelInvocation are
+/// excluded.
 #[must_use]
 pub fn format_skills_for_prompt(skills: &[Skill]) -> String {
     let visible: Vec<&Skill> = skills
@@ -248,55 +248,36 @@ pub fn format_skills_for_prompt(skills: &[Skill]) -> String {
     }
     let mut lines = skill_inventory_preamble();
     lines[0] = format!("\n\n{}", lines[0]);
-    lines.push("<available_skills>".to_string());
     lines.extend(visible.into_iter().map(skill_inventory_entry));
-    lines.push("</available_skills>".to_string());
     lines.join("\n")
 }
 
-/// The lines ahead of the `<available_skills>` inventory (ending in a blank
-/// line).
+/// The lines ahead of the skill inventory (ending in a blank line).
 #[must_use]
 pub fn skill_inventory_preamble() -> Vec<String> {
     vec![
         "The following skills provide specialized instructions for specific tasks.".to_string(),
-        "Use python_repl to inspect a skill's file when the task matches its description.".to_string(),
-        "Skills with a python_import are prepared in the persistent Python kernel when available and can be called directly by that import name.".to_string(),
-        "When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.".to_string(),
+        "When a task matches a skill, load it in python_repl with `await rlm.load_skill(\"<name>\", args=\"\")`; it returns the skill's text, location and baseDir.".to_string(),
+        "Resolve relative paths in a skill against its baseDir and use the absolute path in tool commands.".to_string(),
+        "Skills marked with a python import are prepared in the persistent Python kernel when available and can be called directly by that import name.".to_string(),
         String::new(),
     ]
 }
 
-/// One skill's `<skill>` entry in the inventory (multi-line, indented).
+/// One skill's line in the inventory: `- name: description`, or
+/// ``- name (python import `x`): description`` for a Python skill. Everything
+/// up to the first `": "` is the head a listing budget never cuts, so the head
+/// itself holds none.
 #[must_use]
 pub fn skill_inventory_entry(skill: &Skill) -> String {
-    let mut lines = vec![
-        "  <skill>".to_string(),
-        format!("    <name>{}</name>", escape_xml(&skill.name)),
-        format!("    <type>{}</type>", skill.kind_label()),
-    ];
-    if let Some(python) = &skill.python {
-        lines.push(format!(
-            "    <python_import>{}</python_import>",
-            escape_xml(&python.import_name)
-        ));
+    let description = inventory_description(skill);
+    match &skill.python {
+        Some(python) => format!(
+            "- {} (python import `{}`): {description}",
+            skill.name, python.import_name
+        ),
+        None => format!("- {}: {description}", skill.name),
     }
-    lines.push(format!(
-        "    <description>{}</description>",
-        escape_xml(&inventory_description(skill))
-    ));
-    lines.push(format!(
-        "    <location>{}</location>",
-        escape_xml(&skill.file_path.display().to_string())
-    ));
-    if skill.claude.is_some() {
-        lines.push(format!(
-            "    <load>await rlm.load_skill(\"{}\", args=\"\")</load>",
-            escape_xml(&skill.name)
-        ));
-    }
-    lines.push("  </skill>".to_string());
-    lines.join("\n")
 }
 
 /// Claude Code's listing cap for one skill's description
@@ -320,15 +301,6 @@ fn inventory_description(skill: &Skill) -> String {
     } else {
         text
     }
-}
-
-pub(crate) fn escape_xml(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 /// The slash command names a skill answers to, for the command listings:

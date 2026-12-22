@@ -128,12 +128,11 @@ impl SessionUi {
             }
             self.rebuild_transcript(view).await;
             // Claude Code puts the prompt back in the input to edit and resend.
-            if restore_conversation
-                && let Some(text) = conversation.get("editorText").and_then(Value::as_str)
-                && view.editor.get_text().trim().is_empty()
-            {
-                view.editor.set_text(text);
-            }
+            let prompt = conversation
+                .get("editorText")
+                .and_then(Value::as_str)
+                .filter(|_| restore_conversation);
+            restore_editor_after_move(view, prompt, conversation);
         }
         // One status row: a later note replaces an earlier one.
         let notes = rewind_notes(&data, restore_conversation, summarize);
@@ -142,6 +141,33 @@ impl SessionUi {
         }
         self.dirty = true;
         Ok(())
+    }
+}
+
+/// The editor after a conversation move: the moved-over `prompt` when the
+/// editor is empty, then the input the user had queued on the abandoned
+/// branch (the daemon's `restoredQueuedText`, absent from older daemons)
+/// below whatever the editor holds.
+pub(super) fn restore_editor_after_move(view: &mut AgentView, prompt: Option<&str>, data: &Value) {
+    let mut text = view.editor.get_text();
+    if let Some(prompt) = prompt
+        && text.trim().is_empty()
+    {
+        text = prompt.to_string();
+    }
+    if let Some(queued) = data
+        .get("restoredQueuedText")
+        .and_then(Value::as_str)
+        .filter(|queued| !queued.trim().is_empty())
+    {
+        text = if text.trim().is_empty() {
+            queued.to_string()
+        } else {
+            format!("{}\n\n{queued}", text.trim_end())
+        };
+    }
+    if text != view.editor.get_text() {
+        view.editor.set_text(&text);
     }
 }
 
@@ -182,5 +208,75 @@ pub(super) fn rewind_notes(data: &Value, conversation: bool, summarize: bool) ->
             "Moved to the selected point".to_string()
         });
     }
+    // The harness step of a conversation rewind (absent from older daemons
+    // and when the rewound turns refined nothing).
+    if let Some(harness) = data.get("harness") {
+        let refinements = |count: usize| {
+            if count == 1 {
+                "1 refinement".to_string()
+            } else {
+                format!("{count} refinements")
+            }
+        };
+        let rolled_back = paths(harness, "rolledBack");
+        if rolled_back > 0 {
+            notes.push(format!(
+                "Rolled back {} from the rewound turns",
+                refinements(rolled_back)
+            ));
+        }
+        let kept = paths(harness, "kept");
+        if kept > 0 {
+            let mut reasons: Vec<&str> = Vec::new();
+            for reason in harness
+                .get("kept")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|kept| kept.get("reason").and_then(Value::as_str))
+            {
+                if !reasons.contains(&reason) {
+                    reasons.push(reason);
+                }
+            }
+            notes.push(format!(
+                "Kept {} ({})",
+                refinements(kept),
+                reasons.join("; ")
+            ));
+        }
+        if let Some(error) = harness.get("error").and_then(Value::as_str) {
+            notes.push(format!("Refinements not rolled back: {error}"));
+        }
+    }
     notes
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::rewind_notes;
+
+    #[test]
+    fn a_rewind_notes_the_refinements_it_rolled_back_and_kept() {
+        let data = json!({
+            "conversation": {},
+            "harness": {
+                "rolledBack": [{ "id": "refine_1", "summary": "s", "scope": "local", "edits": 1 }],
+                "kept": [
+                    { "id": "refine_2", "summary": "s", "scope": "global", "reason": "global" },
+                    { "id": "refine_3", "summary": "s", "scope": "global", "reason": "global" },
+                ],
+            },
+        });
+        assert_eq!(
+            rewind_notes(&data, /*conversation*/ true, /*summarize*/ false),
+            vec![
+                "Restored the conversation to before the selected message".to_string(),
+                "Rolled back 1 refinement from the rewound turns".to_string(),
+                "Kept 2 refinements (global)".to_string(),
+            ]
+        );
+    }
 }

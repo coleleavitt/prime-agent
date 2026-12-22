@@ -1957,5 +1957,6 @@ fn admit_notice_sink(agent: &Arc<Agent>) -> crate::features::FeatureNoticeSink {
     })
 }
 
+mod branch_reload;
 mod operations;
 mod stop_after_turn;

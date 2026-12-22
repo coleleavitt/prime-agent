@@ -238,6 +238,10 @@ pub struct HarnessStatePromptOptions {
     /// attribute `Misled` signals to the exact memories shown when a
     /// failure or user correction follows.
     pub record_rendered_memory_ids: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
+    /// Soft cap on the rendered digest in bytes. Lower-ranked entries and
+    /// older refinement events that would cross it fold into the `+N more`
+    /// lines. `None` renders without a cap, byte for byte.
+    pub max_bytes: Option<usize>,
 }
 
 impl std::fmt::Debug for HarnessStatePromptOptions {
@@ -256,6 +260,7 @@ impl std::fmt::Debug for HarnessStatePromptOptions {
                 "record_rendered_memory_ids",
                 &self.record_rendered_memory_ids.is_some(),
             )
+            .field("max_bytes", &self.max_bytes)
             .finish()
     }
 }
@@ -411,16 +416,10 @@ pub fn format_harness_state_for_prompt(
                 "(entries ranked by relevance to the current task; see harness.search)".to_string(),
             );
         }
-        let rendered = entries.iter().take(max_entries_per_kind);
-        if kind == "memory"
-            && let Some(sink) = options.record_rendered_memory_ids.as_ref()
-        {
-            let ids: Vec<String> = rendered.clone().map(|e| e.id.clone()).collect();
-            if let Ok(mut guard) = sink.lock() {
-                guard.extend(ids);
-            }
-        }
-        for entry in rendered {
+        let mut used = options.max_bytes.map(|_| rendered_len(&lines));
+        let mut rendered_ids: Vec<String> = Vec::new();
+        let mut budget_dropped = false;
+        for entry in entries.iter().take(max_entries_per_kind) {
             let arguments_text =
                 if entry.kind == RefinementKind::Skill && !entry.arguments.is_empty() {
                     format!(
@@ -445,7 +444,7 @@ pub fn format_harness_state_for_prompt(
                 } else {
                     String::new()
                 };
-            lines.push(format!(
+            let line = format!(
                 "- [{}] {} ({}, v{}){}{}{}: {}",
                 super::package_harness::harness_entry_label(entry),
                 compact_harness_text(&entry.title, max_content_length),
@@ -462,11 +461,32 @@ pub fn format_harness_state_for_prompt(
                         max_content_length
                     }
                 )
-            ));
+            );
+            if let (Some(budget), Some(used)) = (options.max_bytes, used.as_mut()) {
+                if *used + line.len() + 1 > budget {
+                    budget_dropped = true;
+                    break;
+                }
+                *used += line.len() + 1;
+            }
+            rendered_ids.push(entry.id.clone());
+            lines.push(line);
         }
-        let overflow = entries.len().saturating_sub(max_entries_per_kind);
+        if kind == "memory"
+            && let Some(sink) = options.record_rendered_memory_ids.as_ref()
+            && let Ok(mut guard) = sink.lock()
+        {
+            guard.extend(rendered_ids.iter().cloned());
+        }
+        let overflow = entries.len().saturating_sub(rendered_ids.len());
         if overflow > 0 {
-            lines.push(format!("- +{overflow} more {kind_name} entries"));
+            if budget_dropped {
+                lines.push(format!(
+                    "- +{overflow} more {kind_name} entries (digest budget; see harness.search)"
+                ));
+            } else {
+                lines.push(format!("- +{overflow} more {kind_name} entries"));
+            }
         }
         if let Some(adjustment) = adjustment {
             for (group, count) in adjustment.withheld.iter().zip(&withheld_counts) {
@@ -499,6 +519,7 @@ pub fn format_harness_state_for_prompt(
         lines.push(String::new());
     }
     lines.push(format!("recent refinements: {}", state.refinements.len()));
+    let mut event_lines: Vec<String> = Vec::new();
     for event in state
         .refinements
         .iter()
@@ -521,7 +542,7 @@ pub fn format_harness_state_for_prompt(
                 compact_harness_text(&event.outcome, max_content_length)
             )
         };
-        lines.push(format!(
+        event_lines.push(format!(
             "- [{}] {}: {}{}",
             event.id,
             compact_harness_text(&event.trigger, max_content_length),
@@ -529,11 +550,26 @@ pub fn format_harness_state_for_prompt(
             outcome
         ));
     }
-    let refinement_overflow = state.refinements.len().saturating_sub(max_refinements);
+    if let Some(budget) = options.max_bytes {
+        let mut used = rendered_len(&lines) + rendered_len(&event_lines);
+        let mut skip = 0;
+        while used > budget && skip + 1 < event_lines.len() {
+            used -= event_lines[skip].len() + 1;
+            skip += 1;
+        }
+        event_lines.drain(..skip);
+    }
+    let shown = event_lines.len();
+    lines.extend(event_lines);
+    let refinement_overflow = state.refinements.len().saturating_sub(shown);
     if refinement_overflow > 0 {
         lines.push(format!("- +{refinement_overflow} older refinement events"));
     }
     lines.join("\n").trim().to_string()
+}
+
+fn rendered_len(lines: &[String]) -> usize {
+    lines.iter().map(|line| line.len() + 1).sum()
 }
 
 /// Bump when the fingerprinted material or its canonical serialization
@@ -731,5 +767,120 @@ fn kind_for(name: &str) -> RefinementKind {
         "skill" => RefinementKind::Skill,
         "factory" => RefinementKind::Factory,
         _ => RefinementKind::Subagent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::refinement::{HarnessRefinementEvent, empty_harness_state};
+
+    fn entry(kind: RefinementKind, id: &str, content: &str) -> HarnessEntry {
+        HarnessEntry {
+            id: id.to_string(),
+            kind,
+            title: format!("title {id}"),
+            content: content.to_string(),
+            path: format!("{id}.md"),
+            scope: None,
+            reference: serde_json::Map::new(),
+            arguments: serde_json::Map::new(),
+            metadata: serde_json::Map::new(),
+            source: "test".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            version: 1,
+            targets_fingerprints: Vec::new(),
+            lane: crate::refinement::RefinementLane::default(),
+            extensions: serde_json::Map::new(),
+        }
+    }
+
+    fn state_with_memories(count: usize, refinements: usize) -> HarnessState {
+        let mut state = empty_harness_state();
+        let memories = state.entries.get_mut(&RefinementKind::Memory).unwrap();
+        for i in 0..count {
+            let id = format!("mem-{i:02}");
+            memories.insert(
+                id.clone(),
+                entry(RefinementKind::Memory, &id, &"memory detail ".repeat(20)),
+            );
+        }
+        for i in 0..refinements {
+            state.refinements.push(HarnessRefinementEvent {
+                id: format!("ref-{i:02}"),
+                trigger: format!("trigger {i} ").repeat(10),
+                changes: vec![format!("changed mem-{i:02}")],
+                evidence: String::new(),
+                outcome: String::new(),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+                reason: None,
+            });
+        }
+        state
+    }
+
+    fn options(max_bytes: Option<usize>) -> HarnessStatePromptOptions {
+        HarnessStatePromptOptions {
+            max_entries_per_kind: Some(50),
+            max_refinements: Some(50),
+            max_bytes,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn unbudgeted_render_lists_everything() {
+        let state = state_with_memories(20, 10);
+        let out = format_harness_state_for_prompt(&state, &options(None));
+        assert!(!out.contains("digest budget"));
+        assert!(!out.contains("older refinement events"));
+        for i in 0..20 {
+            assert!(
+                out.contains(&format!("[global:mem-{i:02}]")),
+                "missing mem-{i:02}"
+            );
+        }
+        for i in 0..10 {
+            assert!(out.contains(&format!("[ref-{i:02}]")), "missing ref-{i:02}");
+        }
+    }
+
+    #[test]
+    fn budget_folds_entries_and_old_refinements() {
+        let state = state_with_memories(40, 30);
+        let unbudgeted = format_harness_state_for_prompt(&state, &options(None));
+        let budget = 6_000;
+        assert!(unbudgeted.len() > budget);
+
+        let out = format_harness_state_for_prompt(&state, &options(Some(budget)));
+        // The `+N more` trailers may sit just past the cap.
+        assert!(out.len() <= budget + 200, "len {}", out.len());
+        assert!(out.contains("more memory entries (digest budget; see harness.search)"));
+        assert!(out.contains("older refinement events"));
+        assert!(out.contains("[ref-29]"), "newest refinement should survive");
+        assert!(
+            !out.contains("[ref-00]"),
+            "oldest refinement should drop first"
+        );
+    }
+
+    #[test]
+    fn memory_sink_records_only_rendered_ids() {
+        let state = state_with_memories(40, 0);
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let opts = HarnessStatePromptOptions {
+            record_rendered_memory_ids: Some(sink.clone()),
+            ..options(Some(4_500))
+        };
+        let out = format_harness_state_for_prompt(&state, &opts);
+        let ids = sink.lock().unwrap().clone();
+        assert!(!ids.is_empty());
+        assert!(ids.len() < 40);
+        for id in &ids {
+            assert!(out.contains(&format!("[global:{id}]")), "{id} not rendered");
+        }
     }
 }

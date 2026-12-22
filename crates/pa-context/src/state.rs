@@ -172,6 +172,58 @@ impl ContextState {
         self.frozen = None;
         self.tags.retain(|key, _| key.starts_with("t:"));
     }
+
+    /// Follow a branch move (a rewind, a tree move) to the conversation
+    /// whose message keys are `present`. A folded chunk whose end key is not
+    /// on it summarizes turns the model can no longer see, so that chunk and
+    /// every later compartment are dropped, and the historian refolds what is
+    /// left of them; tags, drops and queued drops of messages that are gone
+    /// are forgotten. An end key in a scheme older than [`crate::message`]'s
+    /// (users keyed by time) is left to the request's anchor repair, which
+    /// re-finds it through its tool outputs.
+    pub(crate) fn retain_branch(&mut self, present: &std::collections::HashSet<&str>) {
+        let mut opening = 0;
+        let gone_from = self
+            .compartments
+            .iter()
+            .enumerate()
+            .find_map(|(index, compartment)| {
+                if compartment.start_key.is_some() {
+                    opening = index;
+                }
+                let end = compartment.end_key.as_deref()?;
+                (current_key_scheme(end) && !present.contains(end)).then_some(opening)
+            });
+        if let Some(gone_from) = gone_from {
+            self.compartments.truncate(gone_from);
+            self.applied = self.applied.min(gone_from);
+            if self
+                .frozen
+                .as_ref()
+                .is_some_and(|frozen| frozen.covers > gone_from)
+            {
+                self.frozen = None;
+            }
+        }
+        self.tags.retain(|key, _| present.contains(key.as_str()));
+        let tags: BTreeSet<u32> = self.tags.values().copied().collect();
+        self.dropped.retain(|tag| tags.contains(tag));
+        self.queued.retain(|tag| tags.contains(tag));
+    }
+}
+
+/// Whether `key` is in the scheme [`crate::message`] keys messages with
+/// now: a tool call id, an assistant timestamp, or a user or input row's
+/// 16-hex-digit text fingerprint (each with an optional `#n` occurrence).
+fn current_key_scheme(key: &str) -> bool {
+    let base = key.split('#').next().unwrap_or(key);
+    match base.split_once(':') {
+        Some(("t" | "a", _)) => true,
+        Some(("u" | "c", fingerprint)) => {
+            fingerprint.len() == 16 && fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }
+        _ => false,
+    }
 }
 
 /// The name prefix of a session's state document.
@@ -232,8 +284,14 @@ impl Store {
             let body = match stored {
                 Some(body) => body,
                 None => match std::fs::read_to_string(&self.file) {
-                    Ok(text) if serde_json::from_str::<ContextState>(&text).is_ok() => text,
-                    _ => return Ok((None, None)),
+                    Ok(text) => match serde_json::from_str::<ContextState>(&text) {
+                        Ok(_) => text,
+                        Err(error) => {
+                            back_up_corrupt(&self.file, &error);
+                            return Ok((None, None));
+                        }
+                    },
+                    Err(_) => return Ok((None, None)),
                 },
             };
             Ok((Some(body.clone()), Some(body)))
@@ -290,16 +348,56 @@ pub(crate) fn path(session_artifact_dir: &Path) -> PathBuf {
     session_artifact_dir.join("context").join("state.json")
 }
 
+/// The state in a document body; one that does not parse is a fresh state,
+/// logged so the reset is not silent.
 fn parse(body: &str) -> ContextState {
-    serde_json::from_str(body).unwrap_or_default()
+    serde_json::from_str(body).unwrap_or_else(|error| {
+        tracing::warn!(
+            target: "pa_context",
+            %error,
+            "context state document does not parse; starting fresh"
+        );
+        ContextState::default()
+    })
 }
 
-/// The state in the file at `path`; a missing or unreadable file is a fresh state.
+/// The state in the file at `path`; a missing file is a fresh state. One that
+/// cannot be read or parsed is a fresh state too, logged, and a corrupt file
+/// is copied to `state.json.corrupt` before the next save overwrites it.
 fn load_file(path: &Path) -> ContextState {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ContextState::default();
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "pa_context",
+                %error,
+                path = %path.display(),
+                "context state file not read; starting fresh"
+            );
+            return ContextState::default();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        back_up_corrupt(path, &error);
+        ContextState::default()
+    })
+}
+
+/// Copy the unparsable state file at `path` to `state.json.corrupt` before
+/// the next save overwrites it, and log the reset.
+fn back_up_corrupt(path: &Path, error: &serde_json::Error) {
+    let backup = path.with_extension("json.corrupt");
+    let backed_up = std::fs::copy(path, &backup).is_ok();
+    tracing::warn!(
+        target: "pa_context",
+        %error,
+        path = %path.display(),
+        backup = backed_up.then(|| backup.display().to_string()),
+        "context state file does not parse; starting fresh"
+    );
 }
 
 /// Write `state` to the file at `path` atomically.
@@ -313,4 +411,88 @@ fn save_file(path: &Path, state: &ContextState) -> std::io::Result<()> {
         serde_json::to_vec_pretty(state).map_err(std::io::Error::other)?,
     )?;
     std::fs::rename(tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{Compartment, ContextState, Frozen};
+
+    fn compartment(start: Option<&str>, end: Option<&str>, title: &str) -> Compartment {
+        Compartment {
+            start_key: start.map(str::to_string),
+            end_key: end.map(str::to_string),
+            start_tag: 1,
+            end_tag: 2,
+            title: title.to_string(),
+            importance: 50,
+            tiers: Default::default(),
+            created_ms: 0,
+        }
+    }
+
+    /// A rewind into folded history: the chunk that straddles the rewind
+    /// point (its end key was rewound away) is dropped to be refolded, not
+    /// re-anchored onto the kept span; the chunk before it stays, and the
+    /// gone messages' tags and queued drops are forgotten.
+    #[test]
+    fn a_branch_change_drops_a_straddling_compartment() {
+        let kept_user = "u:00000000000000aa";
+        let mut state = ContextState {
+            compartments: vec![
+                compartment(Some(kept_user), Some("t:call-2"), "kept"),
+                compartment(Some("t:call-3"), None, "straddles, part 1"),
+                compartment(None, Some("t:call-9"), "straddles, part 2"),
+            ],
+            applied: 3,
+            frozen: Some(Frozen {
+                text: "history".to_string(),
+                covers: 3,
+            }),
+            ..ContextState::default()
+        };
+        for key in [kept_user, "t:call-2", "t:call-3", "t:call-9"] {
+            state.tag_for(key);
+        }
+        state.queued.extend([3, 4]);
+        state.dropped.insert(4);
+        let present: HashSet<&str> = [kept_user, "t:call-2", "t:call-3"].into_iter().collect();
+
+        state.retain_branch(&present);
+
+        assert_eq!(
+            state
+                .compartments
+                .iter()
+                .map(|c| c.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["kept"]
+        );
+        assert_eq!(state.applied, 1);
+        assert_eq!(state.frozen, None);
+        assert_eq!(state.tags.len(), 3);
+        assert!(!state.tags.contains_key("t:call-9"));
+        assert_eq!(state.queued.iter().copied().collect::<Vec<_>>(), vec![3]);
+        assert!(state.dropped.is_empty());
+        assert_eq!(state.last_tag, 4, "tags are never handed out twice");
+    }
+
+    /// A chunk whose end key predates the current key scheme is kept for the
+    /// request's anchor repair (the key-scheme migration).
+    #[test]
+    fn a_branch_change_keeps_a_chunk_with_an_old_scheme_end_key() {
+        let mut state = ContextState {
+            compartments: vec![compartment(
+                Some("t:call-1"),
+                Some("u:1733000000000"),
+                "old keys",
+            )],
+            applied: 1,
+            ..ContextState::default()
+        };
+        state.retain_branch(&["t:call-1"].into_iter().collect());
+        assert_eq!(state.compartments.len(), 1);
+        assert_eq!(state.applied, 1);
+    }
 }

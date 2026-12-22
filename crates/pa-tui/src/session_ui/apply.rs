@@ -758,6 +758,10 @@ impl SessionUi {
                 if feature == super::session_modes::COORDINATOR_FEATURE {
                     self.coordinator_mode = super::session_modes::enabled(&status);
                 }
+                if feature == super::session_modes::CONTEXT_FEATURE {
+                    self.context_queued = super::session_modes::queued_tokens(&status);
+                    view.chrome.context_queued = self.context_queued;
+                }
                 crate::feature_panel::apply_status(&mut self.feature_panels, &feature, &status);
                 view.chrome.feature_panel = crate::feature_panel::rows(&self.feature_panels);
                 self.dirty = true;

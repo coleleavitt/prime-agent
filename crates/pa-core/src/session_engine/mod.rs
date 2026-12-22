@@ -59,6 +59,7 @@ pub mod refine;
 mod refinement_gate;
 pub mod reminders;
 pub mod request_timing;
+pub mod rewound_kernel;
 pub mod rlm_fork;
 pub mod rlm_host;
 pub mod rlm_in_process;
@@ -246,8 +247,11 @@ pub struct AgentSession {
     /// in-flight run and prepares against its result; reads and writes
     /// keep using the session lock meanwhile.
     compaction_flight: Arc<tokio::sync::Mutex<()>>,
-    /// Refinement runs currently planning or committing (`refine.status`'s
-    /// `in_flight`): every run holds its flight guard for its whole body.
+    /// One refinement at a time, from planning (an automatic round: from
+    /// its review) through the commit; see [`refine::RefinementFlightGuard`].
+    refinement_flight: Arc<tokio::sync::Mutex<()>>,
+    /// Whether a refinement holds the flight (`refine.status`'s
+    /// `in_flight`).
     refinements_in_flight: Arc<std::sync::atomic::AtomicUsize>,
     refinement_cancel: std::sync::Mutex<pa_agent::abort::AbortController>,
     /// The session's semantic-edge recorder (TS
@@ -398,6 +402,7 @@ impl AgentSession {
             terminal_pump_shutdown,
             per_turn_memory_marker: std::sync::Mutex::new(0),
             compaction_flight: Arc::new(tokio::sync::Mutex::new(())),
+            refinement_flight: Arc::new(tokio::sync::Mutex::new(())),
             refinements_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             refinement_cancel: std::sync::Mutex::default(),
             usage_store,

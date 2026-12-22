@@ -3,6 +3,11 @@
 //! (oldest first). Protected sessions (resident workers, active scheduled jobs)
 //! are counted but never archived; restore moves a session back before its
 //! worker spawns, so every selector still finds it.
+//!
+//! An archived session's scratchpad (its children's too) is deleted: it holds
+//! the model's temporary files, often build trees and downloads many gigabytes
+//! large. The rest of the artifact directory stays, kernel snapshot included,
+//! so a restored session resumes with its variables.
 
 use std::collections::HashSet;
 use std::fs;
@@ -98,6 +103,9 @@ pub fn sweep_sessions(
     }
     fs::create_dir_all(archive_dir)
         .with_context(|| format!("create archive dir {}", archive_dir.display()))?;
+    let artifacts_root = sessions_dir
+        .parent()
+        .map(|root| root.join("session-artifacts"));
     let mut archived = Vec::new();
     for candidate in doomed {
         let destination = archive_dir.join(session_file_name(&candidate.session_id));
@@ -107,7 +115,12 @@ pub fn sweep_sessions(
             continue;
         }
         match move_file(&candidate.path, &destination) {
-            Ok(()) => archived.push(candidate.session_id.clone()),
+            Ok(()) => {
+                if let Some(root) = &artifacts_root {
+                    remove_scratchpads(&root.join(&candidate.session_id));
+                }
+                archived.push(candidate.session_id.clone());
+            }
             Err(error) => {
                 // A failed move leaves the session in place; the sweep retries on its next
                 // pass.
@@ -119,6 +132,29 @@ pub fn sweep_sessions(
         }
     }
     Ok(archived)
+}
+
+/// Delete the scratchpad of the session whose artifact directory is
+/// `artifact_dir`, then its children's (`session-artifacts/<child id>/`).
+/// A failure is logged and leaves the rest in place.
+fn remove_scratchpads(artifact_dir: &Path) {
+    let scratchpad = artifact_dir.join(pa_core::session_engine::scratch::SCRATCHPAD_DIR);
+    if let Err(error) = fs::remove_dir_all(&scratchpad)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!(
+            "session archive: could not remove {}: {error}",
+            scratchpad.display()
+        );
+    }
+    let Ok(children) = fs::read_dir(artifact_dir.join("session-artifacts")) else {
+        return;
+    };
+    for child in children.flatten() {
+        if child.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_scratchpads(&child.path());
+        }
+    }
 }
 
 /// Rename with a copy+delete fallback (rename fails across filesystems).
@@ -243,4 +279,52 @@ pub(crate) async fn run_archive_sweep(
         supervisor.note_sessions_archived(archived.len());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_store::SessionFile;
+
+    #[test]
+    fn archiving_removes_scratchpads_and_keeps_the_kernel_snapshot() {
+        let root = std::env::temp_dir().join(format!("pa-archive-test-{}", std::process::id()));
+        let sessions = root.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let mut store = SessionFile::create("/work", None, 0);
+        let id = store.session_id().to_string();
+        store.set_path(sessions.join(session_file_name(&id)));
+        store
+            .persist_entry("custom", serde_json::json!({"customType": "t", "data": {}}))
+            .unwrap();
+
+        let artifacts = root.join("session-artifacts").join(&id);
+        let child = artifacts.join("session-artifacts").join("child-1");
+        for dir in [artifacts.join("scratchpad/build"), child.join("scratchpad")] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("big.bin"), b"x").unwrap();
+        }
+        fs::write(artifacts.join("kernel-state.dill"), b"state").unwrap();
+        fs::write(child.join("kernel-state.dill"), b"state").unwrap();
+
+        let archived = sweep_sessions(
+            &sessions,
+            &root.join(ARCHIVE_DIR_NAME),
+            &HashSet::new(),
+            &SessionArchivePolicy {
+                max_age_days: None,
+                max_sessions: Some(0),
+            },
+            SystemTime::now(),
+        )
+        .unwrap();
+
+        assert_eq!(archived, vec![id]);
+        assert!(!artifacts.join("scratchpad").exists());
+        assert!(!child.join("scratchpad").exists());
+        assert!(artifacts.join("kernel-state.dill").exists());
+        let kept = child.join("kernel-state.dill").exists();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(kept);
+    }
 }

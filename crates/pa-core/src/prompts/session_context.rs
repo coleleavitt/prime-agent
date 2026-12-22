@@ -17,10 +17,11 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::resources::instructions::RenderBudget;
 use crate::skills::Skill;
 
 /// The fingerprint format a context row's details carry.
-pub const CONTEXT_FINGERPRINT_VERSION: u32 = 1;
+pub const CONTEXT_FINGERPRINT_VERSION: u32 = 2;
 
 /// The suffix of every context row: the model should use it, not recite it
 /// (Claude Code's `rD`).
@@ -104,13 +105,16 @@ pub struct SessionContext {
     /// The typed agent definitions `rlm.spawn(agent=...)` can run
     /// ([`crate::agents::agent_listing`]); empty lists none.
     pub agent_types: String,
+    /// The model's context window in tokens, which sizes the skills
+    /// listing's budget (`None`: the fallback budget).
+    pub context_window: Option<u64>,
 }
 
-/// One skill's `<skill>` entry in the inventory.
+/// One skill's `- name: description` line in the inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillEntry {
     pub name: String,
-    pub xml: String,
+    pub line: String,
 }
 
 /// What a context row announced: the comparison side a delta is computed
@@ -150,7 +154,7 @@ pub fn skill_entries(skills: &[Skill]) -> Vec<SkillEntry> {
         .filter(|skill| !skill.disable_model_invocation)
         .map(|skill| SkillEntry {
             name: skill.name.clone(),
-            xml: crate::skills::skill_inventory_entry(skill),
+            line: crate::skills::skill_inventory_entry(skill),
         })
         .collect()
 }
@@ -193,8 +197,10 @@ pub fn render_instruction_files_update(changed: &[InstructionFile], removed: &[S
         let mut body = vec![
             "These instruction files changed \u{2014} each replaces its earlier copy, and the project context above still applies otherwise:".to_string(),
         ];
+        let mut budget = RenderBudget::default();
         for file in changed {
-            body.push(format!("## {}\n\n{}", file.path, file.content));
+            let content = budget.take(&file.content, &file.path);
+            body.push(format!("## {}\n\n{content}", file.path));
         }
         parts.push(body.join("\n\n"));
     }
@@ -204,16 +210,83 @@ pub fn render_instruction_files_update(changed: &[InstructionFile], removed: &[S
     parts.join("\n\n")
 }
 
-/// The skills inventory (the text the system prompt's tail used to carry).
+/// The skills listing's fallback budget in chars when the context window is
+/// unknown (Claude Code's default).
+const FALLBACK_SKILL_LISTING_CHARS: usize = 8_000;
+
+/// Descriptions shorter than this are not worth listing; below it the
+/// listing falls back to names only.
+const MIN_LISTED_DESCRIPTION_CHARS: usize = 20;
+
+/// The skills listing's budget in chars: `SLASH_COMMAND_TOOL_CHAR_BUDGET`
+/// when set, else 1% of the context window at 4 chars per token.
+fn skill_listing_budget(context_window: Option<u64>) -> usize {
+    if let Some(budget) = std::env::var("SLASH_COMMAND_TOOL_CHAR_BUDGET")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|budget| *budget > 0)
+    {
+        return budget;
+    }
+    context_window
+        .filter(|window| *window > 0)
+        .map_or(FALLBACK_SKILL_LISTING_CHARS, |window| {
+            usize::try_from(window.saturating_mul(4) / 100).unwrap_or(usize::MAX)
+        })
+}
+
+/// The skill lines fitted to `budget` chars (Claude Code's listing): whole
+/// when they fit, else every description cut to an even share of what the
+/// heads (name and python import) leave, else heads only.
+fn budgeted_skill_lines(entries: &[SkillEntry], budget: usize) -> Vec<String> {
+    let full_len = entries
+        .iter()
+        .map(|entry| entry.line.chars().count())
+        .sum::<usize>()
+        + entries.len().saturating_sub(1);
+    if full_len <= budget {
+        return entries.iter().map(|entry| entry.line.clone()).collect();
+    }
+    let split = |line: &str| -> (String, String) {
+        match line.split_once(": ") {
+            Some((head, description)) => (head.to_string(), description.to_string()),
+            None => (line.to_string(), String::new()),
+        }
+    };
+    let parts: Vec<(String, String)> = entries.iter().map(|entry| split(&entry.line)).collect();
+    let heads_len = parts
+        .iter()
+        .map(|(head, _)| head.chars().count() + 2)
+        .sum::<usize>()
+        + entries.len().saturating_sub(1);
+    let share = budget.saturating_sub(heads_len) / entries.len().max(1);
+    if share < MIN_LISTED_DESCRIPTION_CHARS {
+        return parts.into_iter().map(|(head, _)| head).collect();
+    }
+    parts
+        .into_iter()
+        .map(|(head, description)| {
+            if description.chars().count() <= share {
+                format!("{head}: {description}")
+            } else {
+                let cut: String = description.chars().take(share - 1).collect();
+                format!("{head}: {cut}\u{2026}")
+            }
+        })
+        .collect()
+}
+
+/// The skills inventory, fitted to the listing budget for `context_window`.
 #[must_use]
-pub fn render_skills(entries: &[SkillEntry]) -> String {
+pub fn render_skills(entries: &[SkillEntry], context_window: Option<u64>) -> String {
     if entries.is_empty() {
         return String::new();
     }
     let mut lines = crate::skills::skill_inventory_preamble();
-    lines.push("<available_skills>".to_string());
-    lines.extend(entries.iter().map(|entry| entry.xml.clone()));
-    lines.push("</available_skills>".to_string());
+    lines.extend(budgeted_skill_lines(
+        entries,
+        skill_listing_budget(context_window),
+    ));
     lines.join("\n")
 }
 
@@ -224,10 +297,8 @@ pub fn render_skills_update(added: &[SkillEntry], removed: &[String]) -> String 
     if !added.is_empty() {
         let mut lines = vec![
             "New or changed skills are now available (each replaces any earlier entry of the same name):".to_string(),
-            "<available_skills>".to_string(),
         ];
-        lines.extend(added.iter().map(|entry| entry.xml.clone()));
-        lines.push("</available_skills>".to_string());
+        lines.extend(added.iter().map(|entry| entry.line.clone()));
         parts.push(lines.join("\n"));
     }
     if !removed.is_empty() {
@@ -472,6 +543,8 @@ pub struct SessionContextInputs<'a> {
     pub date: String,
     /// The agent-type listing (`None`: spawning is off or no type exists).
     pub agent_types: Option<String>,
+    /// The model's context window, which sizes the skill listing budget.
+    pub context_window: Option<u64>,
 }
 
 impl SessionContext {
@@ -497,6 +570,7 @@ impl SessionContext {
             environment: inputs.environment,
             date: inputs.date,
             agent_types: inputs.agent_types.unwrap_or_default(),
+            context_window: inputs.context_window,
         }
     }
 
@@ -513,7 +587,7 @@ impl SessionContext {
             skills: self
                 .skills
                 .iter()
-                .map(|entry| (entry.name.clone(), sha256_hex(&entry.xml)))
+                .map(|entry| (entry.name.clone(), sha256_hex(&entry.line)))
                 .collect(),
             mcp_servers: self.mcp_servers.clone(),
             environment: self.environment.clone(),
@@ -531,7 +605,7 @@ impl SessionContext {
     pub fn render_full(&self) -> String {
         let sections = [
             render_instruction_files(&self.instruction_files),
-            render_skills(&self.skills),
+            render_skills(&self.skills, self.context_window),
             render_mcp_servers(&self.mcp_servers),
             self.agent_types.clone(),
             render_environment(&self.environment),
@@ -581,7 +655,7 @@ impl SessionContext {
             .skills
             .iter()
             .filter(|entry| {
-                previous_skills.get(entry.name.as_str()).copied() != Some(&*sha256_hex(&entry.xml))
+                previous_skills.get(entry.name.as_str()).copied() != Some(&*sha256_hex(&entry.line))
             })
             .cloned()
             .collect();
@@ -670,4 +744,49 @@ pub fn civil_date_from_days(days: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SkillEntry, budgeted_skill_lines};
+
+    fn entry(name: &str, line: &str) -> SkillEntry {
+        SkillEntry {
+            name: name.to_string(),
+            line: line.to_string(),
+        }
+    }
+
+    fn entries() -> Vec<SkillEntry> {
+        vec![
+            entry("plain", &format!("- plain: {}", "a".repeat(200))),
+            entry(
+                "py",
+                &format!("- py (python import `py_mod`): {}", "b: c ".repeat(40)),
+            ),
+        ]
+    }
+
+    #[test]
+    fn lines_that_fit_are_unchanged() {
+        let lines = budgeted_skill_lines(&entries(), 10_000);
+        assert_eq!(
+            lines,
+            entries().into_iter().map(|e| e.line).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_tight_budget_cuts_descriptions_and_keeps_the_import() {
+        let lines = budgeted_skill_lines(&entries(), 200);
+        assert!(lines[0].starts_with("- plain: aaa") && lines[0].ends_with('\u{2026}'));
+        assert!(lines[1].starts_with("- py (python import `py_mod`): b: c"));
+        assert!(lines[1].ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn no_room_for_descriptions_lists_heads() {
+        let lines = budgeted_skill_lines(&entries(), 40);
+        assert_eq!(lines, vec!["- plain", "- py (python import `py_mod`)"]);
+    }
 }

@@ -156,15 +156,19 @@ impl SessionEngine {
             self.session
                 .queue_next_turn_row(crate::session_engine::plan_mode::plan_mode_exited_row());
         }
-        // Features read the mode as `permission_mode`; leaving plan mode
-        // does not overwrite a mode the permissions feature set since.
+        self.sync_plan_permission_mode(enabled);
+        Ok(Some(applied))
+    }
+
+    /// Features read plan mode as `permission_mode`; leaving plan mode does
+    /// not overwrite a mode the permissions feature set since.
+    pub(super) fn sync_plan_permission_mode(&self, enabled: bool) {
         let session_id = &self.feature_context.session_id;
         if enabled {
             crate::features::set_session_permission_mode(session_id, "plan");
         } else if crate::features::session_permission_mode(session_id) == "plan" {
             crate::features::set_session_permission_mode(session_id, "default");
         }
-        Ok(Some(applied))
     }
 
     /// Adopt the plan mode a host restored from its own durable store (the

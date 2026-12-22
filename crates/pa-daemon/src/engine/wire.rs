@@ -444,20 +444,6 @@ pub enum SideUxRequest {
     /// for the last batch + the last assistant text; gated by
     /// [`pa_core::settings::SideUxSettings::tool_use_labels`].
     ToolUseLabel,
-    /// Claude Code's per-turn `[extractMemories]` cadence: at the end of
-    /// a settled turn, run the refinement pipeline's review + apply over
-    /// the full transcript so memories worth saving land now instead of
-    /// waiting for compaction. The engine checks the per-turn marker
-    /// (`user_message_count` compared to [`pa_core::session_engine::AgentSession`]'s
-    /// last-extraction count) + RAVO gates the output.
-    ///
-    /// `user_message_count` is the session's current user-message count
-    /// including the just-settled prompt. The marker advances to this
-    /// value on every non-skipped call so an unchanged prose count
-    /// cannot re-fire. Gated by
-    /// [`pa_core::settings::ExperimentalSettings::per_turn_memory`] /
-    /// `PRIME_AGENT_POST_TURN_MEMORY`.
-    MemoryExtract { user_message_count: u32 },
 }
 
 /// How one side-model UX call ended.
@@ -473,25 +459,6 @@ pub enum SideUxOutcome {
     Disabled,
     /// The model call failed; the user-facing error.
     Failed(String),
-    /// A per-turn `MemoryExtract` applied a refinement; the serialized
-    /// `pa_core::refinement::RefinementResult` JSON travels back to the
-    /// worker so it can inject a `refinement_outcome` custom row — the
-    /// same in-stream primitive compaction's own auto-refine uses, not a
-    /// chrome footer row (Claude Code's `extractMemories` returns its
-    /// `appendSystemMessage` rows to the same chat-stream lane).
-    RefinementApplied { result_json: String },
-    /// A per-turn `MemoryExtract` review returned `should_refine=false`;
-    /// the reviewer's rationale travels back so the worker can inject a
-    /// `refinement_decline` custom row. Without this, ~90% of turns
-    /// silently decline and the loop looks dead
-    /// (`project_trust_loop_fix.md` "decline-visibility gap").
-    RefinementDeclined {
-        /// The trigger reason: `"compact"` or `"per_turn"`.
-        reason: String,
-        /// The reviewer's full rationale (no clipping; the display tail
-        /// is cut on the worker side).
-        rationale: String,
-    },
 }
 
 /// Wire form of one side-question status.

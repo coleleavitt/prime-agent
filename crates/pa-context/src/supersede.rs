@@ -25,7 +25,7 @@ pub(crate) fn superseded(
                 if let AssistantContent::ToolCall(call) = content {
                     calls.insert(
                         call.id.as_str(),
-                        format!("{}\u{0}{}", call.name, call.arguments),
+                        format!("{}\u{0}{}", call.name, canonical(&call.arguments)),
                     );
                 }
             }
@@ -54,4 +54,39 @@ pub(crate) fn superseded(
         .collect();
     out.sort_unstable();
     out
+}
+
+/// `arguments` with object keys sorted at every depth, so calls that differ
+/// only in key order share a fingerprint (`serde_json`'s `preserve_order` keeps
+/// insertion order otherwise).
+fn canonical(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            serde_json::Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.clone(), canonical(value)))
+                    .collect(),
+            )
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonical).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::canonical;
+
+    #[test]
+    fn key_order_does_not_change_fingerprint() {
+        let a = serde_json::json!({"path": "a.rs", "range": {"start": 1, "end": 9}});
+        let b: serde_json::Value =
+            serde_json::from_str(r#"{ "range": {"end": 9, "start": 1}, "path": "a.rs" }"#).unwrap();
+        assert_eq!(canonical(&a).to_string(), canonical(&b).to_string());
+    }
 }

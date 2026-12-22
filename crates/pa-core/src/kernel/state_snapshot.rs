@@ -42,6 +42,9 @@ pub struct RestoreResult {
     pub failed: Vec<SnapshotSkip>,
     /// The restored snapshot's own stale names (see [`SnapshotResult::stale`]).
     pub stale: Vec<SnapshotSkip>,
+    /// Names the restored snapshot did not save (see [`SnapshotResult::skipped`]), from its
+    /// manifest: they were live when it was taken and are missing from the restored namespace.
+    pub skipped: Vec<SnapshotSkip>,
     /// A capture after the restored snapshot did not finish: whatever changed since that
     /// snapshot was committed is missing from the restored namespace.
     pub capture_incomplete: bool,
@@ -66,4 +69,47 @@ pub fn manifest_path_in(artifact_dir: impl AsRef<Path>) -> PathBuf {
 /// `kernel-state.json` -> `kernel-state.incomplete.json`.
 pub(crate) fn incomplete_marker_path(manifest_path: &Path) -> PathBuf {
     manifest_path.with_extension("incomplete.json")
+}
+
+/// Whether `file_name` is a temp file the runtime's snapshot writer stages beside `payload` or
+/// `manifest` (`kernel-state.dill.<random>.tmp`, `kernel-state.json.<random>.tmp`): a commit
+/// renames it away, so one left on disk is from a writer that was killed mid-snapshot.
+pub(crate) fn is_snapshot_temp(file_name: &str, payload: &Path, manifest: &Path) -> bool {
+    [payload, manifest].iter().any(|target| {
+        target
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(|base| file_name.strip_prefix(base))
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .is_some_and(|random| !random.is_empty())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_temps_match_only_the_writers_staging_names() {
+        let payload = snapshot_path_in("/s");
+        let manifest = manifest_path_in("/s");
+        for name in [
+            "kernel-state.dill.i322lxvg.tmp",
+            "kernel-state.json.ab_12.tmp",
+        ] {
+            assert!(is_snapshot_temp(name, &payload, &manifest), "{name}");
+        }
+        for name in [
+            "kernel-state.dill",
+            "kernel-state.json",
+            "kernel-state.incomplete.json",
+            "kernel-state.dill.tmp",
+            "kernel-state.dillx.tmp",
+            "other.dill.abc.tmp",
+            "kernel-state.dill.abc.tmp.bak",
+        ] {
+            assert!(!is_snapshot_temp(name, &payload, &manifest), "{name}");
+        }
+    }
 }

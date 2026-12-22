@@ -124,6 +124,10 @@ impl SessionUi {
             ) {
                 self.coordinator_mode = on;
             }
+            if let Some(queued) = super::session_modes::queued_tokens_in_summary(&summary) {
+                self.context_queued = queued;
+                view.chrome.context_queued = queued;
+            }
             self.apply_feature_questions(
                 super::feature_confirm::questions_from_summary(&summary),
                 view,

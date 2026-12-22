@@ -29,7 +29,7 @@ flowchart TB
     direction LR
     T1{"recurrence<br/>count ≥ 2"}:::gate
     T2{"regression<br/>claimed fp recurs<br/>inside a 20-turn window"}:::gate
-    T3{"turn_interval 25 / compact<br/>→ review call + 20 min cooldown"}:::gate
+    T3{"compact / per turn<br/>→ review call + shared 20 min cooldown"}:::gate
     T4["manual /refine · refine.run()"]:::live
   end
   LED --> T1

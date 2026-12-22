@@ -26,10 +26,11 @@ append; Postgres is a server.
 
 ## Write-through
 
-`pa_core::session::persist_observer` is called from `SessionManager::notify_persist_listeners` after each append
-or rewrite. `pa_session_db::observer` queues the path; one thread per process debounces (400 ms, 2 s cap) and
+`pa_core::session::persist_observer` is called from `SessionManager::notify_persist_listeners` and from the daemon's
+`SessionFile` (`session_store/write.rs`: the rewrite and the durable append, which is where live daemon sessions write)
+after each append or rewrite. `pa_session_db::observer` queues the path; one thread per process debounces (400 ms, 2 s cap) and
 syncs, and on its first batch backfills the session directory (unchanged files cost one stat). Writers that bypass
-the manager (daemon store writes, child usage, notices tail) are picked up by that catch-up and by
+both (tail repair, truncation, notices tail, other tools) are picked up by that catch-up and by
 `session db backfill`. A failed or lost sync never affects the session: the next one reads from where the database
 stopped.
 

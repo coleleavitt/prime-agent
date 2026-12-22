@@ -1,6 +1,6 @@
 //! The lifecycle seams' plumbing: the installed features' answers at the
-//! agent's stop, after a tool batch, around a compaction, and at the
-//! session's end, each composed in installation order.
+//! agent's stop, after a tool batch, around a compaction, after a branch
+//! change, and at the session's end, each composed in installation order.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,6 +89,18 @@ pub(crate) fn observe_compaction(
     }
 }
 
+/// Tell every feature the conversation moved to the branch whose live
+/// context is `messages`.
+pub(crate) fn observe_branch_change(
+    features: &[Arc<dyn SessionFeature>],
+    context: &Arc<SessionFeatureContext>,
+    messages: &[pa_agent::types::AgentMessage],
+) {
+    for feature in features {
+        feature.after_branch_change(context, messages);
+    }
+}
+
 /// The session engine's end-of-session notice: tells the features once,
 /// when the host ends the session or the engine drops, whichever is first.
 pub(crate) struct SessionEndNotice {
@@ -115,6 +127,9 @@ impl SessionEndNotice {
         if self.fired.swap(true, Ordering::SeqCst) {
             return;
         }
+        crate::session_engine::auto_refine_trigger::take_observer_refine_signal(
+            &self.context.session_id,
+        );
         for feature in &self.features {
             feature.on_session_end(&self.context, reason);
         }

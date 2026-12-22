@@ -66,6 +66,9 @@ pub struct ChromeState {
     pub cost_usd: Option<f64>,
     /// Context usage: tokens, window, percent (tray right label).
     pub context: Option<ContextUsage>,
+    /// Tokens `ctx.reduce` has queued to drop on the next request; the
+    /// context figure only shrinks once that request is sent.
+    pub context_queued: u64,
     /// `← manage` hint: shown for persisted (attachable) sessions.
     pub show_manage: bool,
     /// The attached session's RLM depth: a subagent session renders
@@ -611,6 +614,15 @@ pub fn render_tray_with_hint(
             ),
             dim,
         ));
+        if state.context_queued > 0 {
+            right.push(Span::styled(
+                format!(
+                    " \u{00b7} {} queued",
+                    format_token_count(state.context_queued)
+                ),
+                dim,
+            ));
+        }
     }
     let left_width: usize = left.iter().map(|s| str_width(&s.content)).sum();
     let right_width: usize = right.iter().map(|s| str_width(&s.content)).sum();

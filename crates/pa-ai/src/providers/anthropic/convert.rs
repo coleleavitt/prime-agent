@@ -250,39 +250,43 @@ pub fn convert_messages(
         index += 1;
     }
 
-    // Add cache_control to the last user message to cache conversation history.
+    // Two history breakpoints: the last user message (written this request), and the end of the
+    // previous request (the last user message before the final assistant turn), so a long tool
+    // burst still reads the prefix the previous request wrote even past the ~20-block lookback.
+    // With the tools and system breakpoints that makes four, Anthropic's maximum.
     if let Some(cache_control) = cache_control
-        && let Some(last) = params.last_mut()
-        && last.get("role").and_then(|value| value.as_str()) == Some("user")
+        && params
+            .last()
+            .is_some_and(|last| last.get("role").and_then(Value::as_str) == Some("user"))
     {
-        let content_value = &mut last["content"];
-        if let Value::String(text) = content_value {
-            let text = text.clone();
-            *last = json!({
-                "role": "user",
-                "content": [{
-                    "type": "text",
-                    "text": text,
-                    "cache_control": cache_control.to_json(),
-                }],
+        let last_user = params.len() - 1;
+        let previous_end = params[..last_user]
+            .iter()
+            .rposition(|msg| msg.get("role").and_then(Value::as_str) == Some("assistant"))
+            .and_then(|assistant| {
+                params[..assistant]
+                    .iter()
+                    .rposition(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
             });
-        } else if let Value::Array(blocks) = content_value
-            && let Some(last_block) = blocks.last_mut()
-        {
-            let block_type = last_block
-                .get("type")
-                .and_then(|value| value.as_str())
-                .unwrap_or("");
-            if block_type == "text" || block_type == "image" || block_type == "tool_result" {
-                last_block
-                    .as_object_mut()
-                    .expect("content blocks are objects")
-                    .insert("cache_control".into(), cache_control.to_json());
-            }
+        if let Some(previous_end) = previous_end {
+            mark_last_block(&mut params[previous_end], cache_control);
         }
+        mark_last_block(&mut params[last_user], cache_control);
     }
 
     params
+}
+
+fn mark_last_block(message: &mut Value, cache_control: &CacheControl) {
+    let content = &mut message["content"];
+    if let Value::String(text) = content {
+        *content = json!([{ "type": "text", "text": text.clone() }]);
+    }
+    if let Value::Array(blocks) = content
+        && let Some(Value::Object(block)) = blocks.last_mut()
+    {
+        block.insert("cache_control".into(), cache_control.to_json());
+    }
 }
 
 pub fn convert_tools(
@@ -332,5 +336,98 @@ pub(crate) fn map_stop_reason(reason: &str) -> Result<StopReason, String> {
         "tool_use" => Ok(StopReason::ToolUse),
         "refusal" | "sensitive" => Ok(StopReason::Error),
         other => Err(format!("Unhandled stop reason: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models_generated::get_models;
+    use crate::providers::anthropic::params::build_params;
+
+    fn count_markers(value: &Value) -> usize {
+        match value {
+            Value::Object(map) => {
+                usize::from(map.contains_key("cache_control"))
+                    + map.values().map(count_markers).sum::<usize>()
+            }
+            Value::Array(items) => items.iter().map(count_markers).sum(),
+            _ => 0,
+        }
+    }
+
+    fn assistant(content: &Value, stop_reason: &str) -> Value {
+        json!({
+            "role": "assistant",
+            "content": content,
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude",
+            "usage": {
+                "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                "cost": { "input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0 }
+            },
+            "stopReason": stop_reason,
+            "timestamp": 1,
+        })
+    }
+
+    fn context() -> Context {
+        serde_json::from_value(json!({
+            "systemPrompt": "be helpful",
+            "tools": [
+                { "name": "read", "description": "read a file", "parameters": { "type": "object", "properties": {} } },
+                { "name": "write", "description": "write a file", "parameters": { "type": "object", "properties": {} } },
+            ],
+            "messages": [
+                { "role": "user", "content": "first question", "timestamp": 1 },
+                assistant(&json!([{ "type": "text", "text": "answer" }]), "stop"),
+                { "role": "user", "content": "second question", "timestamp": 2 },
+                assistant(&json!([{ "type": "toolCall", "id": "call_1", "name": "read", "arguments": {} }]), "toolUse"),
+                {
+                    "role": "toolResult", "toolCallId": "call_1", "toolName": "read",
+                    "content": [{ "type": "text", "text": "file body" }], "isError": false, "timestamp": 3
+                },
+            ],
+        }))
+        .expect("fixture context")
+    }
+
+    #[test]
+    fn full_request_stays_within_four_breakpoints() {
+        let model = get_models("anthropic")[0];
+        let cache_control = CacheControl { ttl: None };
+        for oauth in [false, true] {
+            let params = build_params(model, &context(), oauth, None, Some(&cache_control));
+            assert_eq!(count_markers(&params), 4, "oauth={oauth}: {params}");
+        }
+    }
+
+    #[test]
+    fn previous_request_end_and_last_user_are_marked() {
+        let model = get_models("anthropic")[0];
+        let messages =
+            convert_messages(&context(), model, false, Some(&CacheControl { ttl: None }));
+        let marked: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, msg)| count_markers(msg) > 0)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(marked, vec![2, messages.len() - 1]);
+        let previous_end = &messages[2]["content"];
+        assert_eq!(previous_end[0]["text"], "second question");
+        assert!(previous_end[0].get("cache_control").is_some());
+    }
+
+    #[test]
+    fn no_cache_control_means_no_breakpoints() {
+        let model = get_models("anthropic")[0];
+        for oauth in [false, true] {
+            assert_eq!(
+                count_markers(&build_params(model, &context(), oauth, None, None)),
+                0
+            );
+        }
     }
 }

@@ -129,7 +129,6 @@ pub struct BranchSummarySettings {
 #[serde(rename_all = "camelCase")]
 pub struct AutoRefineSettings {
     pub enabled: Option<bool>,
-    pub turn_interval: Option<u64>,
     pub compact: Option<bool>,
     pub cooldown_ms: Option<u64>,
 }

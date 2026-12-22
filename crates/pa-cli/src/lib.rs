@@ -54,8 +54,6 @@ pub(crate) mod prompt_command;
 pub(crate) mod proposals_command;
 pub(crate) mod provider_login;
 pub(crate) mod prune_command;
-#[cfg(feature = "session-db")]
-pub(crate) mod session_db_command;
 pub(crate) mod public_command;
 pub(crate) mod recipe_command;
 pub(crate) mod resume_selector;
@@ -63,6 +61,8 @@ pub(crate) mod routines_command;
 #[cfg(feature = "rules")]
 pub(crate) mod rules_command;
 pub(crate) mod self_update;
+#[cfg(feature = "session-db")]
+pub(crate) mod session_db_command;
 pub(crate) mod session_export;
 pub(crate) mod sessions_table_format;
 pub(crate) mod skills_command;

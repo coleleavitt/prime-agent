@@ -247,6 +247,11 @@ pub fn context_source(config: ContextSourceConfig) -> SessionContextSource {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let tools: Vec<&str> = config.tools.iter().map(String::as_str).collect();
+        let context_window = config
+            .model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .context_window;
         SessionContext::build(SessionContextInputs {
             instruction_files: if config.load_instruction_files {
                 instruction_files(&cwd, &config.instruction_options)
@@ -266,6 +271,7 @@ pub fn context_source(config: ContextSourceConfig) -> SessionContextSource {
             mcp_servers: &config.mcp_servers,
             environment: probe_environment(&cwd, &config),
             date: today_utc(),
+            context_window: (context_window > 0).then_some(context_window),
         })
     })
 }

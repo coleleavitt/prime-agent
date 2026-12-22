@@ -115,7 +115,7 @@ pub fn fixed_categories(inputs: &BreakdownInputs<'_>) -> Vec<ContextCategory> {
         },
         ContextCategory {
             name: SKILLS,
-            tokens: estimate_text_tokens(&render_skills(&context.skills)),
+            tokens: estimate_text_tokens(&render_skills(&context.skills, context.context_window)),
         },
     ]
 }

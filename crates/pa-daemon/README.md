@@ -297,10 +297,29 @@ path.
 `/rewind` (`rewind` module, capability `rewind`): `get_rewind_checkpoints`
 lists the active branch's user prompts with each one's code-restore summary
 (from the session's `pa_core::file_history`, at the time the prompt's entry
-was written); `rewind` settles the running turn, restores the code first,
-then moves the conversation through the `navigate_tree` path onto the prompt
-(the prompt's text returns as `editorText`; `summarize` is "Summarize from
-here", the abandoned-branch summary).
+was written); `rewind` holds the queued-work pause, cancels the abandoned
+branch's refinements, settles the running turn, restores the code first, then
+moves the conversation through the `navigate_tree` path onto the prompt (the
+prompt's text returns as `editorText`; `summarize` is "Summarize from here",
+the abandoned-branch summary). A tree move or rewind also returns the user's
+queued text prompts (the steers an abort parked in the agent, then the
+worker's lanes) as the optional `restoredQueuedText`, which the TUI appends to
+the editor; host notices stay queued. Background refinement rows are fenced on
+the worker's navigation epoch, which every move bumps, and written once by
+`worker::emit_committed_refinement` with the engine's own entry ids (a daemon
+session's engine keeps its session in memory). A rewind that moves the
+conversation also rolls back the session-local harness refinements the rewound
+turns made (named on the abandoned path, or minted at or after the prompt;
+`pa_core::session_engine::refine::roll_back_rewound_refinements`, newest first
+under the store lock, each recorded as a `prime-agent.refinement` audit row with
+`rollbackOf`), keeps global ones and learned skills or teammates, and answers
+both lists as the optional `harness` object (`rolledBack`, `kept`, or `error`);
+a code-only rewind leaves the harness alone. When the rewound turns ran
+`python_repl` cells, a hidden `ipython_rewind_state` row tells the model the
+kernel still holds what they bound (the names still defined) and the background
+work they started (`agent_engine::rewind_followup`). Every branch rebuild
+reloads plan mode, brief mode and ultracode from the new branch, re-arms the
+harness digest, and calls `SessionFeature::after_branch_change`.
 
 Other products' sessions (`supervisor/external_sessions.rs`, capability
 `external_sessions`, advertised only while the composition root installed a

@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use pa_core::session_engine::refine::PerTurnRunOutcome;
 use pa_types::sync::MutexExt;
 use serde_json::{Value, json};
 
@@ -71,10 +72,7 @@ impl TurnRunner {
                     title_attempts().lock_or_recover().remove(&session_id);
                     return;
                 }
-                SideUxOutcome::Nothing
-                | SideUxOutcome::Disabled
-                | SideUxOutcome::RefinementApplied { .. }
-                | SideUxOutcome::RefinementDeclined { .. } => {
+                SideUxOutcome::Nothing | SideUxOutcome::Disabled => {
                     return;
                 }
             };
@@ -197,109 +195,50 @@ impl TurnRunner {
     /// over the full transcript so a lesson worth saving lands now
     /// instead of waiting for compaction. Gated by
     /// `experimental.perTurnMemory` / `PRIME_AGENT_POST_TURN_MEMORY`
-    /// (default off); the engine-side `auto_refine_per_turn` enforces
-    /// the three skip guards (feature off, master refinements off, no
-    /// new user prose), and RAVO gates each proposal. An applied run
-    /// returns the serialized `RefinementResult` here, and we turn it
-    /// into the same `refinement_outcome` custom row the compaction
-    /// auto-refine boundary emits (plus a `refinement_notice` when
-    /// edits actually applied, and the `refine_complete` worker event
-    /// for the TUI's completion state) so the saved entries land in the
-    /// chat stream — not on a chrome footer row — matching Claude
-    /// Code's `appendSystemMessage` placement for extracted memories.
+    /// (default off) inside `auto_refine_per_turn`, and RAVO gates each
+    /// proposal. The rows the round appended (a decline, or a commit's
+    /// audit, outcome and notice) land in the chat stream through
+    /// [`crate::worker::emit_committed_refinement`], fenced to the branch
+    /// the settled turn ran on: a rewind during the round drops them.
     pub(crate) fn maybe_extract_memories(
         &self,
         engine: &Arc<AgentSessionEngine>,
         user_message_count: u32,
     ) {
-        let session_id = {
+        let fence = {
             let core = self.core.lock_or_recover();
             if core.attached_client_ids.is_empty() {
                 return;
             }
-            core.active_session_id.clone()
+            crate::worker::RefinementFence::capture(&core)
+        };
+        let Some(fence) = fence else {
+            return;
         };
         let engine = Arc::clone(engine);
         let core = Arc::clone(&self.core);
         let events = Arc::clone(&self.events);
         tokio::spawn(async move {
-            let outcome = tokio::task::spawn_blocking(move || {
-                engine.run_side_ux(SideUxRequest::MemoryExtract { user_message_count })
-            })
-            .await
-            .unwrap_or(SideUxOutcome::Nothing);
-            // Declined: emit the audit row so the ~90% of turns whose
-            // review declines leave a trace, then exit without crowning a
-            // champion. Nothing else runs — the review decided no proposal
-            // fires this turn.
-            if let SideUxOutcome::RefinementDeclined { reason, rationale } = outcome {
-                let decline = pa_core::session_engine::refine::create_refinement_decline_message(
-                    &rationale, &reason,
-                );
-                let Ok(decline_value) =
-                    serde_json::to_value(pa_types::session::AgentMessage::Custom(decline))
-                else {
-                    return;
-                };
-                let mut core_guard = core.lock_or_recover();
-                if core_guard.active_session_id != session_id {
-                    return;
-                }
-                persist_custom_row(&mut core_guard, &decline_value);
-                broadcast_custom_row_locked(&mut core_guard, &events, &decline_value);
-                return;
-            }
-            let SideUxOutcome::RefinementApplied { result_json } = outcome else {
-                return;
-            };
-            let typed: pa_core::refinement::RefinementResult =
-                match serde_json::from_str(&result_json) {
-                    Ok(result) => result,
-                    Err(error) => {
-                        eprintln!(
-                            "pa-daemon: per-turn memory extractor returned an invalid \
-                             RefinementResult: {error}"
-                        );
-                        return;
-                    }
-                };
             let outcome =
-                pa_core::session_engine::refine::create_refinement_outcome_message(&typed);
-            let Ok(outcome_value) =
-                serde_json::to_value(pa_types::session::AgentMessage::Custom(outcome))
-            else {
-                return;
-            };
-            let notice_value = typed
-                .applied_edits
-                .iter()
-                .any(|edit| edit.applied)
-                .then(|| {
-                    pa_core::session_engine::refine::create_refinement_notice_message(
-                        &typed,
-                        pa_core::session_engine::refine::RefinementSource::SelfRefine,
-                    )
-                })
-                .and_then(|notice| {
-                    serde_json::to_value(pa_types::session::AgentMessage::Custom(notice)).ok()
-                });
-            {
-                let mut core_guard = core.lock_or_recover();
-                if core_guard.active_session_id != session_id {
+                tokio::task::spawn_blocking(move || engine.extract_memories(user_message_count))
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(anyhow::anyhow!("memory extraction task failed: {error}"))
+                    });
+            let report = match outcome {
+                Ok(Some(PerTurnRunOutcome::Ran(committed))) => {
+                    crate::worker::RefinementReport::Committed(committed)
+                }
+                Ok(Some(PerTurnRunOutcome::Declined(declined))) => {
+                    crate::worker::RefinementReport::Declined(declined)
+                }
+                Ok(Some(PerTurnRunOutcome::Skipped(_)) | None) => return,
+                Err(error) => {
+                    eprintln!("pa-daemon: per-turn memory extraction failed: {error:#}");
                     return;
                 }
-                persist_custom_row(&mut core_guard, &outcome_value);
-                broadcast_custom_row_locked(&mut core_guard, &events, &outcome_value);
-                if let Some(notice) = notice_value.as_ref() {
-                    persist_custom_row(&mut core_guard, notice);
-                    broadcast_custom_row_locked(&mut core_guard, &events, notice);
-                }
-            }
-            crate::user_bash::emit_session_event_frame(
-                &core,
-                &events,
-                crate::worker::refine_complete_event(&typed),
-            );
+            };
+            crate::worker::emit_committed_refinement(&core, &events, &fence, report);
         });
     }
 

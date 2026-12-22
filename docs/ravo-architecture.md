@@ -388,7 +388,6 @@ The crates touch native code only through these generic seams (details in each c
 |---|---|---|
 | `SessionFeature::refinement_gate` (`RefinementGate`, `RefinementGateVerdict`) | `pa-ravo` | gate every planned refine, hold ledger flushes while it runs, lock the global store, admit or refuse at apply time |
 | `RefineRequester` (`pa_core::session_engine::turn_boundary`) | `pa-ravo` | queue recurrence and regression refines for the next serviced turn boundary |
-| `SessionFeature::auto_refine_policy` (`AutoRefinePolicy`) | `pa-ravo` | `GlobalDefaultAutoRefine`: the reviewer may pick `scope`, global by default |
 | `SessionFeature::harness_prompt_hook` (`HarnessPromptHook`) | `pa-ravo`, `pa-learning` | withhold dormant entries; rank entries by trajectory and add the trajectory section |
 | `LedgerObserver` / `LedgerHandle` (`pa-ledger`) | `pa-ravo` | see each boundary, write the `ravo` and `trustWindows` keys inside the ledger's flush |
 | `RecurrenceFilter` | `pa-learning` | mute recurrence refines for fingerprints the trajectory index labels DROPPED |

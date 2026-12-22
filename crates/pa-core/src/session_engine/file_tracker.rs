@@ -30,6 +30,10 @@ pub const MAX_TRACKED_FILES: usize = 256;
 const MAX_SNIPPET_LINES: usize = 40;
 /// Lines of unchanged context around a changed region.
 const SNIPPET_CONTEXT_LINES: usize = 2;
+/// Longer snippet lines (minified code, JSON blobs) are cut to this many chars.
+const MAX_SNIPPET_LINE_CHARS: usize = 300;
+/// A snippet longer than this is not shown; the model re-reads the file instead.
+const MAX_SNIPPET_CHARS: usize = 4_000;
 
 #[derive(Debug, Clone)]
 struct FileRecord {
@@ -286,12 +290,52 @@ pub fn change_snippet(old: &str, new: &str) -> Option<String> {
     if start >= end {
         return Some("(the file is now empty)".to_string());
     }
-    Some(
-        new_lines[start..end]
-            .iter()
-            .enumerate()
-            .map(|(offset, line)| format!("{:>6}\t{line}", start + offset + 1))
+    let snippet = new_lines[start..end]
+        .iter()
+        .enumerate()
+        .map(|(offset, line)| {
+            let number = start + offset + 1;
+            if line.chars().count() > MAX_SNIPPET_LINE_CHARS {
+                let cut: String = line.chars().take(MAX_SNIPPET_LINE_CHARS).collect();
+                format!("{number:>6}\t{cut}…")
+            } else {
+                format!("{number:>6}\t{line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (snippet.chars().count() <= MAX_SNIPPET_CHARS).then_some(snippet)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_snippet_line_is_truncated() {
+        let old = "a\nb\nc\n";
+        let new = format!("a\n{}\nc\n", "x".repeat(10_000));
+        let snippet = change_snippet(old, &new).expect("snippet");
+        assert!(snippet.chars().count() < 400);
+        assert!(snippet.contains('…'));
+    }
+
+    #[test]
+    fn oversized_snippet_is_dropped() {
+        let old = (0..30)
+            .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
-            .join("\n"),
-    )
+            .join("\n");
+        let new = (0..30)
+            .map(|i| format!("{i}{}", "y".repeat(250)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(change_snippet(&old, &new).is_none());
+    }
+
+    #[test]
+    fn small_change_still_shows() {
+        let snippet = change_snippet("a\nb\nc\n", "a\nB\nc\n").expect("snippet");
+        assert!(snippet.contains("\tB"));
+    }
 }

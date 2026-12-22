@@ -344,27 +344,34 @@ impl Session {
         let scope = self.scope;
         let bucket = self.bucket(kind_key);
         let entry = if let Some(existing) = bucket.get_mut(&entry_id) {
-            existing.title = text(&fields.title);
-            existing.content = text(&fields.content);
+            let mut updated = existing.clone();
+            updated.title = text(&fields.title);
+            updated.content = text(&fields.content);
             // Omitted (None) fields keep their stored value, so a
             // content-only update keeps a skill's contract and an entry's
             // grouping path; an explicit value (even `{}`) replaces it.
             if let Some(path) = fields.path.as_str() {
-                existing.path = path.to_string();
+                updated.path = path.to_string();
             }
             if let Some(reference) = record_of(&fields.reference) {
-                existing.reference = reference;
+                updated.reference = reference;
             }
             if let Some(arguments) = record_of(&fields.arguments) {
-                existing.arguments = arguments;
+                updated.arguments = arguments;
             }
             if let Some(metadata) = record_of(&fields.metadata) {
-                existing.metadata = metadata;
+                updated.metadata = metadata;
             }
-            existing.source = text(&fields.source);
-            existing.updated_at = now;
-            existing.version += 1;
-            existing.clone()
+            // A write that changes nothing keeps the stored entry as it is:
+            // no version bump, no new timestamp, no save.
+            if updated.same_written_fields(existing) {
+                return Ok(existing.clone());
+            }
+            updated.source = text(&fields.source);
+            updated.updated_at = now;
+            updated.version += 1;
+            *existing = updated.clone();
+            updated
         } else {
             let entry = HarnessEntry {
                 id: entry_id.clone(),
@@ -916,5 +923,43 @@ pub fn register_host_handlers(handlers: &mut crate::kernel::shared::HostRequestH
                     .map_err(anyhow::Error::from)
             }),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::handle_request;
+
+    /// An upsert that repeats the stored values keeps the entry's version
+    /// and timestamp and leaves the file unwritten.
+    #[test]
+    fn an_unchanged_upsert_is_a_no_op() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let file = root.path().join("harness_state.json");
+        let upsert = |content: &str| {
+            let reply = handle_request(&json!({
+                "type": "harness.upsert",
+                "store": {"file": file.to_string_lossy(), "scope": "local"},
+                "args": {
+                    "kind": "memory",
+                    "id": "tests",
+                    "title": "Run the tests",
+                    "content": content,
+                    "source": "kernel",
+                },
+            }));
+            assert_eq!(reply["ok"], Value::Bool(true), "{reply}");
+            reply["result"].clone()
+        };
+        let first = upsert("cargo test");
+        let written = std::fs::read(&file).expect("the store");
+        let again = upsert("cargo test");
+        assert_eq!(again["version"], first["version"]);
+        assert_eq!(again["updated_at"], first["updated_at"]);
+        assert_eq!(std::fs::read(&file).expect("the store"), written);
+        let changed = upsert("cargo test --lib");
+        assert_eq!(changed["version"], json!(2));
     }
 }

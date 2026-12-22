@@ -444,13 +444,23 @@ impl Inner {
                 local_harness_state_dir(artifact_dir),
             )
         };
-        let mut document = HarnessDocument::load(&local_dir);
-        let ledger = ledger.unwrap_or_else(|| document.failures());
-        document.set_failures(&apply_replay_verifications(&ledger, &verifications));
-        self.announce_flush(LedgerScope::Local, session_id, &mut document);
-        let landed = match document.save(&local_dir) {
-            Ok(_) => true,
-            Err(error) => {
+        // The kernel's harness store and refine write the same document: the
+        // read-modify-write holds its lock so neither loses the other's write.
+        let written = with_harness_state_lock(&local_dir, |lock| {
+            let mut document = HarnessDocument::load(&local_dir);
+            let ledger = ledger.unwrap_or_else(|| document.failures());
+            document.set_failures(&apply_replay_verifications(&ledger, &verifications));
+            self.announce_flush(LedgerScope::Local, session_id, &mut document);
+            lock.ensure_owned()
+                .map_err(|source| HarnessStateError::Io {
+                    path: harness_state_path(&local_dir),
+                    source,
+                })?;
+            document.save(&local_dir)
+        });
+        let landed = match written {
+            Ok(Ok(_)) => true,
+            Ok(Err(error)) | Err(error) => {
                 tracing::debug!(%error, "local failure ledger flush failed; the next boundary retries");
                 false
             }
@@ -939,5 +949,75 @@ impl LedgerHandle {
             .session_artifact_dir
             .as_deref()
             .map(local_harness_state_dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    use pa_core::features::SessionFeatureContext;
+
+    use super::{FailureLedgerFeature, LedgerOptions, SessionLedger, lock};
+    use crate::harness::{
+        FAILURES_KEY,
+        HarnessDocument,
+        acquire_harness_state_lock,
+        local_harness_state_dir,
+    };
+    use crate::ledger::FailureLedger;
+
+    /// A local flush that starts while another writer (the kernel's harness
+    /// store, refine) holds the store's lock mid read-modify-write waits for
+    /// it, and keeps what that writer saved.
+    #[test]
+    fn local_flush_keeps_a_concurrently_written_entry() {
+        let root =
+            std::env::temp_dir().join(format!("pa-ledger-local-flush-{}", std::process::id()));
+        let artifact_dir = root.join("session-artifacts").join("s1");
+        let local_dir = local_harness_state_dir(&artifact_dir);
+        let context = Arc::new(SessionFeatureContext {
+            agent_dir: root.clone(),
+            cwd: root.clone(),
+            session_id: "s1".to_string(),
+            python_skill_import_names: Vec::new(),
+            model: pa_agent::types::Model::unknown(),
+            telemetry: None,
+            rlm_depth: 0,
+            session_artifact_dir: Some(artifact_dir),
+            daemonless: true,
+        });
+        let feature = FailureLedgerFeature::new(LedgerOptions {
+            global_ledger: Some(false),
+            ..LedgerOptions::default()
+        });
+        let session = Arc::new(Mutex::new(SessionLedger::new(&context, 0, 0)));
+        {
+            let mut state = lock(&session);
+            state.ledger = Some(FailureLedger::default());
+            state.dirty = true;
+        }
+        let (held, wait_held) = mpsc::channel();
+        let writer = {
+            let local_dir = local_dir.clone();
+            std::thread::spawn(move || {
+                let guard = acquire_harness_state_lock(&local_dir).expect("lock");
+                let mut document = HarnessDocument::load(&local_dir);
+                held.send(()).expect("signal");
+                std::thread::sleep(Duration::from_millis(300));
+                document.set("kernelEntry", serde_json::json!({ "id": "k1" }));
+                document.save(&local_dir).expect("save");
+                drop(guard);
+            })
+        };
+        wait_held.recv().expect("the writer holds the lock");
+        feature.inner.flush_local(&session, "s1");
+        writer.join().expect("writer");
+        let document = HarnessDocument::load(&local_dir);
+        assert!(document.get("kernelEntry").is_some());
+        assert!(document.get(FAILURES_KEY).is_some());
+        assert!(!lock(&session).dirty);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

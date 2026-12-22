@@ -146,12 +146,13 @@ def notices_in(request):
 
 def skill_availability(requests):
     preimports = probe_from(requests, SKILL_PROBE)
-    system = '\n'.join(text for message in requests[0].get('messages', [])
-                       if message.get('role') == 'system'
-                       for text in texts(message.get('content')))
-    inventory = re.search(r'<available_skills>(.*?)</available_skills>', system, re.S)
+    visible = '\n'.join(text for message in requests[0].get('messages', [])
+                        if message.get('role') != 'assistant'
+                        for text in texts(message.get('content')))
+    inventory = re.search(r'The following skills provide specialized instructions.*?\n\n((?:- .*\n?)+)',
+                          visible, re.S)
     assert inventory, 'missing actual model-visible skill inventory'
-    names = set(re.findall(r'<name>(.*?)</name>', inventory.group(1)))
+    names = set(re.findall(r'^- ([^\s:(]+)', inventory.group(1), re.M))
     return {'preimports': preimports,
             'model_visible': {name: name in names for name in SKILLS}}
 

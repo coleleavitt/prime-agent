@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pa_agent::types::{AgentMessage, Message};
-use pa_core::features::SessionFeatureContext;
+use pa_core::features::{FeatureStatus, SessionFeatureContext, publish_feature_status};
 use pa_core::session_engine::side_model::{SideBill, SideModel, SideRequest};
 
 use crate::historian;
@@ -78,6 +78,7 @@ pub(crate) struct ContextSession {
     pub(crate) last: Mutex<Option<Snapshot>>,
     last_request_ms: AtomicU64,
     historian_running: AtomicBool,
+    published_queued: AtomicU64,
     /// The historian's model and its selector; `None` runs no historian.
     model: Option<(SideModel, String)>,
 }
@@ -129,6 +130,7 @@ impl ContextSession {
             last: Mutex::new(None),
             last_request_ms: AtomicU64::new(0),
             historian_running: AtomicBool::new(false),
+            published_queued: AtomicU64::new(0),
             model,
         };
         tracing::info!(
@@ -153,10 +155,57 @@ impl ContextSession {
 
     /// Change the state under its lock and persist it.
     pub(crate) fn update<R>(&self, change: impl FnOnce(&mut ContextState) -> R) -> R {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let result = change(&mut state);
-        self.save(&state);
+        let snapshot = self.snapshot();
+        let (result, queued) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let result = change(&mut state);
+            self.save(&state);
+            let queued = Self::queued_tokens(&state, snapshot.as_ref().map(|s| &s.report));
+            (result, queued)
+        };
+        self.publish_queued(queued);
         result
+    }
+
+    /// Tokens the queued drops will free, measured by the last request's
+    /// report; a tag queued since then is priced from its output entry.
+    pub(crate) fn queued_tokens(state: &ContextState, report: Option<&Report>) -> usize {
+        let Some(report) = report else {
+            return 0;
+        };
+        state
+            .queued
+            .iter()
+            .map(|tag| {
+                report
+                    .queued
+                    .iter()
+                    .find(|(queued, _)| queued == tag)
+                    .map(|(_, tokens)| *tokens)
+                    .or_else(|| {
+                        report
+                            .outputs
+                            .iter()
+                            .find(|output| output.tag == *tag)
+                            .map(|output| output.tokens)
+                    })
+                    .unwrap_or(0)
+            })
+            .sum()
+    }
+
+    fn publish_queued(&self, queued: usize) {
+        if self.published_queued.swap(queued as u64, Ordering::Relaxed) == queued as u64 {
+            return;
+        }
+        publish_feature_status(
+            &self.session_id,
+            FeatureStatus {
+                feature: "context".into(),
+                line: None,
+                status: serde_json::json!({ "queuedTokens": queued }),
+            },
+        );
     }
 
     /// The window to measure `messages` against, and its model.
@@ -356,10 +405,10 @@ impl ContextSession {
             }
         }
         let raw = Arc::new(messages);
-        let (out, report) = {
+        let (out, report, queued) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let before = state.clone();
-            let result = transform::run(
+            let (out, report) = transform::run(
                 &raw,
                 &mut state,
                 &Inputs {
@@ -371,7 +420,8 @@ impl ContextSession {
             if *state != before {
                 self.save(&state);
             }
-            result
+            let queued = Self::queued_tokens(&state, Some(&report));
+            (out, report, queued)
         };
         // A rewrite on a warm cache costs the provider's cache after the first
         // changed message: each one is logged with what it dropped and how
@@ -445,6 +495,7 @@ impl ContextSession {
             self.start_historian(job, now);
         }
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Snapshot { raw, report });
+        self.publish_queued(queued);
         out
     }
 

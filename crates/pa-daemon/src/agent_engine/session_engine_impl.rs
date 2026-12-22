@@ -367,7 +367,7 @@ impl AgentSessionEngine {
     /// boundaries).
     pub(crate) fn consume_compact_auto_refine(
         &self,
-    ) -> anyhow::Result<Option<pa_core::refinement::RefinementResult>> {
+    ) -> anyhow::Result<Option<pa_core::session_engine::refine::CommittedRefinement>> {
         self.consume_compact_auto_refine_round()
     }
 
@@ -870,10 +870,23 @@ impl AgentSessionEngine {
         }
     }
 
+    /// Cancel the work a branch move abandons, before the move waits for the
+    /// running turn: the armed compact-trigger review and every refinement's
+    /// planning and commit wait (`discard_compact_auto_refine`), so none
+    /// commits while the move restores code or summarizes. A commit past its
+    /// point of no return still finishes; the worker's navigation epoch keeps
+    /// its rows off the new branch. No-op before the session builds.
+    pub async fn cancel_branch_work(&self) {
+        let engine = self.session.lock().await.clone();
+        if let Some(engine) = engine {
+            engine.session.discard_compact_auto_refine();
+        }
+    }
+
     /// Rebuild the engine's live context from a durable branch: the worker
     /// moves its store first, then hands the new branch's entries over;
-    /// `goal_reload` reloads the goal state from the moved branch, so a
-    /// summary rebuild continues the same timeline.
+    /// the modes and `goal_reload`'s goal state reload from the moved
+    /// branch, so a summary rebuild continues the same timeline.
     ///
     /// # Errors
     ///
@@ -904,6 +917,7 @@ impl AgentSessionEngine {
                 .session
                 .rebuild_branch_context(branch_entries)
                 .await?;
+            engine.reload_branch_modes().await?;
             // The rebuilt context reads the moved branch's own latest goal
             // entry; the announcement publishes while the driver lock is held.
             let mut driver = engine.goal_driver.lock().await;
@@ -1390,7 +1404,8 @@ impl AgentSessionEngine {
     }
 
     /// Run one refinement (the daemon `refine` command): plan, apply, and
-    /// persist the harness state.
+    /// persist the harness state. The commit's rows are the caller's to
+    /// write to the session file.
     ///
     /// # Errors
     ///
@@ -1399,7 +1414,7 @@ impl AgentSessionEngine {
     pub(crate) fn run_refinement(
         &self,
         options: pa_core::session_engine::refine::RefineOptions,
-    ) -> anyhow::Result<Value> {
+    ) -> anyhow::Result<pa_core::session_engine::refine::CommittedRefinement> {
         let model = self.resolve_model()?;
         self.ensure_core_session(&model)?;
         let (model, api_key) = self.resolve_request_target(model);
@@ -1410,7 +1425,7 @@ impl AgentSessionEngine {
             .blocking_lock()
             .clone()
             .expect("session built by ensure_core_session");
-        let committed = self.runtime.block_on(async {
+        self.runtime.block_on(async {
             let pending = core.session.start_refinement(
                 options,
                 pa_core::session_engine::refine::RefinementSource::User,
@@ -1422,9 +1437,7 @@ impl AgentSessionEngine {
             pending
                 .await
                 .map_err(|error| anyhow::anyhow!("refinement task failed: {error}"))?
-        })?;
-        serde_json::to_value(&committed.result)
-            .map_err(|error| anyhow::anyhow!("refinement result conversion failed: {error}"))
+        })
     }
 
     /// The session's RLM max-depth status `{ maxDepth, source }`, with the

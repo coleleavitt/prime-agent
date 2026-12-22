@@ -58,9 +58,8 @@ on `perf/session-catalog-resume`, and `docs/ravo-architecture.md` there.
   edits apply (`prepare_application`) and opens the commit's window after. An entry below 30 is dormant: left out of
   the rendered harness digest and of the judge's harness overview (`- +N dormant <kind> entries (below trust threshold;
   still readable and editable)`), never deleted.
-- Global-default auto-refine (TS `4c99bf8c2`), while the gate is on: the automatic review's prompt asks for a `scope`
-  (the TS system prompt and closing guidance), and an approved review runs a global refine unless the reviewer answered
-  `"scope": "local"`, with the TS instructions for either scope. With gating off the native (local) policy stays.
+- Automatic refines follow the native policy (`pa_core::refinement::executor::NativeAutoRefinePolicy`): local unless
+  the review answers `"scope": "global"`. RAVO installs no policy of its own; the gate judges whichever scope runs.
 - `ravo.run` (`run-service.ts`, `controller.ts`, `context-view.ts`, `archive.ts`, `handleRavoHostRequest`): the kernel
   host requests `ravo.run` (task, instructions, `global`, `max_rounds`, `max_repairs`, `deadline_ms`, `token_budget`;
   the TS validation messages), `ravo.status` (the latest run's status, or `{"phase": "idle"}`) and `ravo.cancel`. One
@@ -131,7 +130,6 @@ on `perf/session-catalog-resume`, and `docs/ravo-architecture.md` there.
   `_trajectoryInternalizedReminders`, implemented by `pa-learning`). It is shown the fingerprints recurring in the
   session's own ledger, and RAVO never mutes one of those (the live-recurrence override); a muted fingerprint stays
   untriggered, so its reminder fires once the filter lets it through.
-- `SessionFeature::auto_refine_policy` → `pa_core::refinement::executor::AutoRefinePolicy` (`GlobalDefaultAutoRefine`).
 - `RefinementGateVerdict::prepare_application`: an admitted refine records the pending trust evidence of its target
   store and settles its windows on the re-read store before the edits apply; `record_application` gives the written
   entries their trust record and opens the commit's window.

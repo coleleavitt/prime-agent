@@ -43,16 +43,12 @@ pub(super) fn discovered_row(
             .unwrap_or(&found.dir)
             .display()
             .to_string();
-        let mut lines = vec![
-            format!("New skills discovered in {shown}, now available:"),
-            "<available_skills>".to_string(),
-        ];
+        let mut lines = vec![format!("New skills discovered in {shown}, now available:")];
         lines.extend(
             listed
                 .iter()
                 .map(|skill| crate::skills::skill_inventory_entry(skill)),
         );
-        lines.push("</available_skills>".to_string());
         sections.push(lines.join("\n"));
         names.extend(listed.iter().map(|skill| skill.name.clone()));
     }

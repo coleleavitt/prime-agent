@@ -333,7 +333,11 @@ blocking host request of type `harness.load`, `harness.save`, `harness.get`,
 `harness.upsert`, `harness.create`, `harness.update`, `harness.delete`,
 `harness.set_enabled`, `harness.record_refinement`, `harness.create_skill`,
 `harness.update_skill`, `harness.factory` (`create_factory` /
-`update_factory`), or `harness.resolve_factory` (below). `data` carries:
+`update_factory`), or `harness.resolve_factory` (below). `HarnessState.save()`
+sends the view's changes since its last call as `harness.delete`,
+`harness.upsert`, `harness.set_enabled` and `harness.record_refinement`
+requests, never `harness.save` (a whole-document replace from a stale view
+would undo other writers' entries and keys). `data` carries:
 
 - `store`: `{"file": str|null, "scope": "local"|"global", "document": object|null, "writeError": str|null}`
   — the state file the client resolved (from `RLM_HARNESS_STATE_DIR`,
@@ -610,9 +614,13 @@ bounds with a timeout.
 `snapshot` serializes the user namespace one name at a time, with the C
 pickler for values built from importable types and with `dill` (without
 `recurse`, so a cell function's globals stay a reference to the namespace) for
-anything that reaches a class or function defined in a cell: `_`-prefixed names and
+anything that reaches a class or function defined in a cell (a module held by
+`sys.modules` under its name pickles by reference and is re-imported). Dunder
+names, `_` (the last result), the bootstrap's own `_prime_agent_*` /
+`_PRIME_AGENT_*` / `_PrimeAgent*` helpers, non-string keys and
 `{rlm, mcp, bash, asyncio, In, Out, get_ipython, exit, quit, open}` are always
-skipped; a name whose pickle exceeds `max_variable_bytes` or would push the
+skipped; any other `_`-prefixed name is user state and is saved like the rest.
+A name whose pickle exceeds `max_variable_bytes` or would push the
 total over `max_bytes` is skipped and reported. With `prune_oversized`, only
 names exceeding the per-variable cap (`max_variable_bytes`) are also deleted
 from the namespace and listed in `pruned`; names skipped for the aggregate
@@ -622,25 +630,48 @@ payload is written atomically (tmp file + `os.replace`) and a JSON manifest
 `pythonVersion`, `timestamp`) is written to `manifest_path`. A manifest write
 failure fails the snapshot (and nothing is pruned).
 
+Names are serialized in the order that protects recent work: modules first,
+then names bound to a different object than at this process's last commit or
+restore (newest first), then names still bound to the same object (they may
+have changed in place), least recently saved first. A name still bound to the
+same immutable built-in value (`str`, `bytes`, numbers, small tuples of them)
+keeps its committed record without re-pickling. Committed records are read by
+offset from the payload at `path`, never loaded whole.
+
 With `budget_ms`, serialization stops once that many milliseconds have passed
 (checked between names and inside one value's pickling) and the snapshot
 commits what it has: each remaining name keeps its record from the payload
 already at `path` (`saved`), or is skipped when there is none, and `stale`
-lists every such name with its reason. The commit itself is not budgeted.
-Without `budget_ms` the snapshot runs to completion and `stale` is empty.
+lists every such name with its reason. After a budget-cut commit, names still
+bound to the same object get at most a quarter of the next snapshot's budget,
+so a namespace too large for one budget is refreshed over several snapshots
+instead of re-pickled whole after every cell. The commit itself is not
+budgeted. Without `budget_ms` the snapshot runs to completion and `stale` lists
+only carried restore failures (below).
 
 An `interrupt` aimed at a snapshot or restore only ever cancels that request:
 it never raises into a detached task that holds the loop meanwhile.
 
 `restore` loads the payload and revives each name independently; a missing
 file yields an ok empty restore with `reason:"snapshot not found"`, a corrupt
-file fails with a `reason`, and per-name failures are listed in `failed`.
-Names `In`, `Out`, and `get_ipython` in a payload are never restored. A pickled file
-handle is never reopened: one saved by path revives as a closed stub that
-keeps its `name` and `mode` and raises `ValueError` on I/O like any closed
+file fails with a `reason`, and per-name failures are listed in `failed`. The
+record of each failed name is kept by the runtime and written into every later
+snapshot (listed in `stale`, reason `could not be restored into this kernel;
+kept the saved record`) until the name is bound again, so a partial restore
+never loses the fuller copy. Names `In`, `Out`, and `get_ipython` in a payload
+are never restored. A pickled file handle is never reopened: one saved by path
+or as a raw fd number revives as a closed stub (`rlm.closed_file.ClosedFile`)
+that keeps its `name` and `mode` and raises `ValueError` on I/O like any closed
 file (reopening with `"w"`/`"w+"` would truncate the file, and `"x"` would
-fail on an existing one), and one saved as a raw fd number fails that name. `dill` is imported lazily; when unavailable, snapshot and restore
-fail with `status:"error"` and a `reason`.
+fail on an existing one); a container holding one revives with the stub in
+place. The std streams come back as the live streams. `dill` is imported
+lazily; when unavailable, snapshot and restore fail with `status:"error"` and a
+`reason`.
+
+On stdin EOF (no `shutdown` request) the runtime flushes a final snapshot to
+the last snapshot target with a `budget_ms` of 3000, inside the host's 5 s
+shutdown deadline. A temp file a killed snapshot leaves beside the payload
+(`kernel-state.{dill,json}.*.tmp`) is removed by the host before it restores.
 
 `list_names` replies with `done` carrying `names`: the sorted user-defined
 top-level names under the same filter the snapshot applies.

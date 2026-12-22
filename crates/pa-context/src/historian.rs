@@ -52,10 +52,15 @@ fn compartment_pattern() -> &'static Regex {
 }
 
 fn attribute(attributes: &str, name: &str) -> Option<String> {
-    let pattern = Regex::new(&format!(r#"\b{name}\s*=\s*"([^"]*)""#)).ok()?;
-    pattern
-        .captures(attributes)
-        .map(|captures| captures[1].trim().to_string())
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| {
+            Regex::new(r#"\b(\w+)\s*=\s*"([^"]*)""#)
+                .expect("the attribute pattern is a valid regex")
+        })
+        .captures_iter(attributes)
+        .find(|captures| &captures[1] == name)
+        .map(|captures| captures[2].trim().to_string())
 }
 
 fn tier(body: &str, name: &str) -> String {
@@ -142,6 +147,13 @@ pub(crate) fn parse(reply: &str, job: &Job) -> anyhow::Result<Vec<Compartment>> 
             }
             compartment.start_tag = previous.end_tag + 1;
         }
+        if let Some(previous) = compartments.last_mut()
+            && compartment.start_tag > previous.end_tag + 1
+        {
+            // The fold hides everything from the first start to the last end,
+            // so an uncovered gap would vanish without a summary.
+            previous.end_tag = compartment.start_tag - 1;
+        }
         compartments.push(compartment);
     }
     let Some(first) = compartments.first_mut() else {
@@ -154,4 +166,57 @@ pub(crate) fn parse(reply: &str, job: &Job) -> anyhow::Result<Vec<Compartment>> 
         last.end_tag = job.last_tag;
     }
     Ok(compartments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job() -> Job {
+        Job {
+            after: None,
+            start_key: "k10".into(),
+            end_key: "k40".into(),
+            first_tag: 10,
+            last_tag: 40,
+            tokens: 0,
+            transcript: String::new(),
+        }
+    }
+
+    fn compartment(start: &str, end: &str, title: &str) -> String {
+        format!(
+            r#"<compartment start="{start}" end="{end}" title="{title}" importance="70"><p1>{title} detail</p1><p4>{title}</p4></compartment>"#
+        )
+    }
+
+    #[test]
+    fn gap_between_compartments_is_covered() {
+        let reply = format!(
+            "<compartments>{}{}</compartments>",
+            compartment("10", "20", "a"),
+            compartment("30", "40", "b")
+        );
+        let parsed = parse(&reply, &job()).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!((parsed[0].start_tag, parsed[0].end_tag), (10, 29));
+        assert_eq!((parsed[1].start_tag, parsed[1].end_tag), (30, 40));
+        assert_eq!(parsed[0].start_key.as_deref(), Some("k10"));
+        assert_eq!(parsed[1].end_key.as_deref(), Some("k40"));
+    }
+
+    #[test]
+    fn attributes_parse_with_section_marks_and_spacing() {
+        let reply = r#"<compartments><compartment start = "§12§" end="§40§" title=" Fix build " importance="90"><p1>x</p1></compartment></compartments>"#;
+        let parsed = parse(reply, &job()).unwrap();
+        assert_eq!(parsed[0].title, "Fix build");
+        assert_eq!(parsed[0].importance, 90);
+        assert_eq!(parsed[0].start_tag, 10);
+    }
+
+    #[test]
+    fn missing_p1_is_an_error() {
+        let reply = r#"<compartments><compartment start="10" end="40" title="t"><p2>x</p2></compartment></compartments>"#;
+        assert!(parse(reply, &job()).is_err());
+    }
 }

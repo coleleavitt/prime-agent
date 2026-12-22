@@ -47,16 +47,12 @@ pub(crate) fn build_params(
 
     // For OAuth tokens, we MUST include Claude Code identity.
     if is_oauth_token {
+        // No breakpoint on the identity block: the system prompt's breakpoint already covers it,
+        // and Anthropic allows only four per request.
         let mut system = vec![json!({
             "type": "text",
             "text": "You are Claude Code, Anthropic's official CLI for Claude.",
         })];
-        if let Some(cache_control) = cache_control {
-            system[0]
-                .as_object_mut()
-                .expect("system entry is an object")
-                .insert("cache_control".into(), cache_control.to_json());
-        }
         if let Some(system_prompt) = &context.system_prompt {
             let mut entry = json!({
                 "type": "text",

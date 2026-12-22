@@ -507,6 +507,29 @@ impl AgentSessionEngine {
                     .map(pa_core::session::window::WindowedSessionStore::entries)
             })
             .or(shared_branch.as_deref());
+        // The per-turn trigger compares the file's user count with its marker
+        // at each settle: the marker starts at the adopted transcript's count
+        // (the window's folded prefix included, the prompts admitted while
+        // this session built excluded), so a settle with no new user prose
+        // does not review the adopted history again.
+        let folded_user_messages = shared_window
+            .as_ref()
+            .filter(|_| pending_branch.is_none())
+            .map_or(0, |window| window.older_path_stats().user_messages);
+        let adopted_user_messages = entries.map_or(0, |entries| {
+            entries
+                .iter()
+                .filter(|entry| {
+                    matches!(
+                        entry,
+                        pa_types::session::FileEntry::Message {
+                            message: pa_types::session::AgentMessage::User(_),
+                            ..
+                        }
+                    )
+                })
+                .count()
+        });
         let mut admitted_user_ids = Vec::new();
         if std::env::var_os("PA_COMPACTION_TRACE").is_some() {
             pa_core::session_engine::compaction_trace::trace(
@@ -567,6 +590,12 @@ impl AgentSessionEngine {
             }
             None => None,
         };
+        built.session.set_per_turn_memory_marker(
+            u32::try_from(folded_user_messages.saturating_add(
+                adopted_user_messages.saturating_sub(admitted_user_ids.len()) as u64,
+            ))
+            .unwrap_or(u32::MAX),
+        );
         if std::env::var_os("PA_COMPACTION_TRACE").is_some() {
             pa_core::session_engine::compaction_trace::trace(
                 "daemon.lazy_restore_context",

@@ -797,6 +797,8 @@ pub fn convert_to_llm(messages: &[AgentMessage]) -> Vec<AgentMessage> {
                         | COMPACTION_OUTCOME_CUSTOM_TYPE
                         | MCP_CONNECTION_OUTCOME_CUSTOM_TYPE
                         | REFINEMENT_OUTCOME_CUSTOM_TYPE
+                        // The reviewer's decline is the user's audit trail.
+                        | super::refine::REFINEMENT_DECLINE_CUSTOM_TYPE
                         | PROVIDER_RETRY_OUTCOME_CUSTOM_TYPE
                         | CONTEXT_CAP_CLAMP_NOTICE_CUSTOM_TYPE
                         // The user-facing record of a plan-mode change; the
@@ -915,4 +917,44 @@ pub fn engine_convert_to_llm() -> pa_agent::agent_loop::ConvertToLlmFn {
     std::sync::Arc::new(|messages: Vec<pa_agent::types::AgentMessage>| {
         Box::pin(async move { Ok(loop_convert_to_llm(messages)) })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AgentMessage, convert_to_llm};
+    use crate::session_engine::refine::{
+        RefinementSource,
+        create_refinement_decline_message,
+        create_refinement_notice_message,
+    };
+
+    /// The reviewer's decline is the user's audit trail: its rationale
+    /// paraphrases the turn it reviewed, which a rewind may have removed.
+    #[test]
+    fn a_refinement_decline_is_not_sent_to_the_model() {
+        let result: crate::refinement::RefinementResult =
+            serde_json::from_value(serde_json::json!({
+                "id": "refine_1",
+                "summary": "s",
+                "rationale": "r",
+                "expectedOutcome": "o",
+                "appliedEdits": [],
+                "harnessStatePath": "",
+            }))
+            .expect("result");
+        let converted = convert_to_llm(&[
+            AgentMessage::Custom(create_refinement_decline_message(
+                "a removed request",
+                "per_turn",
+            )),
+            AgentMessage::Custom(create_refinement_notice_message(
+                &result,
+                RefinementSource::Auto,
+            )),
+        ]);
+        assert_eq!(converted.len(), 1, "only the notice reaches the model");
+        let text = serde_json::to_string(&converted[0]).expect("row");
+        assert!(text.contains("[auto-refinement]"), "{text}");
+        assert!(!text.contains("a removed request"), "{text}");
+    }
 }

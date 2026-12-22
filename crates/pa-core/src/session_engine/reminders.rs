@@ -135,6 +135,8 @@ pub struct Reminders {
 pub struct ReminderRow {
     pub text: String,
     pub kinds: Vec<ReminderKind>,
+    /// The countdown value this row reported, so the next row can skip an unchanged one.
+    pub tokens_left: Option<u64>,
 }
 
 impl ReminderRow {
@@ -142,11 +144,56 @@ impl ReminderRow {
     #[must_use]
     pub fn custom_message(&self) -> CustomMessage {
         let mut row = super::plan_mode::hidden_row(SYSTEM_REMINDER_CUSTOM_TYPE, &self.text);
-        row.details = Some(serde_json::json!({
+        let mut details = serde_json::json!({
             "kinds": self.kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>(),
-        }));
+        });
+        if let Some(left) = self.tokens_left {
+            details["tokens_left"] = serde_json::json!(left);
+        }
+        row.details = Some(details);
         row
     }
+}
+
+/// The countdown the newest countdown-carrying reminder reported; a row
+/// without the recorded value reads as none, so the next countdown shows.
+fn last_tokens_left(messages: &[AgentMessage]) -> Option<u64> {
+    let message = messages
+        .iter()
+        .rev()
+        .find(|message| carries(message, ReminderKind::TokensLeft))?;
+    let AgentMessage::Custom(custom) = message else {
+        return None;
+    };
+    custom
+        .payload
+        .get("details")
+        .and_then(|details| details.get("tokens_left"))
+        .and_then(serde_json::Value::as_u64)
+}
+
+/// Bands (fraction of the window left) whose crossing always re-announces the countdown.
+const TOKENS_LEFT_BANDS: [u64; 3] = [50, 25, 10];
+/// Below this drop (percent of the window) an unchanged band stays quiet.
+const TOKENS_LEFT_STEP_PERCENT: u64 = 10;
+
+/// Whether the countdown moved enough since `previous` to be worth a row.
+#[must_use]
+pub fn tokens_left_due(previous: Option<u64>, left: u64, window: u64) -> bool {
+    let Some(previous) = previous else {
+        return true;
+    };
+    if left > previous {
+        return true;
+    }
+    let band = |value: u64| {
+        TOKENS_LEFT_BANDS
+            .iter()
+            .filter(|percent| value.saturating_mul(100) < window.saturating_mul(**percent))
+            .count()
+    };
+    band(left) != band(previous)
+        || (previous - left).saturating_mul(100) >= window.saturating_mul(TOKENS_LEFT_STEP_PERCENT)
 }
 
 fn custom_type(message: &AgentMessage) -> Option<&str> {
@@ -465,12 +512,17 @@ impl Reminders {
         let window = self
             .context_window
             .load(std::sync::atomic::Ordering::Relaxed);
+        let mut tokens_left = None;
         if self.toggles.tokens_left
             && window > 0
             && let Some(used) = context_tokens(messages)
         {
-            parts.push(tokens_left_text(window.saturating_sub(used)));
-            kinds.push(ReminderKind::TokensLeft);
+            let left = window.saturating_sub(used);
+            if tokens_left_due(last_tokens_left(messages), left, window) {
+                parts.push(tokens_left_text(left));
+                kinds.push(ReminderKind::TokensLeft);
+                tokens_left = Some(left);
+            }
         }
         if parts.is_empty() {
             return None;
@@ -478,6 +530,53 @@ impl Reminders {
         Some(ReminderRow {
             text: system_reminder(&parts.join("\n\n")),
             kinds,
+            tokens_left,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: u64 = 200_000;
+
+    #[test]
+    fn first_countdown_is_always_due() {
+        assert!(tokens_left_due(None, 150_000, WINDOW));
+    }
+
+    #[test]
+    fn small_drop_in_same_band_is_quiet() {
+        assert!(!tokens_left_due(Some(180_000), 175_000, WINDOW));
+    }
+
+    #[test]
+    fn step_of_ten_percent_is_due() {
+        assert!(tokens_left_due(Some(180_000), 160_000, WINDOW));
+    }
+
+    #[test]
+    fn crossing_a_band_is_due() {
+        assert!(tokens_left_due(Some(101_000), 99_000, WINDOW));
+        assert!(tokens_left_due(Some(21_000), 19_000, WINDOW));
+    }
+
+    #[test]
+    fn growth_after_compaction_is_due() {
+        assert!(tokens_left_due(Some(50_000), 120_000, WINDOW));
+    }
+
+    #[test]
+    fn countdown_row_records_its_value() {
+        let row = ReminderRow {
+            text: system_reminder(&tokens_left_text(12_345)),
+            kinds: vec![ReminderKind::TokensLeft],
+            tokens_left: Some(12_345),
+        };
+        let mut payload = serde_json::to_value(row.custom_message()).unwrap();
+        payload["role"] = serde_json::json!("custom");
+        let messages = vec![serde_json::from_value::<AgentMessage>(payload).unwrap()];
+        assert_eq!(last_tokens_left(&messages), Some(12_345));
     }
 }

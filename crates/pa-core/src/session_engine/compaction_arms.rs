@@ -557,6 +557,21 @@ impl AgentSession {
         self.forget_file_reads();
         // The moved branch carries its own `/context-limit` state.
         self.restore_context_limit_from_branch().await;
+        // The first-turn digest rides the first prompt's turn, so a branch
+        // rebuilt to before it has none, and a harness rolled back with the
+        // move leaves the branch's digest stale: the next admitted turn
+        // carries a digest unless the rebuilt context's newest one matches
+        // the harness state then.
+        self.digest_pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some((context, _)) = &self.feature_context {
+            let messages = self.agent.state().await.messages;
+            crate::features::observe_branch_change(
+                crate::features::installed(),
+                context,
+                &messages,
+            );
+        }
         Ok(())
     }
 }
@@ -590,5 +605,140 @@ impl Drop for UncommittedSummaries {
                 eprintln!("pa-core: model usage row not persisted: {error}");
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pa_types::ai::{UserContent, UserMessage};
+    use pa_types::session::{AgentMessage, FileEntry};
+
+    use crate::refinement::HarnessScope;
+    use crate::refinement::executor::{RefineOptions, RefinementPlan, apply_refinement_plan};
+    use crate::refinement::planner::{RefinementEdit, RefinementProposal};
+    use crate::session::manager::SessionManager;
+    use crate::session_engine::AgentSession;
+    use crate::session_engine::harness_digest::HarnessDigestContext;
+    use crate::session_engine::headless::HARNESS_DIGEST_CUSTOM_TYPE;
+
+    fn digest_rows(messages: &[pa_agent::types::AgentMessage]) -> usize {
+        messages
+            .iter()
+            .filter(|message| {
+                matches!(message, pa_agent::types::AgentMessage::Custom(custom)
+                    if custom.payload["customType"] == HARNESS_DIGEST_CUSTOM_TYPE)
+            })
+            .count()
+    }
+
+    /// A rebuild to before the first prompt (where the first-turn digest
+    /// rides), or onto any branch without a current digest, re-arms the
+    /// delivery: the next turn carries the digest, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_branch_rebuild_re_arms_the_harness_digest() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let global_dir = root.path().join("agent").join("harness");
+        crate::refinement::update_harness_state(&global_dir, HarnessScope::Global, |state| {
+            apply_refinement_plan(
+                state,
+                RefinementPlan {
+                    proposal: RefinementProposal {
+                        summary: "lesson".to_string(),
+                        rationale: "test".to_string(),
+                        expected_outcome: "test".to_string(),
+                        edits: vec![RefinementEdit {
+                            action: Some(crate::refinement::RefinementAction::Create),
+                            kind: Some(crate::refinement::RefinementKind::Memory),
+                            id: Some("lesson".to_string()),
+                            title: Some("lesson".to_string()),
+                            content: Some("Run the gates before reporting.".to_string()),
+                            ..RefinementEdit::default()
+                        }],
+                    },
+                    id: "refine_20261201080000000".to_string(),
+                    rollback_of: None,
+                    rollback_scope: Some(HarnessScope::Global),
+                },
+                &RefineOptions {
+                    global: true,
+                    instructions: None,
+                    rollback_id: None,
+                    package_state: None,
+                    corrections: Vec::new(),
+                    agent_dir: None,
+                },
+                None,
+                false,
+            )
+        })
+        .expect("global memory");
+        let agent = Arc::new(pa_agent::agent::Agent::new(
+            pa_agent::agent::AgentOptions::default(),
+        ));
+        let session = AgentSession::from_session_arc(
+            agent,
+            Arc::new(tokio::sync::Mutex::new(SessionManager::in_memory(
+                root.path(),
+            ))),
+            Vec::new(),
+            Some(HarnessDigestContext {
+                global_dir,
+                ..HarnessDigestContext::default()
+            }),
+        )
+        .await
+        .expect("session");
+
+        session
+            .rebuild_branch_context(Vec::new())
+            .await
+            .expect("rewind to the first prompt");
+        assert!(
+            session
+                .digest_pending
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert!(
+            session
+                .pending_digest_prompt_row()
+                .await
+                .expect("digest")
+                .is_some()
+        );
+
+        let mut history = SessionManager::in_memory(root.path());
+        history
+            .append_message(AgentMessage::User(UserMessage {
+                content: UserContent::Text("first".to_string()),
+                timestamp: 1,
+                rest: serde_json::Map::default(),
+            }))
+            .expect("user row");
+        let branch: Vec<FileEntry> = history
+            .retained_entries()
+            .iter()
+            .filter(|entry| !matches!(entry, FileEntry::Header { .. }))
+            .cloned()
+            .collect();
+        session
+            .rebuild_branch_context(branch)
+            .await
+            .expect("rebuild");
+        let row = session
+            .pending_digest_prompt_row()
+            .await
+            .expect("digest")
+            .expect("a branch without the digest gets one with its next turn");
+        assert_eq!(digest_rows(&[row]), 1);
+        assert!(
+            session
+                .pending_digest_prompt_row()
+                .await
+                .expect("digest")
+                .is_none(),
+            "delivered once"
+        );
     }
 }

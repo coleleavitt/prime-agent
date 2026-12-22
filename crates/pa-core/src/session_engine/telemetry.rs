@@ -456,6 +456,12 @@ pub enum SessionAdoption {
     /// One read-only package harness entry mounted at session build
     /// (upstream #2298).
     PackageHarnessEntry,
+    /// A conversation rewind rolled back one session-local refinement its
+    /// rewound turns made.
+    RewindRefinementRolledBack,
+    /// A conversation rewind kept one refinement its rewound turns made
+    /// (global, or a learned skill or teammate).
+    RewindRefinementKept,
 }
 
 impl SessionAdoption {
@@ -472,6 +478,8 @@ impl SessionAdoption {
             SessionAdoption::PathWatchRegistered => "path_watch_register_count",
             SessionAdoption::CwdChanged => "cwd_change_count",
             SessionAdoption::PackageHarnessEntry => "package_harness_entry_count",
+            SessionAdoption::RewindRefinementRolledBack => "rewind_refinement_rollback_count",
+            SessionAdoption::RewindRefinementKept => "rewind_refinement_kept_count",
         }
     }
 }

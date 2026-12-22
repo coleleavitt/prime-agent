@@ -31,7 +31,9 @@ with age; `ctx.expand` brings any of it back. Queued changes land only on reques
 
 - `pa_core::features::SessionFeature::request_context_hook`: the transform.
 - `register_host_handlers`: `ctx.status`, `ctx.reduce`, `ctx.expand`, `ctx.flush`; `bundled_skills`: `ctx`.
-- `after_tool_batch`: the nudge; `after_compaction`: forget compartments (their messages are gone).
+- `after_tool_batch`: the nudge; `after_compaction`: forget compartments (their messages are gone);
+  `after_branch_change`: drop, to be refolded, every compartment whose end key left the conversation (a rewind or
+  tree move), and forget the gone messages' tags and queued drops.
 - `pa-cli` installs `ContextFeature` behind the Cargo feature `context` (on by default; it enables `memory`, which holds
 the state). `pa-context` depends on `pa-memory` for the state document.
 

@@ -22,6 +22,9 @@ pub struct SessionModes {
     pub brief: Arc<BriefState>,
     /// Whether brief mode was on when the session's prompt was built.
     brief_in_prompt: bool,
+    /// The brief mode of a branch that never changed it: the `briefMode`
+    /// setting for a root session, off below it.
+    brief_default: bool,
     /// Where workers' nested instruction files wait for this session.
     nested_memory: Option<Arc<NestedMemoryPropagation>>,
 }
@@ -43,12 +46,28 @@ impl SessionModes {
             .as_ref()
             .filter(|config| config.propagate_nested_memory)
             .map(|_| Arc::new(NestedMemoryPropagation::default()));
-        let brief_on = rlm_depth == 0 && restored_brief.unwrap_or(experimental.brief_mode);
+        let brief_default = rlm_depth == 0 && experimental.brief_mode;
+        let brief_on = rlm_depth == 0 && restored_brief.unwrap_or(brief_default);
         Self {
             coordinator,
             brief: Arc::new(BriefState::new(brief_on)),
             brief_in_prompt: brief_on,
+            brief_default,
             nested_memory,
+        }
+    }
+
+    /// Follow a branch move: brief mode as the new branch's newest `/brief`
+    /// change left it (the default when it has none), its status published
+    /// when that changed it. The system prompt keeps the section it was
+    /// built with, as after a `/brief`.
+    pub fn reload_brief(&self, from_branch: Option<bool>, session_id: &str) {
+        let on = from_branch.unwrap_or(self.brief_default);
+        if self.brief.set(on) {
+            crate::features::publish_feature_status(
+                session_id,
+                super::brief_mode::brief_status(on),
+            );
         }
     }
 

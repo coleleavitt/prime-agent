@@ -293,10 +293,20 @@ impl Worker {
     /// `navigate_tree` with the reload's announcement: announced before the
     /// response reaches the client, so surfaces never show the pre-navigation goal.
     /// The whole navigation runs under the queued-work pause (TS
-    /// `_navigateTree`'s `acquireQueuedWorkPause` + `waitForIdle`).
+    /// `_navigateTree`'s `acquireQueuedWorkPause` + `waitForIdle`). A move
+    /// returns the user's queued input as `restoredQueuedText` (see
+    /// [`Self::take_queued_user_input`]).
     pub(crate) async fn handle_navigate_tree(&self, payload: &Value) -> DaemonResponse {
         let _queued_work = self.hold_queued_work_pause("navigate");
-        let response = self.tree_navigation.navigate_tree(payload).await;
+        let epoch = self.core.lock_or_recover().navigation_epoch;
+        let mut response = self.tree_navigation.navigate_tree(payload).await;
+        let moved = self.core.lock_or_recover().navigation_epoch != epoch;
+        if moved && let Some(data) = response.data.as_mut() {
+            let returned = self.take_queued_user_input();
+            if !returned.is_empty() {
+                data["restoredQueuedText"] = json!(returned.join("\n\n"));
+            }
+        }
         if response.success {
             // The target branch's recorded directory (upstream #2528).
             self.follow_branch_cwd().await;

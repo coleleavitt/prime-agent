@@ -79,6 +79,7 @@ pub(crate) use events::{
 pub(crate) use lifecycle::{
     SessionEndNotice,
     compaction_instructions,
+    observe_branch_change,
     observe_compaction,
     review_agent_stop,
     review_tool_batch,
@@ -646,6 +647,18 @@ pub trait SessionFeature: Send + Sync {
         summary: &str,
     ) {
         let _ = (context, compaction, summary);
+    }
+
+    /// The conversation moved to another branch (a rewind or a tree move)
+    /// and the live context was rebuilt: `messages` is that context, the
+    /// whole new branch. Nothing from the abandoned branch reaches the model
+    /// again, so state a feature keyed to its messages (folds, tags, queued
+    /// work) should be dropped or rebuilt against `messages` here. Called on
+    /// the navigation path after every rebuild (also when the branch did not
+    /// change shape): it must not block and must be idempotent. The default
+    /// does nothing.
+    fn after_branch_change(&self, context: &Arc<SessionFeatureContext>, messages: &[AgentMessage]) {
+        let _ = (context, messages);
     }
 
     /// The session ended: its engine was torn down (closed, released, or

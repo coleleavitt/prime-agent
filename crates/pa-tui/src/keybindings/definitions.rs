@@ -317,10 +317,6 @@ pub const APP_KEYBINDINGS: &[(&str, KeybindingDefinition)] = &[
     ("app.suspend", def!(&["ctrl+z"], "Suspend to background")),
     ("app.model.select", def!(&["ctrl+l"], "Open model selector")),
     (
-        "app.model.toggleScope",
-        def!(&["alt+s"], "Toggle model selector scope"),
-    ),
-    (
         "app.model.cycleForward",
         def!(&["alt+m"], "Cycle to the next scoped model"),
     ),

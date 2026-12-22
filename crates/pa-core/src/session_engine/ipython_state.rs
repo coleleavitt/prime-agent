@@ -127,11 +127,24 @@ const NOTICE_MAX_LIST_BYTES: usize = 4_096;
 /// [`NOTICE_MAX_LIST_BYTES`] bytes, whichever binds first, with a `+N more` suffix
 /// counting the names left out. The first name is always listed.
 fn capped_name_list(names: &[String]) -> String {
+    match capped_names(names, NOTICE_MAX_LISTED_NAMES, NOTICE_MAX_LIST_BYTES) {
+        (listed, 0) => listed,
+        (listed, omitted) => format!("{listed}, +{omitted} more"),
+    }
+}
+
+/// `names` joined with `", "`, cut at `max_names` names or `max_bytes` bytes, whichever binds
+/// first, and how many were left out. The first name is always listed.
+pub(crate) fn capped_names(
+    names: &[String],
+    max_names: usize,
+    max_bytes: usize,
+) -> (String, usize) {
     let mut listed = String::new();
     let mut count = 0;
-    for name in names.iter().take(NOTICE_MAX_LISTED_NAMES) {
+    for name in names.iter().take(max_names.max(1)) {
         if count > 0 {
-            if listed.len() + 2 + name.len() > NOTICE_MAX_LIST_BYTES {
+            if listed.len() + 2 + name.len() > max_bytes {
                 break;
             }
             listed.push_str(", ");
@@ -139,10 +152,7 @@ fn capped_name_list(names: &[String]) -> String {
         listed.push_str(name);
         count += 1;
     }
-    match names.len() - count {
-        0 => listed,
-        omitted => format!("{listed}, +{omitted} more"),
-    }
+    (listed, names.len() - count)
 }
 
 /// The notice text: the `[python-state]` header, the persistence statement, the pruning
@@ -187,6 +197,27 @@ pub fn notice_message(content: String) -> CustomMessage {
     }
 }
 
+/// The kernel's live top-level names, or `None` when the listing fails or
+/// outlives [`KERNEL_STATE_LISTING_TIMEOUT_MS`].
+pub(crate) async fn list_names_within_timeout(
+    probe: &dyn CompactionKernelProbe,
+) -> Option<Vec<String>> {
+    let signal = crate::kernel::cancellation::AbortSignal::new();
+    let timer = {
+        let signal = signal.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(
+                KERNEL_STATE_LISTING_TIMEOUT_MS,
+            ))
+            .await;
+            signal.abort();
+        })
+    };
+    let names = probe.list_namespace_names(Some(signal)).await;
+    timer.abort();
+    names
+}
+
 /// Prune, list the live names under the listing timeout, and decide
 /// whether the notice lands; `None` when no kernel is running or the
 /// listing outlived the kernel.
@@ -201,19 +232,7 @@ pub async fn capture_notice_content(probe: &dyn CompactionKernelProbe) -> Option
             "pruned": pruned.as_ref().map(std::vec::Vec::len),
         }),
     );
-    let signal = crate::kernel::cancellation::AbortSignal::new();
-    let timer = {
-        let signal = signal.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(
-                KERNEL_STATE_LISTING_TIMEOUT_MS,
-            ))
-            .await;
-            signal.abort();
-        })
-    };
-    let names = probe.list_namespace_names(Some(signal)).await;
-    timer.abort();
+    let names = list_names_within_timeout(probe).await;
     super::compaction_trace::trace(
         "compact.kernel_listed",
         &serde_json::json!({

@@ -25,6 +25,7 @@ use super::reminders::{ReminderPoint, Reminders};
 use super::{SessionAgentMessage, session_message_to_loop};
 use crate::prompts::session_context::{
     AMBIENT_CONTEXT_NOTE,
+    CONTEXT_FINGERPRINT_VERSION,
     ContextFingerprint,
     SessionContext,
     render_date_change,
@@ -109,6 +110,7 @@ pub fn announced(messages: &[AgentMessage]) -> Announced {
             Some(SESSION_CONTEXT_UPDATE_CUSTOM_TYPE) => false,
             _ => continue,
         };
+        out.full |= full;
         let Some(fingerprint) = custom
             .payload
             .get("details")
@@ -118,7 +120,6 @@ pub fn announced(messages: &[AgentMessage]) -> Announced {
         else {
             continue;
         };
-        out.full |= full;
         out.latest = Some(fingerprint);
     }
     out
@@ -135,13 +136,15 @@ fn context_row(custom_type: &str, text: &str, fingerprint: &ContextFingerprint) 
 #[must_use]
 pub fn context_row_for(current: &SessionContext, announced: &Announced) -> Option<CustomMessage> {
     match (&announced.latest, announced.full) {
-        (Some(latest), true) => current.render_delta(latest).map(|text| {
-            context_row(
-                SESSION_CONTEXT_UPDATE_CUSTOM_TYPE,
-                &text,
-                &current.fingerprint(),
-            )
-        }),
+        (Some(latest), true) if latest.version == CONTEXT_FINGERPRINT_VERSION => {
+            current.render_delta(latest).map(|text| {
+                context_row(
+                    SESSION_CONTEXT_UPDATE_CUSTOM_TYPE,
+                    &text,
+                    &current.fingerprint(),
+                )
+            })
+        }
         _ => Some(context_row(
             SESSION_CONTEXT_CUSTOM_TYPE,
             &current.render_full(),
@@ -362,5 +365,27 @@ pub(super) async fn after_turn(
     let batch = rows.boundary_messages(turn.context.messages.clone()).await;
     if !batch.is_empty() {
         agent.steer(batch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        SESSION_CONTEXT_CUSTOM_TYPE,
+        SessionAgentMessage,
+        announced,
+        session_message_to_loop,
+    };
+
+    #[test]
+    fn full_row_with_bad_fingerprint_still_counts_as_full() {
+        let mut row =
+            crate::session_engine::plan_mode::hidden_row(SESSION_CONTEXT_CUSTOM_TYPE, "ctx");
+        row.details = Some(serde_json::json!({ "fingerprint": "not a fingerprint" }));
+        let message =
+            session_message_to_loop(&SessionAgentMessage::Custom(row)).expect("row converts");
+        let out = announced(&[message]);
+        assert!(out.full);
+        assert!(out.latest.is_none());
     }
 }

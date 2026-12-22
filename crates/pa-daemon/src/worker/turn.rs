@@ -19,8 +19,6 @@ use super::{
     WorkerRecoveryJournal,
     checkpoint_queue_recovery,
     compact_action_label,
-    emit_refinement_event_for_session,
-    emit_refinement_row,
     gather_delivery_batch,
     json,
     oneshot,
@@ -431,14 +429,17 @@ impl TurnRunner {
                 }
             })
         };
-        // Own engine clone, fenced on the session identity it serviced:
-        // a branch move or replacement swaps the store mid-review.
-        let review_session_id = {
+        // Own engine clone, fenced on the session and branch it serviced: a
+        // branch move or replacement swaps the store mid-review.
+        let (review_session_id, review_fence) = {
             let core = self.core.lock_or_recover();
-            core.store
-                .as_ref()
-                .map(|store| store.session_id().to_string())
-                .unwrap_or_default()
+            (
+                core.store
+                    .as_ref()
+                    .map(|store| store.session_id().to_string())
+                    .unwrap_or_default(),
+                crate::worker::RefinementFence::capture(&core),
+            )
         };
         let settled_admissions: Vec<String> = items
             .iter()
@@ -549,7 +550,7 @@ impl TurnRunner {
                 let _ = done.send(result.clone());
             }
         }
-        self.spawn_compact_auto_refine_review(engine, review_session_id);
+        self.spawn_compact_auto_refine_review(engine, review_fence);
     }
 
     /// The settle's lanes: a shutdown never loses admitted input (the batch items whose
@@ -662,11 +663,12 @@ impl TurnRunner {
 
     /// The compact-trigger review services off the settle as a
     /// background round: the queued next prompt's admission never
-    /// waits on it.
+    /// waits on it. Its rows land only behind `fence` (none: the session
+    /// file did not exist when the turn started).
     fn spawn_compact_auto_refine_review(
         &self,
         engine: std::sync::Arc<AgentSessionEngine>,
-        review_session_id: String,
+        fence: Option<crate::worker::RefinementFence>,
     ) {
         let core = Arc::clone(&self.core);
         let events = self.events.clone();
@@ -688,47 +690,18 @@ impl TurnRunner {
             })
             .await
             .unwrap_or_else(|error| Err(anyhow::anyhow!("auto-refinement task failed: {error}")));
-            match refined {
-                Ok(Some(result)) => {
-                    // The outcome row and the model-facing notice (when edits
-                    // applied) persist like the `/refine` command's rows, fenced on
-                    // the serviced session.
-                    let outcome_row =
-                        pa_core::session_engine::refine::create_refinement_outcome_message(&result);
-                    if let Ok(value) =
-                        serde_json::to_value(pa_types::session::AgentMessage::Custom(outcome_row))
-                    {
-                        emit_refinement_row(&core, &events, &review_session_id, &value);
-                    }
-                    if result.applied_edits.iter().any(|edit| edit.applied) {
-                        let notice =
-                            pa_core::session_engine::refine::create_refinement_notice_message(
-                                &result,
-                                pa_core::session_engine::refine::RefinementSource::Auto,
-                            );
-                        if let Ok(value) =
-                            serde_json::to_value(pa_types::session::AgentMessage::Custom(notice))
-                        {
-                            emit_refinement_row(&core, &events, &review_session_id, &value);
-                        }
-                    }
-                    emit_refinement_event_for_session(
-                        &core,
-                        &events,
-                        &review_session_id,
-                        crate::worker::refine_complete_event(&result),
-                    );
+            let report = match refined {
+                Ok(Some(committed)) => {
+                    crate::worker::RefinementReport::Committed(Box::new(committed))
                 }
-                Ok(None) => {}
+                Ok(None) => return,
                 Err(error) => {
                     eprintln!("pa-daemon: auto-refinement after compaction failed: {error:#}");
-                    emit_refinement_event_for_session(
-                        &core,
-                        &events,
-                        &review_session_id,
-                        json!({ "type": "refine_failed", "error": format!("{error:#}") }),
-                    );
+                    crate::worker::RefinementReport::Failed(error)
                 }
+            };
+            if let Some(fence) = fence {
+                crate::worker::emit_committed_refinement(&core, &events, &fence, report);
             }
         });
     }

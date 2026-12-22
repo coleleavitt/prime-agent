@@ -89,6 +89,11 @@ pub(crate) const PROMPT_ABORTED_BEFORE_DELIVERY: &str = "Prompt aborted before d
 /// `QueuedMessageError` verbatim).
 pub(crate) const QUEUED_PROMPT_DELETED: &str = "Queued prompt was deleted before delivery.";
 
+/// The wire text of a queued prompt a conversation move (a rewind, a tree
+/// move) returned to the client's editor instead of delivering.
+pub(crate) const QUEUED_PROMPT_RETURNED: &str =
+    "Queued prompt was returned to the editor by a conversation move.";
+
 /// The typed settle of one queued prompt: the variants classify the
 /// settle without reading the (provider-controllable) error text.
 #[derive(Debug, Clone, PartialEq, Eq)]

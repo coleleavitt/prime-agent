@@ -158,6 +158,7 @@ impl SessionUi {
             queue_selection: crate::queued::QueueSelection::default(),
             queue_hold: None,
             context: None,
+            context_queued: 0,
             stats_epoch: 0,
             stats_task: None,
             stats_updates: activity_updates.context_stats,
@@ -799,6 +800,7 @@ impl SessionUi {
         view.queue_selected = None;
         self.sync_chat_name(view);
         view.chrome.context = self.context;
+        view.chrome.context_queued = self.context_queued;
         // The rebuilt transcript invalidates the announcement row tracking;
         // the goal state itself carries over (seeded at attach).
         self.goal_view.reset_row_tracking();

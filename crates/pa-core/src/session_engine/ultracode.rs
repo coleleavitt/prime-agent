@@ -427,6 +427,21 @@ impl UltracodeState {
         inner.announce = inner.on.then_some(Announce::Enter);
     }
 
+    /// Follow a branch move: the mode the new branch's newest change row
+    /// records (the settings default when it has none). A mode not restored
+    /// yet restores from that branch on first use, as before. A change drops
+    /// the pending announcement: it belonged to the abandoned branch, and
+    /// the new branch's rows already tell the model the mode it is in.
+    pub fn reload(&self, from_branch: Option<bool>) {
+        let standing_default = self.settings().standing_default;
+        let mut inner = self.inner.lock_or_recover();
+        let on = from_branch.unwrap_or(standing_default);
+        if inner.restored && inner.on != on {
+            inner.on = on;
+            inner.announce = None;
+        }
+    }
+
     #[must_use]
     pub fn is_on(&self) -> bool {
         self.inner.lock_or_recover().on

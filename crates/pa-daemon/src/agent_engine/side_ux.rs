@@ -25,13 +25,7 @@ impl AgentSessionEngine {
             SideUxRequest::AutoRecap => switches.away_summary,
             SideUxRequest::ToolUseLabel => switches.tool_use_labels,
             // On demand: `/rename` and `/recap` run whenever the user asks.
-            // `MemoryExtract` likewise bypasses the side-UX switches — its
-            // own engine-side gate is `per_turn_memory_enabled` on the
-            // session, checked by `auto_refine_per_turn` itself; we let
-            // the dispatch through here so the skip reason is logged.
-            SideUxRequest::SessionName
-            | SideUxRequest::Recap
-            | SideUxRequest::MemoryExtract { .. } => true,
+            SideUxRequest::SessionName | SideUxRequest::Recap => true,
         };
         if !enabled {
             return SideUxOutcome::Disabled;
@@ -54,9 +48,6 @@ impl AgentSessionEngine {
         let selector = settings.side_ux_model();
         let cwd = self.cwd();
         let agent_dir = self.config.agent_dir.clone();
-        // For `MemoryExtract`: the refinement run reuses the session's
-        // own model + api key, same as compaction's auto-refine path.
-        let (_, session_api_key) = self.resolve_request_target(model.clone());
         let outcome = self.runtime.block_on(async {
             // The session the side calls bill.
             let session_id = session.lock().await.get_session_id().to_string();
@@ -112,88 +103,6 @@ impl AgentSessionEngine {
                         )
                         .await
                         .map(text_or_nothing)
-                    }
-                }
-                SideUxRequest::MemoryExtract { user_message_count } => {
-                    // The per-turn memory extractor runs the refinement
-                    // pipeline on the current transcript (review + apply)
-                    // through `auto_refine_per_turn`. A skip or decline
-                    // leaves no visible row; an applied run returns the
-                    // serialized `RefinementResult` so the worker side can
-                    // inject a `refinement_outcome` custom row — the same
-                    // in-stream primitive the compaction auto-refine boundary
-                    // uses (`agent_engine/turn/boundary.rs`), matching
-                    // Claude Code's `appendSystemMessage` placement.
-                    // The engine is cloned out of the slot: the refinement's
-                    // commit waits for the agent's idle boundary, which must
-                    // not hold the session slot the turn boundary takes.
-                    let engine = self.session.lock().await.clone();
-                    let Some(engine) = engine else {
-                        return Ok(SideUxOutcome::Nothing);
-                    };
-                    let outcome = engine
-                        .session
-                        .auto_refine_per_turn(
-                            &model,
-                            session_api_key.clone(),
-                            self.config.global_harness_dir(),
-                            user_message_count,
-                        )
-                        .await;
-                    drop(engine);
-                    match outcome {
-                        Err(error) => Err(error),
-                        Ok(pa_core::session_engine::refine::PerTurnRunOutcome::Skipped(reason)) => {
-                            tracing::info!(
-                                target: "pa_daemon::memory_extract",
-                                reason = reason.log_tail(),
-                                "[extractMemories] skipping",
-                            );
-                            Ok(SideUxOutcome::Nothing)
-                        }
-                        Ok(pa_core::session_engine::refine::PerTurnRunOutcome::Declined(
-                            rationale,
-                        )) => {
-                            tracing::info!(
-                                target: "pa_daemon::memory_extract",
-                                rationale = %rationale,
-                                "[extractMemories] review declined",
-                            );
-                            Ok(SideUxOutcome::RefinementDeclined {
-                                reason:
-                                    pa_core::session_engine::refine::AUTO_REFINE_PER_TURN_REASON
-                                        .to_string(),
-                                rationale,
-                            })
-                        }
-                        Ok(pa_core::session_engine::refine::PerTurnRunOutcome::Ran(result)) => {
-                            let applied_count = result
-                                .applied_edits
-                                .iter()
-                                .filter(|edit| edit.applied)
-                                .count();
-                            tracing::info!(
-                                target: "pa_daemon::memory_extract",
-                                count = applied_count,
-                                "[extractMemories] refinement applied",
-                            );
-                            if applied_count == 0 {
-                                return Ok(SideUxOutcome::Nothing);
-                            }
-                            match serde_json::to_string(&*result) {
-                                Ok(result_json) => {
-                                    Ok(SideUxOutcome::RefinementApplied { result_json })
-                                }
-                                Err(error) => {
-                                    tracing::warn!(
-                                        target: "pa_daemon::memory_extract",
-                                        error = %error,
-                                        "[extractMemories] could not serialize result",
-                                    );
-                                    Ok(SideUxOutcome::Nothing)
-                                }
-                            }
-                        }
                     }
                 }
             }

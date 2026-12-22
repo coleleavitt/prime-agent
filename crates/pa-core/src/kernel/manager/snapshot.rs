@@ -113,18 +113,18 @@ impl Inner {
                     g.capture_sequence += 1;
                     g.capture_sequence
                 };
-                // A partial commit never vouches for the namespace: the next capture must run
-                // to refresh its stale names.
-                if committed.stale.is_empty() {
-                    self.record_capture_freshness(
-                        &cfg,
-                        &committed,
-                        user_executions_before,
-                        epoch_before,
-                        capture_sequence,
-                    )
-                    .await;
-                }
+                // A partial commit is armed too: it is the best this namespace gets within the
+                // budget, and the runtime refreshes its stale names (least recently saved first)
+                // on the snapshot after the next cell, so an unchanged namespace is not
+                // re-serialized by every internal capture.
+                self.record_capture_freshness(
+                    &cfg,
+                    &committed,
+                    user_executions_before,
+                    epoch_before,
+                    capture_sequence,
+                )
+                .await;
                 // The commit (partial or not) supersedes any earlier incomplete capture; the
                 // manifest says which of its names are stale.
                 let marker = incomplete_marker_path(&cfg.manifest_path);
@@ -259,9 +259,17 @@ impl Inner {
             lock(&self.guarded).restored_manifest_stat = stat;
         }
         // Read before the restore runs: the debounced capture after it may rewrite both files.
+        // A boot's restore also sweeps the temps a killed snapshot writer left behind: the
+        // provisioner's flush gate makes this kernel the snapshot directory's only writer.
         let staleness = {
             let manifest_path = cfg.manifest_path.clone();
-            let read = tokio::task::spawn_blocking(move || snapshot_staleness(&manifest_path));
+            let payload_path = cfg.path.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                if !protocol_repair {
+                    remove_snapshot_temps(&payload_path, &manifest_path);
+                }
+                snapshot_staleness(&manifest_path)
+            });
             match tokio::time::timeout(MARKER_TIMEOUT, read).await {
                 Ok(Ok(staleness)) => staleness,
                 _ => SnapshotStaleness::default(),
@@ -308,18 +316,19 @@ impl Inner {
                     }
                     return None;
                 };
-                // A partial restore still leaves the on-disk payload the fuller copy:
-                // the dispose flush must not overwrite it either.
-                let incomplete = !failed.is_empty();
+                // The runtime keeps each failed name's record and writes it into every later
+                // snapshot until the name is bound again, so a partial restore no longer makes
+                // the on-disk payload the only full copy: every capture may run.
                 {
                     let mut g = lock(&self.guarded);
                     g.pending_restore = false;
-                    g.restore_incomplete = incomplete;
+                    g.restore_incomplete = false;
                 }
                 Some(RestoreResult {
                     restored: as_string_array(r.done_fields.as_ref().expect("checked"), "restored"),
                     failed,
                     stale: staleness.stale,
+                    skipped: staleness.skipped,
                     capture_incomplete: staleness.capture_incomplete,
                     path: cfg.path,
                 })
@@ -565,25 +574,59 @@ async fn record_incomplete_capture(
     let _ = tokio::time::timeout(MARKER_TIMEOUT, write).await;
 }
 
-/// What a restore reports beyond the payload: the manifest's stale names, and whether a capture
-/// after that manifest's commit did not finish.
+/// What a restore reports beyond the payload: the manifest's stale and skipped names, and whether
+/// a capture after that manifest's commit did not finish.
 #[derive(Default)]
 struct SnapshotStaleness {
     stale: Vec<SnapshotSkip>,
+    skipped: Vec<SnapshotSkip>,
     capture_incomplete: bool,
 }
 
 fn snapshot_staleness(manifest_path: &std::path::Path) -> SnapshotStaleness {
     let manifest = read_json(manifest_path);
     let marker = read_json(&incomplete_marker_path(manifest_path));
-    SnapshotStaleness {
-        stale: manifest
+    let reasons = |key: &str| {
+        manifest
             .as_ref()
-            .map(|manifest| as_reason_array(manifest, "stale"))
-            .unwrap_or_default(),
+            .map(|manifest| as_reason_array(manifest, key))
+            .unwrap_or_default()
+    };
+    SnapshotStaleness {
+        stale: reasons("stale"),
+        skipped: reasons("skipped"),
         capture_incomplete: marker.is_some_and(|marker| {
             marker.get("manifestTimestamp") == Some(&timestamp_of(manifest.as_ref()))
         }),
+    }
+}
+
+/// Delete the staging temps a snapshot writer killed mid-write left beside the payload (a commit
+/// renames its temps away; a SIGKILL skips the runtime's cleanup). Best-effort: a failure leaves
+/// the file for the next boot.
+fn remove_snapshot_temps(payload: &std::path::Path, manifest: &std::path::Path) {
+    let Some(dir) = payload.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !crate::kernel::state_snapshot::is_snapshot_temp(name, payload, manifest) {
+            continue;
+        }
+        match std::fs::remove_file(entry.path()) {
+            Ok(()) => {
+                tracing::info!(path = %entry.path().display(), "kernel.snapshot.stale_temp_removed");
+            }
+            Err(error) => {
+                tracing::debug!(path = %entry.path().display(), %error, "kernel.snapshot.stale_temp_kept");
+            }
+        }
     }
 }
 

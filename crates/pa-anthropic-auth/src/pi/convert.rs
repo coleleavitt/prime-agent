@@ -592,6 +592,45 @@ fn strip_cache_control(value: &mut Value) {
     }
 }
 
+/// The provider rejects a request with more than this many `cache_control`
+/// breakpoints, the top-level one included.
+const MAX_CACHE_BREAKPOINTS: usize = 4;
+
+fn count_cache_control(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(count_cache_control).sum(),
+        Value::Object(map) => {
+            usize::from(map.contains_key("cache_control"))
+                + map.values().map(count_cache_control).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+/// The top-level breakpoint lands on the last cacheable block, which is
+/// the last user message's end, so at the limit it takes that block's
+/// explicit slot.
+fn insert_top_level_cache_control(body: &mut Map<String, Value>) {
+    let explicit: usize = body.values().map(count_cache_control).sum();
+    if explicit >= MAX_CACHE_BREAKPOINTS
+        && let Some(block) = body
+            .get_mut("messages")
+            .and_then(Value::as_array_mut)
+            .and_then(|messages| {
+                messages
+                    .iter_mut()
+                    .rfind(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+            })
+            .and_then(|message| message.get_mut("content"))
+            .and_then(Value::as_array_mut)
+            .and_then(|blocks| blocks.last_mut())
+            .and_then(Value::as_object_mut)
+    {
+        block.remove("cache_control");
+    }
+    body.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+}
+
 /// `applyCacheMode`, after pa-ai's lifetime policy (`retention`, Claude
 /// Code's rules): with the plugin's `/claude-cache` off, the breakpoints
 /// carry the lifetime the policy chose (an hour for a subscriber's main
@@ -620,11 +659,11 @@ fn apply_cache_mode(
         return;
     }
     if settings.cache_mode == CacheMode::Automatic {
-        body.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+        insert_top_level_cache_control(body);
         return;
     }
     if settings.cache_mode == CacheMode::Hybrid {
-        body.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+        insert_top_level_cache_control(body);
     }
     let mut value = Value::Object(std::mem::take(body));
     add_ttl(&mut value);
@@ -825,4 +864,89 @@ pub(crate) fn build_request(
     let body_text =
         reset_billing_header_cch(&js_json_stringify(&order_claude_code_body(body.clone())));
     BuiltRequest { body, body_text }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(with_reply: bool) -> Map<String, Value> {
+        let mut messages = vec![json!({ "role": "user", "content": "hi" })];
+        if with_reply {
+            messages.push(
+                json!({ "role": "assistant", "content": [{ "type": "text", "text": "ok" }] }),
+            );
+            messages.push(json!({
+                "role": "user",
+                "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "done" }],
+            }));
+        }
+        let Value::Object(map) = json!({
+            "tools": [{ "name": "a" }, { "name": "b" }],
+            "system": [{ "type": "text", "text": "x" }, { "type": "text", "text": "y" }],
+            "messages": messages,
+        }) else {
+            unreachable!()
+        };
+        map
+    }
+
+    fn built(mode: CacheMode, with_reply: bool, retention: CacheRetention) -> Map<String, Value> {
+        let mut body = body(with_reply);
+        add_ephemeral_cache_control(&mut body);
+        let settings = RequestSettings {
+            cache_enabled: true,
+            cache_mode: mode,
+            ..Default::default()
+        };
+        apply_cache_mode(&mut body, settings, retention);
+        body
+    }
+
+    fn breakpoints(body: &Map<String, Value>) -> usize {
+        count_cache_control(&Value::Object(body.clone()))
+    }
+
+    #[test]
+    fn every_mode_stays_within_four_breakpoints() {
+        for mode in [CacheMode::Explicit, CacheMode::Automatic, CacheMode::Hybrid] {
+            for with_reply in [false, true] {
+                let body = built(mode, with_reply, CacheRetention::Short);
+                assert!(
+                    breakpoints(&body) <= MAX_CACHE_BREAKPOINTS,
+                    "{mode:?} with_reply={with_reply}: {}",
+                    breakpoints(&body)
+                );
+                assert_eq!(
+                    body.contains_key("cache_control"),
+                    mode != CacheMode::Explicit
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn previous_request_end_takes_the_tool_slot() {
+        let first = built(CacheMode::Explicit, false, CacheRetention::Short);
+        assert!(first["tools"][1].get("cache_control").is_some());
+        let later = built(CacheMode::Explicit, true, CacheRetention::Short);
+        assert!(later["tools"][1].get("cache_control").is_none());
+        assert!(
+            later["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_some()
+        );
+        assert!(
+            later["messages"][2]["content"][0]
+                .get("cache_control")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn no_retention_strips_every_breakpoint() {
+        for mode in [CacheMode::Explicit, CacheMode::Automatic, CacheMode::Hybrid] {
+            assert_eq!(breakpoints(&built(mode, true, CacheRetention::None)), 0);
+        }
+    }
 }

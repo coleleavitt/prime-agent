@@ -1,6 +1,6 @@
 //! The `ctx.*` host requests the bundled `ctx` skill sends.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use anyhow::{Context as _, bail};
@@ -85,6 +85,8 @@ pub(crate) fn status(session: &ContextSession) -> Value {
         "usageTokens": report.usage,
         "window": window,
         "usagePercent": (report.share() * 1000.0).round() / 10.0,
+        "note": "usage is as of the last request; queuedTokens frees on the next permitted rewrite",
+        "queuedTokens": ContextSession::queued_tokens(&state, Some(&report)),
         "tags": state.last_tag,
         "dropped": state.dropped.len(),
         "queued": state.queued.iter().collect::<Vec<_>>(),
@@ -125,8 +127,13 @@ pub(crate) fn reduce(session: &ContextSession, data: &Value) -> anyhow::Result<V
     let (queued, skipped) = session.update(|state| {
         let mut queued = Vec::new();
         let mut skipped = Vec::new();
+        let keys: HashMap<u32, &str> = state
+            .tags
+            .iter()
+            .map(|(key, tag)| (*tag, key.as_str()))
+            .collect();
         for tag in wanted {
-            let key = state.key_of(tag);
+            let key = keys.get(&tag).copied();
             let reason = match key {
                 None => Some("unknown"),
                 Some(key) if !key.starts_with("t:") => {
@@ -134,11 +141,13 @@ pub(crate) fn reduce(session: &ContextSession, data: &Value) -> anyhow::Result<V
                 }
                 Some(_) if protected.contains(&tag) => Some("protected"),
                 Some(_) if state.dropped.contains(&tag) => Some("already dropped"),
+                Some(_) if state.queued.contains(&tag) => Some("already queued"),
                 Some(_) => None,
             };
             if let Some(reason) = reason {
                 skipped.push(json!({ "tag": tag, "reason": reason }));
-            } else if state.queued.insert(tag) {
+            } else {
+                state.queued.insert(tag);
                 queued.push(tag);
             }
         }
@@ -147,6 +156,7 @@ pub(crate) fn reduce(session: &ContextSession, data: &Value) -> anyhow::Result<V
     Ok(json!({
         "queued": queued,
         "skipped": skipped,
+        "note": "queued only: nothing is dropped and the context usage does not change yet",
         "appliesWhen": "the next request with a cold prompt cache (first after a restart, or idle past the cache lifetime: an hour for a subscription main conversation, 5 minutes otherwise), at 65% usage, or after ctx.flush()",
     }))
 }
@@ -214,9 +224,15 @@ pub(crate) fn expand(session: &ContextSession, data: &Value) -> anyhow::Result<V
 /// `ctx.flush`: let the next request apply queued work.
 pub(crate) fn flush(session: &ContextSession) -> Value {
     let queued = session.update(|state| {
-        state.flush_requested = true;
-        state.queued.len()
+        let queued = state.queued.len();
+        if queued > 0 {
+            state.flush_requested = true;
+        }
+        queued
     });
+    if queued == 0 {
+        return json!({ "queued": 0, "note": "nothing queued; nothing to flush" });
+    }
     json!({
         "queued": queued,
         "appliesOn": "the next request when the queued drops free at least a fifth of the context; \

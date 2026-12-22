@@ -29,8 +29,27 @@ pub const RLM_CHILD_TASK_TYPE: &str = "local_agent";
 
 /// The note a completion carries: the result is the agent's final
 /// message, and how to continue the child.
-const NO_REPLY_NOTE: &str = "The result is the agent's final message. rlm.send_message \
-    continues the agent in the same context.";
+const NO_REPLY_NOTE: &str = "Result is the agent's final message; rlm.send_message continues it.";
+
+/// The bound on a child's `<result>` in the parent's context: the full
+/// answer stays readable through `rlm.collect`, so the notice carries only
+/// enough to act on.
+pub const CHILD_RESULT_MAX_BYTES: usize = 4096;
+
+/// `result` trimmed and cut to [`CHILD_RESULT_MAX_BYTES`] on a char
+/// boundary, the cut pointing at `rlm.collect` for the rest.
+fn bounded_child_result(child_id: &str, result: &str) -> String {
+    let result = result.trim();
+    if result.len() <= CHILD_RESULT_MAX_BYTES {
+        return result.to_string();
+    }
+    let marker = format!("\n[truncated; rlm.collect([\"{child_id}\"]) reads the full answer]");
+    let mut end = CHILD_RESULT_MAX_BYTES.saturating_sub(marker.len());
+    while !result.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{marker}", result[..end].trim_end())
+}
 
 /// The parent generation and child identity are immutable through rebind.
 #[must_use]
@@ -153,6 +172,7 @@ fn child_notification(
     extras: &RlmChildNoticeExtras,
 ) -> String {
     let trailer = extras.trailer();
+    let result = result.map(|result| bounded_child_result(child_id, result));
     task_notification(&TaskNotification {
         task_id: child_id,
         task_type: RLM_CHILD_TASK_TYPE,
@@ -161,7 +181,7 @@ fn child_notification(
         tool_use_id: None,
         output_file: None,
         note,
-        result,
+        result: result.as_deref(),
         trailer: Some(&trailer),
         result_max_bytes: AGENT_RESULT_MAX_BYTES,
     })
@@ -323,5 +343,31 @@ pub fn create_rlm_child_failure_message_with(
         details: Some(details),
         timestamp,
         rest: serde_json::Map::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_result_passes_through_trimmed() {
+        assert_eq!(bounded_child_result("c1", "  done \n"), "done");
+    }
+
+    #[test]
+    fn long_result_is_cut_and_points_at_collect() {
+        let long = "x".repeat(CHILD_RESULT_MAX_BYTES * 3);
+        let bounded = bounded_child_result("c1", &long);
+        assert!(bounded.len() <= CHILD_RESULT_MAX_BYTES);
+        assert!(bounded.ends_with("rlm.collect([\"c1\"]) reads the full answer]"));
+    }
+
+    #[test]
+    fn cut_lands_on_a_char_boundary() {
+        let long = "é".repeat(CHILD_RESULT_MAX_BYTES);
+        let bounded = bounded_child_result("c1", &long);
+        assert!(bounded.len() <= CHILD_RESULT_MAX_BYTES);
+        assert!(bounded.starts_with('é'));
     }
 }

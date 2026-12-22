@@ -199,7 +199,6 @@ impl TurnBoundary {
             api_key,
             global_harness_dir,
             turns,
-            0,
         );
         // Stamp admission, not completion: a held review cannot start duplicates
         // at every user turn while its provider call remains in flight.

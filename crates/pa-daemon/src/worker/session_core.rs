@@ -19,6 +19,11 @@ pub(crate) struct SessionCore {
     /// This worker process's generation id: the fence background work checks to land in the
     /// session that started it, and the first event generation.
     pub(crate) generation: String,
+    /// Bumped by every tree move (a rewind included) under the same lock as
+    /// the store's `branch_to`: background work started on one branch
+    /// captures it and drops its rows when it moved, so they never land on
+    /// the branch the user moved to.
+    pub(crate) navigation_epoch: u64,
     /// The session's outbound event stream (sequence, event generation, replay window). Every
     /// session frame goes through it.
     pub(crate) event_log: super::event_log::EventLog,
@@ -152,6 +157,7 @@ impl SessionCore {
             active_session_id,
             event_log: super::event_log::EventLog::new(&generation),
             generation,
+            navigation_epoch: 0,
             streaming_message: None,
             live_state: None,
             store: None,

@@ -88,6 +88,7 @@ mod persistent_shells_host;
 mod vision_read;
 
 mod reload;
+mod rewind_followup;
 mod session_engine_impl;
 mod side_ux;
 mod stop_resume;

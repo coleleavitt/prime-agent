@@ -31,6 +31,7 @@ pub mod imports;
 pub mod rules;
 pub mod size;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
@@ -43,6 +44,55 @@ pub const MAX_INSTRUCTION_FILE_BYTES: usize = 256 * 1024;
 
 /// How the cut note at the end of a capped file begins ([`size`] reports it).
 pub const TRUNCATION_NOTE_PREFIX: &str = "[truncated: the file is";
+
+/// The most chars of one instruction file injected mid-session; the model
+/// is pointed at the file for the rest.
+pub const MAX_RENDERED_FILE_CHARS: usize = 12_000;
+
+/// The most instruction-file chars one mid-session row carries in total.
+pub const MAX_RENDERED_TOTAL_CHARS: usize = 24_000;
+
+/// Shares [`MAX_RENDERED_TOTAL_CHARS`] across the files of one rendered row,
+/// capping each at [`MAX_RENDERED_FILE_CHARS`].
+#[derive(Debug)]
+pub struct RenderBudget {
+    remaining: usize,
+}
+
+impl Default for RenderBudget {
+    fn default() -> Self {
+        Self {
+            remaining: MAX_RENDERED_TOTAL_CHARS,
+        }
+    }
+}
+
+impl RenderBudget {
+    /// `content` as it fits the budget: unchanged when it fits, else cut on a
+    /// char boundary with a note naming `path`, or only that note once the
+    /// budget is spent.
+    pub fn take<'a>(&mut self, content: &'a str, path: &str) -> Cow<'a, str> {
+        let limit = MAX_RENDERED_FILE_CHARS.min(self.remaining);
+        if limit == 0 && !content.is_empty() {
+            return Cow::Owned(format!(
+                "[not shown: this update's instruction budget is spent; read {path}]"
+            ));
+        }
+        match content.char_indices().nth(limit) {
+            None => {
+                self.remaining -= content.chars().count();
+                Cow::Borrowed(content)
+            }
+            Some((cut, _)) => {
+                self.remaining -= limit;
+                Cow::Owned(format!(
+                    "{}\n\n[truncated at {limit} chars; read {path} for the full file]",
+                    &content[..cut]
+                ))
+            }
+        }
+    }
+}
 
 const AGENTS_FAMILY: [&str; 2] = ["AGENTS.md", "AGENTS.MD"];
 const CLAUDE_FAMILY: [&str; 2] = ["CLAUDE.md", "CLAUDE.MD"];
@@ -607,14 +657,15 @@ impl NestedInstructions {
 /// nested-memory attachment wording).
 #[must_use]
 pub fn render_delivered(files: &[InstructionFile]) -> String {
+    let mut budget = RenderBudget::default();
     files
         .iter()
         .map(|file| {
+            let path = file.path.display().to_string();
+            let content = budget.take(&file.content, &path);
             format!(
-                "Contents of {} ({}):\n\n{}",
-                file.path.display(),
+                "Contents of {path} ({}):\n\n{content}",
                 file.kind.description(),
-                file.content
             )
         })
         .collect::<Vec<_>>()
@@ -685,4 +736,37 @@ fn lexical(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_under_budget_is_untouched() {
+        let mut budget = RenderBudget::default();
+        assert!(matches!(
+            budget.take("short", "A.md"),
+            Cow::Borrowed("short")
+        ));
+    }
+
+    #[test]
+    fn oversized_file_is_cut_with_a_pointer() {
+        let mut budget = RenderBudget::default();
+        let big = "é".repeat(MAX_RENDERED_FILE_CHARS + 50);
+        let out = budget.take(&big, "A.md");
+        assert!(out.starts_with(&"é".repeat(MAX_RENDERED_FILE_CHARS)));
+        assert!(out.ends_with("read A.md for the full file]"));
+    }
+
+    #[test]
+    fn total_budget_is_shared_across_files() {
+        let mut budget = RenderBudget::default();
+        let file = "x".repeat(MAX_RENDERED_FILE_CHARS);
+        assert_eq!(budget.take(&file, "A.md").len(), MAX_RENDERED_FILE_CHARS);
+        assert_eq!(budget.take(&file, "B.md").len(), MAX_RENDERED_FILE_CHARS);
+        let third = budget.take(&file, "C.md");
+        assert!(third.starts_with("[not shown:") && third.ends_with("read C.md]"));
+    }
 }

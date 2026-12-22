@@ -1,8 +1,9 @@
 //! # pa-skill-learning
 //!
 //! Learned skills and teammates. When a trajectory shows a procedure worth
-//! keeping (work that took trial and error, or a correction of how a
-//! recurring kind of task should be done), the refiner writes it as a
+//! keeping for a kind of task likely to recur (a workflow that took trial
+//! and error to get right, or a correction of how a recurring kind of task
+//! should be done), the refiner writes it as a
 //! Markdown skill under `<agent dir>/skills/<name>/SKILL.md` (the
 //! `learned-skill` kind); when it shows a recurring delegation role, it
 //! writes a teammate — an agent definition under `<agent dir>/agents/` that

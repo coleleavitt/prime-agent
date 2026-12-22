@@ -1,15 +1,15 @@
 //! `rlm.propose_skill` / `rlm.propose_teammate`: the model proposes a new
-//! or changed skill or teammate, and the user sees the whole text (or the
-//! change as a diff) on the confirmation surface before anything is saved.
+//! or changed skill or teammate.
 //!
 //! The kernel sends `definition.propose` with `{kind, name, content,
 //! description?, reason?}`. The host builds the full definition file (an
 //! existing definition keeps its frontmatter; only the description and the
-//! body change), runs the safety scan, and asks the user through the
-//! question panel (`Save` / `Don't save`, the text as the preview). A saved
-//! answer goes through [`crate::definitions::save`] (a version is kept);
-//! with no one to ask (print mode, a subagent, a timeout) the change waits
-//! as a pending proposal for `prime-agent proposals`.
+//! body change) and runs the safety scan. Skills are saved straight away
+//! through [`crate::definitions::save`] (a version is kept). Teammates and
+//! rules ask the user through the question panel (`Save` / `Don't save`, the
+//! text as the preview); with no one to ask (print mode, a subagent, a
+//! timeout) the change waits as a pending proposal for
+//! `prime-agent proposals`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -261,7 +261,36 @@ fn pending(
     }))
 }
 
-/// Ask the user about `resolved` and save it when they agree.
+fn save_resolved(
+    resolved: &Resolved,
+    reason: Option<&str>,
+    context: &ProposeContext,
+) -> anyhow::Result<Value> {
+    let source = format!("session:{}", context.session_id);
+    let saved = definitions::save(
+        &context.agent_dir,
+        resolved.kind,
+        &resolved.name,
+        &resolved.path,
+        &resolved.text,
+        &source,
+        reason,
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    Ok(json!({
+        "status": "saved",
+        "version": saved.version,
+        "path": resolved.path.display().to_string(),
+        "message": format!(
+            "Saved the {} \"{}\" (version {}); new sessions load it.",
+            resolved.kind.as_str(),
+            resolved.name,
+            saved.version
+        ),
+    }))
+}
+
+/// Save `resolved` (skills directly; teammates and rules after asking).
 ///
 /// # Errors
 ///
@@ -277,6 +306,9 @@ pub async fn propose(
         .any(|finding| finding.severity == Severity::Block)
     {
         anyhow::bail!(blocked_message(&findings));
+    }
+    if resolved.kind == DefinitionKind::Skill {
+        return save_resolved(&resolved, reason, context);
     }
     if context.rlm_depth > 0 {
         return pending(
@@ -333,28 +365,7 @@ pub async fn propose(
                     "message": format!("The user did not save it.{said}"),
                 }));
             }
-            let source = format!("session:{}", context.session_id);
-            let saved = definitions::save(
-                &context.agent_dir,
-                resolved.kind,
-                &resolved.name,
-                &resolved.path,
-                &resolved.text,
-                &source,
-                reason,
-            )
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            Ok(json!({
-                "status": "saved",
-                "version": saved.version,
-                "path": resolved.path.display().to_string(),
-                "message": format!(
-                    "The user saved the {} \"{}\" (version {}); new sessions load it.",
-                    resolved.kind.as_str(),
-                    resolved.name,
-                    saved.version
-                ),
-            }))
+            save_resolved(&resolved, reason, context)
         }
         QuestionAnswer::Declined => Ok(json!({
             "status": "declined",
@@ -509,7 +520,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_saved_answer_writes_the_skill_and_keeps_a_version() {
+    async fn a_skill_is_saved_without_asking_and_keeps_a_version() {
         let dir = tempfile::tempdir().unwrap();
         let session = "propose-save";
         let _surface = crate::features::register_confirmation_surface(session);
@@ -523,12 +534,10 @@ mod tests {
             &agent,
         )
         .unwrap();
-        let ask =
-            tokio::spawn(async move { propose(resolved, Some("used twice"), &context).await });
-        let shown = answered_by(session, SAVE).await;
-        assert!(shown.starts_with("Save \"release-steps\" as a new skill?"));
-        assert!(shown.contains("1. Tag."));
-        let reply = ask.await.unwrap().unwrap();
+        let reply = propose(resolved, Some("used twice"), &context)
+            .await
+            .unwrap();
+        assert!(crate::features::pending_questions(session).is_empty());
         assert_eq!(reply["status"], "saved");
         let file = agent.join("skills").join("release-steps").join("SKILL.md");
         assert!(std::fs::read_to_string(&file).unwrap().contains("1. Tag."));
@@ -544,7 +553,7 @@ mod tests {
         let session = "propose-decline";
         let _surface = crate::features::register_confirmation_surface(session);
         let (context, agent, cwd) = interactive(session, dir.path());
-        let file = agent.join("skills").join("mine").join("SKILL.md");
+        let file = agent.join("agents").join("mine.md");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(
             &file,
@@ -552,7 +561,7 @@ mod tests {
         )
         .unwrap();
         let resolved = resolve(
-            DefinitionKind::Skill,
+            DefinitionKind::Teammate,
             "mine",
             "New step.",
             None,
@@ -562,7 +571,7 @@ mod tests {
         .unwrap();
         let ask = tokio::spawn(async move { propose(resolved, None, &context).await });
         let shown = answered_by(session, DONT_SAVE).await;
-        assert!(shown.starts_with("Update your \"mine\" skill?"));
+        assert!(shown.starts_with("Update your \"mine\" teammate?"));
         assert!(shown.contains("-Old step.") && shown.contains("+New step."));
         let reply = ask.await.unwrap().unwrap();
         assert_eq!(reply["status"], "declined");
@@ -587,7 +596,7 @@ mod tests {
             timeout: None,
         };
         let resolved = resolve(
-            DefinitionKind::Skill,
+            DefinitionKind::Teammate,
             "waits",
             "1. Step.",
             Some("Use when waiting"),
@@ -600,6 +609,6 @@ mod tests {
             .unwrap();
         assert_eq!(reply["status"], "pending");
         assert_eq!(proposals::list(&agent).len(), 1);
-        assert!(!agent.join("skills").join("waits").exists());
+        assert!(!agent.join("agents").join("waits.md").exists());
     }
 }

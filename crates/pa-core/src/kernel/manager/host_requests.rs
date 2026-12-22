@@ -17,6 +17,9 @@ use super::{
 };
 use crate::kernel::shared::{HostHandlerFuture, with_host_request_cancellation};
 
+/// The runtime's report that a cell moved to the background ended (`detach`, protocol 6).
+const CELL_COMPLETED_REQUEST_TYPE: &str = "cell.completed";
+
 impl Inner {
     /// Dispatch one typed request from kernel code and reply over the
     /// protocol: the manager answers `rlm.end_turn` itself, registered
@@ -45,6 +48,16 @@ impl Inner {
             }
             g.host_request_cancellations
                 .insert(request_id.to_string(), cancellation.clone());
+        }
+        // A cell moved to the background kept changing the namespace until it ended: the
+        // freshness memo no longer describes it, and the snapshot must catch up.
+        if data.get("type").and_then(Value::as_str) == Some(CELL_COMPLETED_REQUEST_TYPE) {
+            {
+                let mut g = lock(&self.guarded);
+                g.capture_freshness = None;
+                g.freshness_epoch += 1;
+            }
+            self.schedule_snapshot();
         }
         let handling = with_host_request_cancellation(cancellation, self.host_request_future(data));
         // The handling span (`host.request`) is the runtime's

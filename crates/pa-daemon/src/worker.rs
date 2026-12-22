@@ -15,6 +15,7 @@ use pa_types::sync::MutexExt;
 pub(crate) mod input;
 mod lifecycle;
 mod refinement;
+pub(crate) use refinement::{RefinementFence, RefinementReport, emit_committed_refinement};
 mod summary;
 
 mod connection;
@@ -35,6 +36,7 @@ pub(crate) use queue::{
     PROMPT_ABORTED_BEFORE_DELIVERY,
     QUEUED_INPUT_SUSPENDED,
     QUEUED_PROMPT_DELETED,
+    QUEUED_PROMPT_RETURNED,
     QueueCheckpoint,
     QueueLanes,
     QueuedItem,
@@ -1104,114 +1106,6 @@ impl Worker {
     }
 }
 
-/// The turn runner: drains the queue one turn at a time, running the session
-/// engine and emitting the agent-loop event lifecycle.
-/// Sequence and broadcast one `session_event` frame at the worker
-/// level: sequence + meta under the core lock, then one broadcast (the
-/// free-standing form of `Worker::emit_worker_event`, shared with the
-/// goal admission sink).
-pub(crate) fn refine_complete_event(
-    result: &pa_core::refinement::RefinementResult,
-) -> serde_json::Value {
-    json!({
-        "type": "refine_complete",
-        "result": serde_json::to_value(result).unwrap_or(Value::Null),
-    })
-}
-
-/// Send a background refinement result only if the session that started
-/// the review is still current. Hold the core lock through the broadcast so
-/// navigation cannot move the event onto a different session.
-fn emit_refinement_event_for_session(
-    core: &Arc<Mutex<SessionCore>>,
-    events: &Arc<EventPump>,
-    review_session_id: &str,
-    event: Value,
-) -> bool {
-    emit_refinement_event_for_generation(
-        core,
-        events,
-        review_session_id,
-        /*expected_generation*/ None,
-        event,
-    )
-}
-
-pub(crate) fn emit_refinement_event_for_generation(
-    core: &Arc<Mutex<SessionCore>>,
-    events: &Arc<EventPump>,
-    review_session_id: &str,
-    expected_generation: Option<&str>,
-    event: Value,
-) -> bool {
-    let mut core = core.lock_or_recover();
-    if expected_generation.is_some_and(|generation| core.generation != generation) {
-        return false;
-    }
-    if core.store.as_ref().map(SessionFile::session_id) != Some(review_session_id) {
-        return false;
-    }
-    core.emit_event(events, event);
-    true
-}
-
-/// Record one durable custom row of the background compact-trigger
-/// review and broadcast its `message_start`/`message_end` pair.
-/// `review_session_id` fences the row against session moves made while
-/// the review's model call was in flight.
-fn emit_refinement_row(
-    core: &Arc<Mutex<SessionCore>>,
-    events: &Arc<EventPump>,
-    review_session_id: &str,
-    message: &Value,
-) -> bool {
-    emit_refinement_row_for_generation(
-        core,
-        events,
-        review_session_id,
-        /*expected_generation*/ None,
-        message,
-    )
-}
-
-pub(crate) fn emit_refinement_row_for_generation(
-    core: &Arc<Mutex<SessionCore>>,
-    events: &Arc<EventPump>,
-    review_session_id: &str,
-    expected_generation: Option<&str>,
-    message: &Value,
-) -> bool {
-    let mut core = core.lock_or_recover();
-    if expected_generation.is_some_and(|generation| core.generation != generation) {
-        return false;
-    }
-    {
-        let Some(store) = core.store.as_mut() else {
-            return false;
-        };
-        if store.session_id() != review_session_id {
-            pa_core::session_engine::compaction_trace::trace(
-                "autorefine.rows_dropped_session_moved",
-                &serde_json::Value::Null,
-            );
-            return false;
-        }
-        let _ = store.persist_entry(
-            "custom_message",
-            json!({
-                "customType": message.get("customType").cloned().unwrap_or(Value::Null),
-                "content": message.get("content").cloned().unwrap_or(Value::Null),
-                "display": message.get("display").cloned().unwrap_or(Value::Bool(true)),
-                "details": message.get("details").cloned().unwrap_or(Value::Null),
-            }),
-        );
-    }
-    // Persistence and both frames belong to the same session generation. A
-    // navigation cannot replace the store between the check and either send.
-    broadcast_custom_row_locked(&mut core, events, message);
-    true
-}
-
 struct CoreUsageStore(Arc<Mutex<SessionCore>>);
 
 fn missing_usage_target(target_id: &str) -> std::io::Error {
@@ -1280,7 +1174,7 @@ impl pa_core::session_engine::rlm_usage::RlmChildUsageStore for CoreUsageStore {
 
     /// The worker swaps `core.store` on a session replace, so a bill made
     /// before the swap lands only if its session is still the open one
-    /// (the fence `emit_refinement_event_for_session` applies to events).
+    /// (the session half of `worker::RefinementFence`).
     fn append_model_usage(
         &self,
         session_id: String,

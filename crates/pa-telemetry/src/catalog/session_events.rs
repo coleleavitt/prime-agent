@@ -304,6 +304,9 @@ pub(super) const AGENT_SESSION_ENDED: EventRule = EventRule {
         ("cwd_change_count", optional(count())),
         // Package harness entries mounted read-only (upstream #2298), counts only.
         ("package_harness_entry_count", optional(count())),
+        // Refinements a conversation rewind rolled back or kept, counts only.
+        ("rewind_refinement_rollback_count", optional(count())),
+        ("rewind_refinement_kept_count", optional(count())),
     ],
 };
 

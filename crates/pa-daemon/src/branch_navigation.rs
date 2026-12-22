@@ -3,6 +3,7 @@
 //! `set_session_entry_label`, `navigate_tree`, `fork`, and
 //! `abort_branch_summary`; the store operations live in [`crate::session_tree`].
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use pa_agent::abort::AbortController;
@@ -15,7 +16,17 @@ use crate::engine::BranchSummaryRequest;
 use crate::protocol::{DaemonResponse, response_failure, response_success};
 use crate::session_store::{SessionEntry, SessionFile};
 use crate::session_tree;
-use crate::worker::{SessionCore, Worker};
+use crate::worker::{
+    Lane,
+    QUEUED_PROMPT_RETURNED,
+    QueueCheckpoint,
+    QueuedItem,
+    SessionCore,
+    TurnPolicy,
+    TurnSettle,
+    Worker,
+    clear_withdrawn_progress_note,
+};
 
 /// One completed abandoned-branch summary to persist: the text, its usage block, its
 /// file-op details, and the model the summary served on (`None` keeps the attribution).
@@ -175,8 +186,11 @@ impl TreeNavigation {
         if Some(target_id) == old_leaf.as_deref() {
             return response_success(None, "navigate_tree", Some(json!({ "cancelled": false })));
         }
-        // A navigation interrupts the running turn first (TS
-        // `acquireQueuedWorkPause` + `waitForIdle`).
+        // Work started on the branch being left is cancelled before anything
+        // waits, so none of it commits while the move runs; then the move
+        // interrupts the running turn (TS `acquireQueuedWorkPause` +
+        // `waitForIdle`).
+        self.engine.cancel_branch_work().await;
         self.wait_turn_end().await;
 
         let (new_leaf, editor_text) = navigation_point(&target);
@@ -307,8 +321,10 @@ impl TreeNavigation {
             }
             let branch_entries = store.branch_file_entries();
             // The leaf moved (a tree navigation, or the conversation half of a rewind): the
-            // history a client shows changed, so earlier cursors stop replaying.
+            // history a client shows changed, so earlier cursors stop replaying, and
+            // background work started on the old branch lands nothing.
             core.event_log.rewrite_history();
+            core.navigation_epoch += 1;
             (branch_entries, summary_entry)
         };
         // TS `Boolean(summaryText)`: a created summary entry means the navigation rebuilt
@@ -488,6 +504,7 @@ impl TreeNavigation {
             let previous = core.store.replace(forked);
             // Another session file took the store: earlier cursors stop replaying.
             core.event_log.rewrite_history();
+            core.navigation_epoch += 1;
             (previous, transferred)
         };
         if let Some(traces) = &transferred {
@@ -613,7 +630,71 @@ impl ForkMode {
     }
 }
 
+/// Whether a queued item is the user's own text prompt: queued by a client,
+/// no injected row, agent message, scheduler key or images.
+fn is_returnable_user_prompt(item: &QueuedItem) -> bool {
+    item.queue_visible
+        && item.policy == TurnPolicy::Queued
+        && item.custom_message.is_none()
+        && item.agent_message.is_none()
+        && item.queue_key.is_none()
+        && item.images.is_empty()
+}
+
 impl Worker {
+    /// The user's queued input a conversation move hands back to the
+    /// client, oldest first: the steers an abort parked in the agent, then
+    /// the worker's queued text prompts (steering, then follow-up). It was
+    /// typed against the conversation being left, so it returns to the
+    /// editor instead of joining the first prompt on the new branch (Claude
+    /// Code puts queued input back in the prompt box on interrupt). A
+    /// returned prompt's waiter settles as withdrawn.
+    ///
+    /// Host notices (a finished command, a watch event, a child's result)
+    /// stay queued: nothing records which turn produced one, and the work
+    /// it reports ran regardless. A prompt with images stays queued too: the
+    /// editor takes text only.
+    pub(crate) fn take_queued_user_input(&self) -> Vec<String> {
+        let mut returned = self.engine.take_unread_user_steers();
+        let mut withdrawn = Vec::new();
+        let snapshot = {
+            let mut core = self.core.lock_or_recover();
+            // The parked steers left the agent above; their folded records go too.
+            core.steer_fold.unconsumed.clear();
+            for lane in [Lane::Steering, Lane::FollowUp] {
+                let items = match lane {
+                    Lane::Steering => &mut core.steering,
+                    Lane::FollowUp => &mut core.follow_up,
+                };
+                let (user, kept): (VecDeque<QueuedItem>, VecDeque<QueuedItem>) =
+                    std::mem::take(items)
+                        .into_iter()
+                        .partition(is_returnable_user_prompt);
+                *items = kept;
+                withdrawn.extend(user);
+            }
+            if withdrawn.is_empty() && returned.is_empty() {
+                return returned;
+            }
+            clear_withdrawn_progress_note(&core, self.engine.as_ref());
+            Worker::snapshot_locked(&core)
+        };
+        for mut item in withdrawn {
+            if let Some(id) = item.admission_id.as_deref() {
+                self.prompt_admissions.clear(id);
+            }
+            if let Some(done) = item.done.take() {
+                let _ = done.send(TurnSettle::Withdrawn(QUEUED_PROMPT_RETURNED.to_string()));
+            }
+            returned.push(item.message);
+        }
+        self.checkpoint_queue(QueueCheckpoint::Settle {
+            operation: "queue_returned",
+        });
+        self.emit_action_update(&snapshot);
+        returned
+    }
+
     /// `fork_export`: write the fork file and answer its path; nothing about the live
     /// session changes. The fork file's lease (when leases are on) drops with the store
     /// copy, so the new session's worker can take it.

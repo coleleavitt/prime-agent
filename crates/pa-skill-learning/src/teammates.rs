@@ -16,13 +16,21 @@ use pa_core::definitions::{self, DefinitionKind, proposals};
 use pa_core::refinement::extension::{
     ExtensionContext,
     ExtensionEdit,
+    ExtensionTarget,
     PROPOSED_PREFIX,
     RefinementExtension,
 };
 use pa_core::skills::MAX_DESCRIPTION_LENGTH;
 use serde_json::Value;
 
-use crate::learned::{agent_dir, created_by_agent, pinned, read_frontmatter, valid_name};
+use crate::learned::{
+    agent_dir,
+    created_by_agent,
+    pinned,
+    read_frontmatter,
+    require_global_refinement,
+    valid_name,
+};
 
 /// The edit kind.
 pub const TEAMMATE_KIND: &str = "teammate";
@@ -45,9 +53,9 @@ saying when to use it (it becomes the agent listing line); `content` is the inst
 frontmatter, written to the teammate in the second person: its job, how to work, what to report back. Do not \
 propose a teammate for a one-off task.";
 
-const REVIEW_HINT: &str = "a recurring delegation role becomes a `teammate` edit: the same kind of subagent spawned and \
-briefed the same way more than once, or the user correcting how a teammate (a named agent) should work. Such \
-evidence is a reason to refine.";
+const REVIEW_HINT: &str = "a recurring delegation role. Teammate evidence is the same kind of subagent spawned and \
+briefed the same way more than once, or the user correcting how a teammate (a named agent) should work. A subagent \
+spawned once for a one-off task is not teammate evidence.";
 
 /// The `teammate` refinement kind.
 #[derive(Debug, Default, Clone, Copy)]
@@ -167,7 +175,12 @@ impl RefinementExtension for LearnedTeammates {
         text
     }
 
-    fn validate(&self, edit: &ExtensionEdit, context: &ExtensionContext) -> Result<(), String> {
+    fn validate(
+        &self,
+        edit: &ExtensionEdit,
+        context: &ExtensionContext,
+    ) -> Result<ExtensionTarget, String> {
+        require_global_refinement(context, "teammate")?;
         let agent_dir = agent_dir(context)?;
         let name = edit.id.as_deref().unwrap_or_default();
         let description = edit.title.as_deref().unwrap_or_default().trim();
@@ -191,7 +204,11 @@ impl RefinementExtension for LearnedTeammates {
         if body.starts_with("---") {
             return Err("the instructions hold no frontmatter: the name and description are written for you".to_string());
         }
-        target(name, agent_dir, context).map(|_| ())
+        target(name, agent_dir, context).map(|target| match target {
+            Target::New(_) => ExtensionTarget::New,
+            Target::Learned(_) => ExtensionTarget::Owned,
+            Target::Users(_) => ExtensionTarget::Foreign,
+        })
     }
 
     fn apply(&self, edit: &ExtensionEdit, context: &ExtensionContext) -> Result<String, String> {
@@ -248,6 +265,7 @@ impl RefinementExtension for LearnedTeammates {
 
 #[cfg(test)]
 mod tests {
+    use pa_core::refinement::HarnessScope;
     use pa_core::refinement::extension::{
         apply_extension_edits,
         lift_extension_kind,
@@ -285,6 +303,7 @@ mod tests {
             cwd: env.cwd.clone(),
             agent_dir: Some(env.agent_dir.clone()),
             proposal_id: "refine_team".to_string(),
+            scope: HarnessScope::Global,
         }
     }
 
@@ -295,6 +314,7 @@ mod tests {
             title: Some(description.to_string()),
             content: body.to_string(),
             reason: Some("seen twice".to_string()),
+            planned_target: None,
         }
     }
 

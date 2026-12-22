@@ -16,6 +16,7 @@ import ctypes
 import difflib
 import errno
 import functools
+import importlib
 import inspect
 import io
 import json
@@ -62,6 +63,24 @@ _PAYLOAD_CAP = 16 * 1024 * 1024
 
 # Names the session bootstrap re-creates on every start; never snapshotted.
 _ALWAYS_SKIP = {"rlm", "mcp", "bash", "asyncio", "In", "Out", "get_ipython", "exit", "quit", "open"}
+# The bootstrap's own helpers in the user namespace (`_prime_agent_os`, `_PRIME_AGENT_SKILL_IMPORT_ERRORS`,
+# `_PrimeAgentCallableSkillModule`, ...; pa-core `kernel/bootstrap/runtime_code.rs`). With `_`, the
+# last cell result this runtime binds, they are the only `_`-prefixed names that are not user state.
+_RUNTIME_PRIVATE_PREFIXES = ("_prime_agent_", "_PRIME_AGENT_", "_PrimeAgent")
+
+
+def _is_snapshot_excluded(name: Any) -> bool:
+    """Whether a top-level name stays out of snapshots, restore backfill and `list_names`:
+    non-string keys, dunders, the names the bootstrap re-creates, and the runtime's own private
+    names. Any other `_`-prefixed name (`import json as _j`) is user state and persists."""
+    if not isinstance(name, str):
+        return True
+    return (
+        (len(name) > 4 and name.startswith("__") and name.endswith("__"))
+        or name == "_"
+        or name in _ALWAYS_SKIP
+        or name.startswith(_RUNTIME_PRIVATE_PREFIXES)
+    )
 # A snapshot is a file that outlives the session (upstream #2174): it never
 # persists a secret-looking name, a value carrying a credential, or a copy of
 # the environment. Names are split into lowercase words (snake_case and
@@ -1442,6 +1461,7 @@ _snapshot_clock = time.monotonic
 
 _BUDGET_KEPT_REASON = "snapshot time budget ran out; kept the previous snapshot's value"
 _BUDGET_LOST_REASON = "snapshot time budget ran out; not persisted"
+_RESTORE_FAILED_KEPT_REASON = "could not be restored into this kernel; kept the saved record"
 
 
 class _CappedWriter:
@@ -1480,7 +1500,20 @@ class _PlainPickler(pickle.Pickler):
     def reducer_override(self, obj: Any) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
         if isinstance(obj, (type, types.FunctionType)) and getattr(obj, "__module__", None) == "__main__":
             raise _NeedsDill
+        if isinstance(obj, types.ModuleType):
+            reference = _module_reference(obj)
+            if reference is not None:
+                return (importlib.import_module, (reference,))
         return NotImplemented
+
+
+def _module_reference(value: Any) -> str | None:
+    """The import name a module pickles by (re-imported on restore), or None when it is not the
+    module `sys.modules` holds under its name (dill then decides). `__main__` stays dill's."""
+    name = getattr(value, "__name__", None)
+    if isinstance(name, str) and name != "__main__" and sys.modules.get(name) is value:
+        return name
+    return None
 
 
 def _dump_value(dill: Any, value: Any, writer: _CappedWriter, buffer: io.BytesIO) -> bytes:
@@ -1503,27 +1536,161 @@ def _dump_value(dill: Any, value: Any, writer: _CappedWriter, buffer: io.BytesIO
     return buffer.getvalue()
 
 
-def _previous_records(path: str, max_bytes: int, max_variable_bytes: int) -> dict[str, bytes]:
-    """The committed payload's records, which a budget-cut snapshot carries forward; empty when
-    there is none (or it is a legacy or damaged one: nothing then carries over)."""
+_FileId = tuple[int, int, int, int]
+
+
+def _file_id(stat_result: os.stat_result) -> _FileId:
+    return (stat_result.st_dev, stat_result.st_ino, stat_result.st_size, stat_result.st_mtime_ns)
+
+
+class _SnapshotMemory:
+    """What this process knows about the payload it last committed or restored at `path`.
+
+    `offsets` locate each record in that file (`file_id` says which file), so a later snapshot
+    copies a record forward by offset instead of loading the payload. `ids` is each name's value
+    identity when its record was written, which orders the next snapshot: rebound and new names
+    go first. `immutables` holds the values whose record can be copied forward unchanged while the
+    name still holds the same object (strong references, replaced at every commit). `refreshed`
+    is the commit sequence that last serialized a name, so names a budget keeps cutting rotate to
+    the front. `failed_records` are the records a restore could not revive here; each is carried
+    into every snapshot until its name is bound again.
+    """
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.file_id: _FileId | None = None
+        self.offsets: dict[str, tuple[int, int]] = {}
+        self.ids: dict[str, int] = {}
+        self.immutables: dict[str, Any] = {}
+        self.refreshed: dict[str, int] = {}
+        self.sequence = 0
+        self.partial = False
+        self.failed_records: dict[str, bytes] = {}
+
+
+_snapshot_memory: _SnapshotMemory | None = None
+
+# A snapshot that follows a budget-cut one spends at most this share of its budget re-serializing
+# names whose value is the same object as last time (they may have changed in place): rebound and
+# new names get the rest, and every commit still refreshes the least recently saved names.
+_PARTIAL_REFRESH_SHARE = 0.25
+
+_IMMUTABLE_ATOMS = frozenset({str, bytes, int, float, complex, bool, type(None), range})
+_IMMUTABLE_SCAN_LIMIT = 256
+
+
+def _is_immutable_value(value: Any) -> bool:
+    """Exact immutable built-ins (and small tuples/frozensets of them): the same object always
+    pickles to the same record, so an unchanged binding keeps its record without re-pickling."""
+    stack = [value]
+    seen = 0
+    while stack:
+        item = stack.pop()
+        kind = type(item)
+        if kind in _IMMUTABLE_ATOMS:
+            continue
+        if kind is tuple or kind is frozenset:
+            seen += len(item)
+            if seen > _IMMUTABLE_SCAN_LIMIT:
+                return False
+            stack.extend(item)
+            continue
+        return False
+    return True
+
+
+class _RecordSource:
+    """Reads single records of the committed payload by offset; empty when the file at `path` is
+    not the one `offsets` describe."""
+
+    def __init__(self, path: str, offsets: dict[str, tuple[int, int]], file_id: _FileId | None) -> None:
+        self.offsets: dict[str, tuple[int, int]] = {}
+        self._fh: Any = None
+        if file_id is None or not offsets:
+            return
+        try:
+            fh = open(path, "rb")
+        except OSError:
+            return
+        try:
+            same = _file_id(os.fstat(fh.fileno())) == file_id
+        except OSError:
+            same = False
+        if not same:
+            fh.close()
+            return
+        self._fh = fh
+        self.offsets = offsets
+
+    def read(self, name: str) -> bytes | None:
+        location = self.offsets.get(name)
+        if location is None or self._fh is None:
+            return None
+        offset, length = location
+        try:
+            self._fh.seek(offset)
+            blob = self._fh.read(length)
+        except OSError:
+            return None
+        return blob if len(blob) == length else None
+
+    def close(self) -> None:
+        if self._fh is not None:
+            self._fh.close()
+            self._fh = None
+
+
+def _committed_index(
+    memory: _SnapshotMemory, path: str, max_bytes: int, max_variable_bytes: int
+) -> tuple[dict[str, tuple[int, int]], _FileId | None, bool]:
+    """The committed payload's record offsets, its file identity, and whether `memory` describes
+    that very file (only then may a value's identity vouch for its record). A file this process
+    did not write is indexed by its headers alone; a legacy, damaged or missing one has no records."""
+    try:
+        file_id = _file_id(os.stat(path))
+    except OSError:
+        return {}, None, False
+    if memory.file_id == file_id:
+        return memory.offsets, file_id, True
     try:
         with open(path, "rb") as fh:
             if fh.read(len(_SNAPSHOT_MAGIC)) != _SNAPSHOT_MAGIC:
-                return {}
-            return _read_snapshot_records(fh, max_bytes, max_variable_bytes)
+                return {}, None, False
+            offsets = _index_snapshot_records(fh, max_bytes, max_variable_bytes)
+            if _file_id(os.fstat(fh.fileno())) != file_id:
+                return {}, None, False
     except (OSError, ValueError, UnicodeDecodeError):
-        return {}
+        return {}, None, False
+    return offsets, file_id, False
 
 
 def _read_snapshot_records(fh: Any, max_bytes: int, max_variable_bytes: int) -> dict[str, bytes]:
-    """Framing damage is a corrupt snapshot: a restore error, never a partial namespace.
+    """Every record of a v2 payload (see `_index_snapshot_records` for the framing checks)."""
+    return _read_indexed_records(fh, _index_snapshot_records(fh, max_bytes, max_variable_bytes))
+
+
+def _read_indexed_records(fh: Any, offsets: dict[str, tuple[int, int]]) -> dict[str, bytes]:
+    records: dict[str, bytes] = {}
+    for name, (offset, length) in offsets.items():
+        fh.seek(offset)
+        blob = fh.read(length)
+        if len(blob) < length:
+            raise ValueError("truncated snapshot record")
+        records[name] = blob
+    return records
+
+
+def _index_snapshot_records(fh: Any, max_bytes: int, max_variable_bytes: int) -> dict[str, tuple[int, int]]:
+    """Each record's blob offset and length, read from the headers alone.
+
+    Framing damage is a corrupt snapshot: a restore error, never a partial namespace.
     Length fields are bounds-checked before their reads, so a corrupt header cannot force a huge
     allocation; the writer's own per-record and aggregate caps bound every blob read, so a
     sparse multi-gigabyte file cannot OOM the process either."""
     fh.seek(0, os.SEEK_END)
     size = fh.tell()
     fh.seek(len(_SNAPSHOT_MAGIC))
-    records: dict[str, bytes] = {}
+    records: dict[str, tuple[int, int]] = {}
     total = 0
     while fh.tell() < size:
         header = fh.read(4)
@@ -1548,10 +1715,8 @@ def _read_snapshot_records(fh: Any, max_bytes: int, max_variable_bytes: int) -> 
         total += blob_len
         if total > max_bytes:
             raise ValueError("snapshot payload exceeds the aggregate byte cap")
-        blob = fh.read(blob_len)
-        if len(blob) < blob_len:
-            raise ValueError("truncated snapshot record")
-        records[name.decode("utf-8")] = blob
+        records[name.decode("utf-8")] = (fh.tell(), blob_len)
+        fh.seek(blob_len, os.SEEK_CUR)
     return records
 
 
@@ -1568,11 +1733,20 @@ def _snapshot_state(
 ) -> dict[str, Any]:
     """Persist the namespace, one record per name.
 
+    Names are serialized in the order that protects recent work: modules (a by-reference record,
+    never cut by the budget), then names bound to a new object since the last commit (newest
+    first), then names still bound to the same object (they may have changed in place), least
+    recently saved first. A name still bound to the same immutable value keeps its committed
+    record without re-pickling, read by offset from the committed payload.
+
     With `budget_ms`, serialization stops once the budget is spent instead of running until the
     host aborts it: every name not serialized by then keeps the previous snapshot's record (or,
     without one, is not persisted), and the result's and manifest's `stale` list names each of
-    them with its reason. The commit itself is not budgeted.
+    them with its reason. After a budget-cut commit, same-object names get only a share of the
+    budget. The commit itself is not budgeted. Records a restore could not revive are carried
+    forward (listed in `stale`) until their name is bound again.
     """
+    global _snapshot_memory
     import datetime
 
     try:
@@ -1587,7 +1761,13 @@ def _snapshot_state(
     stale: list[dict[str, str]] = []
     oversized: list[str] = []
     missing = object()
-    carried: dict[str, bytes] | None = None
+    memory = _snapshot_memory if _snapshot_memory is not None and _snapshot_memory.path == path else None
+    if memory is None:
+        memory = _SnapshotMemory(path)
+    offsets: dict[str, tuple[int, int]] = {}
+    new_ids: dict[str, int] = {}
+    new_immutables: dict[str, Any] = {}
+    refreshed_now: list[str] = []
 
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     temps: list[str] = []
@@ -1623,112 +1803,189 @@ def _snapshot_state(
             if max_bytes < len(_SNAPSHOT_MAGIC):
                 # Even the header alone busts the cap: keep the committed-payload <= cap invariant.
                 return {"error": "write failed: snapshot exceeds aggregate snapshot size cap"}
-            fh, tmp = stage_temp(path, "wb")
-            with fh:
-                # Single pass: each variable is serialized exactly once, streamed
-                # into the staged temp. The record header is charged against the aggregate
-                # cap up front, so a completed record can never overflow it (no prefix re-dump).
-                total = fh.write(_SNAPSHOT_MAGIC)
-                env_secrets = _live_env_secrets()
-
-                def write_record(encoded: bytes, blob: bytes) -> None:
-                    nonlocal total
-                    fh.write(len(encoded).to_bytes(4, "little"))
-                    fh.write(encoded)
-                    fh.write(len(blob).to_bytes(8, "little"))
-                    fh.write(blob)
-                    total += 12 + len(encoded) + len(blob)
-
-                def carry_forward(name: str, encoded: bytes, value: Any) -> None:
-                    # The budget ran out before this name: keep the committed record, if any.
-                    nonlocal carried
-                    if carried is None:
-                        carried = _previous_records(path, max_bytes, max_variable_bytes)
-                    blob = carried.get(name)
-                    if blob is None or total + 12 + len(encoded) + len(blob) > max_bytes:
-                        skipped.append({"name": name, "reason": _BUDGET_LOST_REASON})
-                        stale.append({"name": name, "reason": _BUDGET_LOST_REASON})
-                        return
-                    # The live environment may hold a secret the earlier scan did not know.
-                    reason = _secret_skip_reason(name, value, blob, env_secrets)
-                    if reason is not None:
-                        skipped.append({"name": name, "reason": reason})
-                        return
-                    write_record(encoded, blob)
-                    saved.append(name)
-                    stale.append({"name": name, "reason": _BUDGET_KEPT_REASON})
-
-                for name in list(ns.keys()):
-                    if name.startswith("_") or name in _ALWAYS_SKIP:
-                        continue
-                    value = ns.get(name, missing)
-                    if value is missing:
-                        # A background thread deleted the name after the key listing.
-                        skipped.append({"name": name, "reason": "deleted during snapshot"})
-                        continue
-                    reason = _secret_skip_reason(name, value, None, env_secrets)
-                    if reason is not None:
-                        skipped.append({"name": name, "reason": reason})
-                        continue
-                    try:
-                        encoded = name.encode("utf-8")
-                    except UnicodeEncodeError as err:
-                        # A lone-surrogate name (e.g. "\ud800") cannot ride the
-                        # v2 record header; skip it like any other unserializable
-                        # name instead of failing the whole snapshot.
-                        skipped.append({"name": name, "reason": f"{type(err).__name__}: {_safe_str(err)[:200]}"})
-                        continue
-                    # Record header: 4-byte name length + 8-byte blob length, plus the name itself.
-                    budget = max_bytes - total - 12 - len(encoded)
-                    # Prune mode measures at the full per-variable cap: only that cap decides
-                    # pruned-ness, and the write always re-measures — in-place mutation
-                    # defeats any name-based size tracking from an earlier dump.
-                    limit = max_variable_bytes if prune_oversized else min(max_variable_bytes, budget)
-                    if deadline is not None and _snapshot_clock() >= deadline:
-                        carry_forward(name, encoded, value)
-                        continue
-                    buffer = io.BytesIO()
-                    try:
-                        blob = _dump_value(dill, value, _CappedWriter(buffer, limit, deadline), buffer)
-                    except _SnapshotBudgetExhausted:
-                        carry_forward(name, encoded, value)
-                        continue
-                    except _SnapshotSizeLimitExceeded:
-                        if not prune_oversized and budget < max_variable_bytes:
-                            skipped.append({"name": name, "reason": "exceeds aggregate snapshot size cap"})
-                        else:
-                            skipped.append({"name": name, "reason": "exceeds per-variable snapshot size cap"})
-                            oversized.append(name)
-                        continue
-                    except Exception as err:  # noqa: BLE001 - one unpicklable name must not abort the snapshot
-                        skipped.append({"name": name, "reason": f"{type(err).__name__}: {_safe_str(err)[:200]}"})
-                        continue
-                    reason = _secret_skip_reason(name, value, blob, env_secrets)
-                    if reason is not None:
-                        skipped.append({"name": name, "reason": reason})
-                        continue
-                    if total + 12 + len(encoded) + len(blob) > max_bytes:
-                        # Only reachable in prune mode, where the measurement cap ignores the budget.
-                        skipped.append({"name": name, "reason": "exceeds aggregate snapshot size cap"})
-                        continue
-                    write_record(encoded, blob)
-                    saved.append(name)
-                saved.sort()
-                pruned = sorted(name for name in oversized if name in ns) if prune_oversized else []
-                manifest = {
-                    "version": 1,
-                    "savedNames": saved,
-                    "skipped": skipped,
-                    "pruned": pruned,
-                    "stale": stale,
-                    "bytes": total,
-                    "pythonVersion": sys.version.split()[0],
-                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                }
-                stage = "manifest write"
-                fh, manifest_tmp = stage_temp(manifest_path, "w")
+            index, file_id, trusted = _committed_index(memory, path, max_bytes, max_variable_bytes)
+            source = _RecordSource(path, index, file_id)
+            try:
+                fh, tmp = stage_temp(path, "wb")
                 with fh:
-                    json.dump(manifest, fh)
+                    # Single pass: each variable is serialized at most once, streamed into the
+                    # staged temp. The record header is charged against the aggregate cap up
+                    # front, so a completed record can never overflow it (no prefix re-dump).
+                    total = fh.write(_SNAPSHOT_MAGIC)
+                    env_secrets = _live_env_secrets()
+
+                    def write_record(name: str, encoded: bytes, blob: bytes) -> None:
+                        nonlocal total
+                        fh.write(len(encoded).to_bytes(4, "little"))
+                        fh.write(encoded)
+                        fh.write(len(blob).to_bytes(8, "little"))
+                        offsets[name] = (total + 12 + len(encoded), len(blob))
+                        fh.write(blob)
+                        total += 12 + len(encoded) + len(blob)
+                        saved.append(name)
+
+                    def keep_committed(name: str, encoded: bytes, value: Any, kept: str | None) -> bool:
+                        # Copy the committed record forward (`kept`: the stale reason to report);
+                        # False when there is none or it no longer fits the aggregate cap.
+                        blob = source.read(name)
+                        if blob is None or total + 12 + len(encoded) + len(blob) > max_bytes:
+                            return False
+                        # The live environment may hold a secret the earlier scan did not know.
+                        reason = _secret_skip_reason(name, value, blob, env_secrets)
+                        if reason is not None:
+                            skipped.append({"name": name, "reason": reason})
+                            return True
+                        write_record(name, encoded, blob)
+                        if kept is not None:
+                            stale.append({"name": name, "reason": kept})
+                        return True
+
+                    def serialize(name: str, encoded: bytes, value: Any, until: float | None) -> bool:
+                        # False when `until` passed first: the caller keeps the committed record.
+                        if until is not None and _snapshot_clock() >= until:
+                            return False
+                        # Record header: 4-byte name length + 8-byte blob length, plus the name.
+                        budget = max_bytes - total - 12 - len(encoded)
+                        # Prune mode measures at the full per-variable cap: only that cap decides
+                        # pruned-ness, and the write always re-measures — in-place mutation
+                        # defeats any name-based size tracking from an earlier dump.
+                        limit = max_variable_bytes if prune_oversized else min(max_variable_bytes, budget)
+                        buffer = io.BytesIO()
+                        try:
+                            blob = _dump_value(dill, value, _CappedWriter(buffer, limit, until), buffer)
+                        except _SnapshotBudgetExhausted:
+                            return False
+                        except _SnapshotSizeLimitExceeded:
+                            if not prune_oversized and budget < max_variable_bytes:
+                                skipped.append({"name": name, "reason": "exceeds aggregate snapshot size cap"})
+                            else:
+                                skipped.append({"name": name, "reason": "exceeds per-variable snapshot size cap"})
+                                oversized.append(name)
+                            new_ids[name] = id(value)
+                            return True
+                        except Exception as err:  # noqa: BLE001 - one unpicklable name must not abort the snapshot
+                            skipped.append(
+                                {"name": name, "reason": f"{type(err).__name__}: {_safe_str(err)[:200]}"}
+                            )
+                            new_ids[name] = id(value)
+                            return True
+                        new_ids[name] = id(value)
+                        reason = _secret_skip_reason(name, value, blob, env_secrets)
+                        if reason is not None:
+                            skipped.append({"name": name, "reason": reason})
+                            return True
+                        if total + 12 + len(encoded) + len(blob) > max_bytes:
+                            # Only reachable in prune mode, where the measurement cap ignores the budget.
+                            skipped.append({"name": name, "reason": "exceeds aggregate snapshot size cap"})
+                            return True
+                        write_record(name, encoded, blob)
+                        refreshed_now.append(name)
+                        if _is_immutable_value(value):
+                            new_immutables[name] = value
+                        return True
+
+                    entries: list[tuple[str, bytes, Any]] = []
+                    for name in list(ns.keys()):
+                        if _is_snapshot_excluded(name):
+                            continue
+                        value = ns.get(name, missing)
+                        if value is missing:
+                            # A background thread deleted the name after the key listing.
+                            skipped.append({"name": name, "reason": "deleted during snapshot"})
+                            continue
+                        reason = _secret_skip_reason(name, value, None, env_secrets)
+                        if reason is not None:
+                            skipped.append({"name": name, "reason": reason})
+                            continue
+                        try:
+                            encoded = name.encode("utf-8")
+                        except UnicodeEncodeError as err:
+                            # A lone-surrogate name (e.g. "\ud800") cannot ride the
+                            # v2 record header; skip it like any other unserializable
+                            # name instead of failing the whole snapshot.
+                            skipped.append({"name": name, "reason": f"{type(err).__name__}: {_safe_str(err)[:200]}"})
+                            continue
+                        entries.append((name, encoded, value))
+
+                    modules: list[tuple[str, bytes, Any]] = []
+                    unchanged: list[tuple[str, bytes, Any]] = []
+                    rebound: list[tuple[str, bytes, Any]] = []
+                    same_object: list[tuple[str, bytes, Any]] = []
+                    for entry in reversed(entries):
+                        name, _encoded, value = entry
+                        if isinstance(value, types.ModuleType) and _module_reference(value) is not None:
+                            modules.append(entry)
+                        elif trusted and name in index and memory.immutables.get(name, missing) is value:
+                            unchanged.append(entry)
+                        elif memory.ids.get(name) != id(value):
+                            rebound.append(entry)
+                        else:
+                            same_object.append(entry)
+                    same_object.sort(key=lambda entry: memory.refreshed.get(entry[0], -1))
+
+                    cut: list[tuple[str, bytes, Any]] = []
+                    for name, encoded, value in modules:
+                        serialize(name, encoded, value, None)
+                    for entry in rebound:
+                        if not serialize(*entry, deadline):
+                            cut.append(entry)
+                    refresh_until = deadline
+                    if deadline is not None and memory.partial:
+                        share = (budget_ms or 0) / 1000 * _PARTIAL_REFRESH_SHARE
+                        refresh_until = min(deadline, _snapshot_clock() + share)
+                    for entry in same_object:
+                        if not serialize(*entry, refresh_until):
+                            cut.append(entry)
+                    for entry in unchanged:
+                        name, encoded, value = entry
+                        if keep_committed(name, encoded, value, None):
+                            new_ids[name] = id(value)
+                            new_immutables[name] = value
+                        elif not serialize(*entry, deadline):
+                            cut.append(entry)
+                    # Reported in namespace order (oldest binding first), as before the reordering.
+                    position = {entry[0]: order for order, entry in enumerate(entries)}
+                    cut.sort(key=lambda entry: position[entry[0]])
+                    for name, encoded, value in cut:
+                        # The budget ran out before this name: keep the committed record, if any.
+                        if not keep_committed(name, encoded, value, _BUDGET_KEPT_REASON):
+                            skipped.append({"name": name, "reason": _BUDGET_LOST_REASON})
+                            stale.append({"name": name, "reason": _BUDGET_LOST_REASON})
+                        if name in memory.ids:
+                            # Still ordered as it was: a rebound name stays first in line.
+                            new_ids[name] = memory.ids[name]
+                    for name, blob in memory.failed_records.items():
+                        if name in ns or name in offsets:
+                            continue
+                        encoded = name.encode("utf-8")
+                        if total + 12 + len(encoded) + len(blob) > max_bytes:
+                            skipped.append({"name": name, "reason": "exceeds aggregate snapshot size cap"})
+                            continue
+                        reason = _secret_skip_reason(name, None, blob, env_secrets)
+                        if reason is not None:
+                            skipped.append({"name": name, "reason": reason})
+                            continue
+                        write_record(name, encoded, blob)
+                        stale.append({"name": name, "reason": _RESTORE_FAILED_KEPT_REASON})
+            finally:
+                # Closed before the commit replaces the file it reads (Windows refuses otherwise).
+                source.close()
+            saved.sort()
+            pruned = sorted(name for name in oversized if name in ns) if prune_oversized else []
+            manifest = {
+                "version": 1,
+                "savedNames": saved,
+                "skipped": skipped,
+                "pruned": pruned,
+                "stale": stale,
+                "bytes": total,
+                "pythonVersion": sys.version.split()[0],
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+            stage = "manifest write"
+            fh, manifest_tmp = stage_temp(manifest_path, "w")
+            with fh:
+                json.dump(manifest, fh)
         except BaseException as err:  # noqa: BLE001 - Exception -> error dict, rest propagates
             if not isinstance(err, Exception):
                 raise  # e.g. KeyboardInterrupt: clean up (outer finally), then propagate
@@ -1750,6 +2007,20 @@ def _snapshot_state(
             return {"error": f"manifest write failed: {err}"}
         for name in pruned:
             ns.pop(name, None)
+        try:
+            memory.file_id = _file_id(os.stat(path))
+        except OSError:
+            memory.file_id = None
+        memory.offsets = offsets
+        memory.ids = new_ids
+        memory.immutables = new_immutables
+        memory.sequence += 1
+        memory.refreshed = {name: sequence for name, sequence in memory.refreshed.items() if name in new_ids}
+        for name in refreshed_now:
+            memory.refreshed[name] = memory.sequence
+        memory.partial = any(entry["reason"] in (_BUDGET_KEPT_REASON, _BUDGET_LOST_REASON) for entry in stale)
+        memory.failed_records = {name: blob for name, blob in memory.failed_records.items() if name not in ns}
+        _snapshot_memory = memory
         result = {"saved": saved, "skipped": skipped, "pruned": pruned, "stale": stale, "bytes": total}
         # Publish while still parked: a later KeyboardInterrupt into this task finds the committed result (see _handle_state).
         if committed is not None:
@@ -1875,8 +2146,8 @@ def _revive_with_live_globals(
     memo[id(value)] = rebound
     if backfill is not None:
         for name, dep in value.__globals__.items():
-            # Snapshots never save _-prefixed or skip-listed names; backfill must not smuggle them past that policy.
-            if name in ns or name.startswith("_") or name in _ALWAYS_SKIP or name in _RESTORE_SKIP:
+            # Backfill never smuggles a name past the snapshot's exclusions.
+            if name in ns or _is_snapshot_excluded(name) or name in _RESTORE_SKIP:
                 continue
             backfill.append((name, revive(dep)))
     if value.__defaults__:
@@ -1913,27 +2184,25 @@ def _snapshot_unpickler(dill: Any) -> type:
     saved with a 'w' mode reopens with O_TRUNC and zeroes the user's file on
     every restart (#3082); a saved closed fd number reopens and closes that
     number here, killing whatever owns the fd now (e.g. the event loop's
-    self-pipe). Only the process-wide std streams are safe to hand back. The
-    refusal fails just that record; every other name still restores.
+    self-pipe). Only the process-wide std streams are handed back; any other
+    handle revives as a `ClosedFile` keeping its `name` and `mode`, so the
+    value holding it (a dict of handles, an object with a log file) still
+    restores.
     """
+    from .closed_file import ClosedFile
+
     create_filehandle = dill._dill._create_filehandle
     std_streams = {"<stdin>", "<stdout>", "<stderr>"}
 
-    def refuse_filehandle(name: Any, *args: Any) -> Any:
-        if isinstance(name, int):
-            raise pickle.UnpicklingError(
-                f"refusing to reopen raw file descriptor {name} from a snapshot"
-            )
+    def revive_filehandle(name: Any, mode: Any = "r", *args: Any) -> Any:
         if isinstance(name, str) and name in std_streams:
-            return create_filehandle(name, *args)
-        raise pickle.UnpicklingError(
-            f"refusing to reopen file {name!r} from a snapshot (reopening could truncate it)"
-        )
+            return create_filehandle(name, mode, *args)
+        return ClosedFile(name, mode)
 
     class GuardedUnpickler(dill.Unpickler):
         def find_class(self, module: str, name: str) -> Any:
             target = super().find_class(module, name)
-            return refuse_filehandle if target is create_filehandle else target
+            return revive_filehandle if target is create_filehandle else target
 
     return GuardedUnpickler
 
@@ -1945,6 +2214,7 @@ def _restore_state(
     max_bytes: int | None = None,
     max_variable_bytes: int | None = None,
 ) -> dict[str, Any]:
+    global _snapshot_memory
     if not os.path.exists(path):
         return {"restored": [], "failed": [], "reason": "snapshot not found"}
     try:
@@ -1952,10 +2222,12 @@ def _restore_state(
     except Exception as err:  # noqa: BLE001
         return {"error": f"dill unavailable: {err}"}
     unpickler = _snapshot_unpickler(dill)
+    offsets: dict[str, tuple[int, int]] | None = None
+    file_id: _FileId | None = None
     try:
         with open(path, "rb") as fh:
             if fh.read(len(_SNAPSHOT_MAGIC)) == _SNAPSHOT_MAGIC:
-                payload = _read_snapshot_records(
+                offsets = _index_snapshot_records(
                     fh,
                     max_bytes if max_bytes is not None else DEFAULT_SNAPSHOT_MAX_BYTES,
                     (
@@ -1964,6 +2236,8 @@ def _restore_state(
                         else DEFAULT_SNAPSHOT_MAX_VARIABLE_BYTES
                     ),
                 )
+                payload = _read_indexed_records(fh, offsets)
+                file_id = _file_id(os.fstat(fh.fileno()))
             else:
                 # Legacy: one dill-pickled dict; old snapshot files must keep restoring.
                 fh.seek(0)
@@ -1999,15 +2273,31 @@ def _restore_state(
             continue
         backfill.extend(name_backfill)
     result = {"restored": sorted(prepared), "failed": failed + revive_failed}
+    # The snapshots after this restore start from the restored payload: its records, the restored
+    # values' identities, and the records that did not revive here (kept until rebound).
+    memory = _SnapshotMemory(path)
+    if offsets is not None:
+        memory.file_id = file_id
+        memory.offsets = offsets
+    for entry in result["failed"]:
+        blob = payload.get(entry["name"])
+        if isinstance(blob, (bytes, bytearray)):
+            memory.failed_records[entry["name"]] = bytes(blob)
     # Park SIGINT across the whole apply so it is all-or-nothing; the parked interrupt is consumed by the commit (as in snapshot).
     previous = signal.signal(signal.SIGINT, lambda signum, frame: None)
     try:
         for name, value in prepared.items():
             ns[name] = value
+            if offsets is not None:
+                memory.ids[name] = id(value)
+                memory.refreshed[name] = 0
+                if _is_immutable_value(value):
+                    memory.immutables[name] = value
         for name, value in backfill:
             # prepared names already sit in ns here: a restored value always beats backfill.
             if name not in ns:
                 ns[name] = value
+        _snapshot_memory = memory
         # Publish while still parked: a later KeyboardInterrupt into this task finds the committed result (see _handle_state).
         if committed is not None:
             committed.append(result)
@@ -2112,6 +2402,12 @@ async def _handle_state(req: dict[str, Any], ns: dict[str, Any]) -> None:
     _send({"event": "done", "id": rid, "status": "ok", **result})
 
 
+# The EOF flush's serialization budget: three fifths of the host's 5 s graceful-shutdown deadline
+# (pa-core `KERNEL_SHUTDOWN_TIMEOUT_MS`, after which the host kills this process), the same share
+# the host gives its own debounced snapshots, so the commit and the exit still fit inside it.
+_EOF_FLUSH_BUDGET_MS = 3_000
+
+
 def _flush_final_snapshot(ns: dict[str, Any]) -> None:
     """EOF-only best-effort final snapshot before exit.
 
@@ -2134,17 +2430,15 @@ def _flush_final_snapshot(ns: dict[str, Any]) -> None:
             target["max_variable_bytes"],
             False,
             None,
+            budget_ms=_EOF_FLUSH_BUDGET_MS,
         )
     except BaseException:  # noqa: BLE001 - never block or crash the shutdown path
         pass
 
 
 def _list_names(ns: dict[str, Any]) -> list[str]:
-    """User-defined top-level names, filtered like the snapshot."""
-    # Non-string keys (globals()[1] = 1) are not user-listable names.
-    return sorted(
-        name for name in ns if isinstance(name, str) and not name.startswith("_") and name not in _ALWAYS_SKIP
-    )
+    """User-defined top-level names, filtered like the snapshot (non-string keys included)."""
+    return sorted(name for name in ns if not _is_snapshot_excluded(name))
 
 
 async def _handle_list_names(req: dict[str, Any], ns: dict[str, Any]) -> None:

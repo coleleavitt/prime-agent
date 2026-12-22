@@ -787,12 +787,8 @@ async fn execute_harness(
         set_harness_entry_enabled,
     };
     const USAGE: &str = "Usage: /harness [list | enable <entry> | disable <entry>]";
-    let local_dir = {
-        let session = engine.session.session_handle().lock().await;
-        session
-            .has_session_dir()
-            .then(|| super::refine::local_harness_state_dir(&session))
-    };
+    let local_dir =
+        super::refine::local_harness_state_dir(&*engine.session.session_handle().lock().await);
     let global_dir = params.global_harness_dir.clone();
     let mut words = command.args.split_whitespace();
     let action = words.next().unwrap_or("list");

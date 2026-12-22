@@ -98,9 +98,12 @@ fn message_from_entry(entry: &FileEntry) -> Option<AgentMessage> {
             // Ambient context is not conversation: the harness digest, and
             // the session context and reminder rows (the context rows
             // announce the full context again once a compaction drops it).
-            // Upstream also drops the kernel namespace snapshot notice.
+            // Upstream also drops the kernel namespace snapshot notice; a
+            // rewind's kernel notice goes with it (the compaction's own
+            // notice restates the namespace).
             if is_ambient_context_row(&payload.custom_type)
                 || payload.custom_type == super::ipython_state::IPYTHON_STATE_CUSTOM_TYPE
+                || payload.custom_type == super::rewound_kernel::REWOUND_KERNEL_STATE_CUSTOM_TYPE
             {
                 return None;
             }

@@ -20,6 +20,10 @@ use crate::refinement::ranking::{
 };
 use crate::refinement::{HarnessScope, HarnessState, load_harness_state, merge_harness_states};
 
+/// Soft byte cap on the rendered digest body; lower-ranked entries and older
+/// refinement events are summarized as "+N more" past it.
+pub const DIGEST_MAX_BYTES: usize = 10_000;
+
 /// Session-scoped digest inputs: where harness state lives and which
 /// interfaces the digest may reference.
 #[derive(Clone, Default)]
@@ -185,6 +189,7 @@ fn render_digest_with_fingerprint(
             adjustment,
             rerank_hook: context.rerank_hook.clone(),
             record_rendered_memory_ids: Some(std::sync::Arc::clone(&rendered_memory_ids)),
+            max_bytes: Some(DIGEST_MAX_BYTES),
             ..Default::default()
         },
     );

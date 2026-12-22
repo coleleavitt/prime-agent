@@ -159,7 +159,11 @@ before home), then each additional directory's; `~/.claude/skills`
 (`CLAUDE_CONFIG_DIR` aware) loads only with the `claudeCodeUserSkills` setting
 (unset is off). They follow the Prime Agent skills: a Prime Agent skill of the
 same name wins and the Claude Code copy is reported as a collision. The
-inventory lists `<description> - <when_to_use>` and the `rlm.load_skill` call;
+inventory is one `- name: <description> - <when_to_use>` line per skill (each
+description capped at 1536 chars) under a preamble naming the `rlm.load_skill`
+call. Like Claude Code, the whole listing gets about 1% of the context window
+(8000 chars when the window is unknown): past that each description is cut to
+an even share, and below 20 chars a share lists names only;
 the user runs one as `/<name>` (unless a builtin command or a Prime Agent
 prompt template has the name) or `/skill:<name>`; `skill.load`
 (`session_engine::skill_host`, the kernel's `rlm.load_skill(name, args)`) is
@@ -409,7 +413,9 @@ Catch-up uses at most three delivery cycles per pending entry, honors Retry-Afte
 and releases upload capacity during retry waits; exhaustion retains durable intent.
 
 `AgentSession::start_refinement` starts an ephemeral background job and returns its
-completion handle. Session disposal or branch navigation cancels planning and idle-boundary waiting;
+completion handle. One refinement per session holds the refinement flight from planning
+through its commit (an automatic round from its review); `start_refinement` waits for it,
+and an automatic round (per turn, compaction, observer) finding it held skips. Session disposal or branch navigation cancels planning and idle-boundary waiting;
 a commit already writing durable state finishes its audit and context append.
 Refinement owns the harness storage and session rows; the lower-level agent
 only owns atomic admission exclusion. No new dependency is introduced.

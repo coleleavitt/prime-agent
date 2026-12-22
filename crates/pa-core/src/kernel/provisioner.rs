@@ -433,6 +433,17 @@ impl IpythonKernelProvisioner {
         self.inner.options.cell_timeout_ms
     }
 
+    /// The session's private tasks directory (`PRIME_AGENT_TASKS_DIR` in the
+    /// kernel env), when the wiring named one.
+    #[must_use]
+    pub fn tasks_dir(&self) -> Option<PathBuf> {
+        self.inner
+            .options
+            .env
+            .get(crate::session_engine::scratch::TASKS_ENV)
+            .map(PathBuf::from)
+    }
+
     /// Result of reviving a prior session's namespace on the last kernel start.
     #[must_use]
     pub fn last_restore(&self) -> Option<RestoreResult> {

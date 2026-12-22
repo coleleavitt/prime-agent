@@ -25,13 +25,22 @@ use crate::refinement::{
     load_global_refinement_history,
     load_harness_state,
     merge_harness_states,
-    save_harness_state,
 };
 use crate::session::manager::SessionManager;
 
+mod per_turn;
+mod rewind;
 mod run;
 
-pub(crate) use run::RefinementRuntime;
+pub use per_turn::{PerTurnReviewOutcome, PerTurnRunOutcome, PerTurnSkipReason};
+pub use rewind::{
+    HarnessRewind,
+    REWIND_ROLLBACK_PREFIX,
+    RewoundRefinement,
+    RewoundTurns,
+    roll_back_rewound_refinements,
+};
+pub(crate) use run::{RefinementAdmission, RefinementFlightGuard, RefinementRuntime};
 pub use run::{execute_refinement, execute_refinement_gated};
 
 pub const REFINEMENT_AUDIT_CUSTOM_TYPE: &str = "prime-agent.refinement";
@@ -270,9 +279,13 @@ fn apply_staged_recurrence_reverts(
 /// defaults and clamps applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoRefineGates {
+    /// The master gate for both automatic triggers (compaction and per
+    /// turn).
     pub enabled: bool,
-    pub turn_interval: u64,
+    /// The compaction trigger's own gate.
     pub compact: bool,
+    /// The minimum time between two automatic reviews, shared by the
+    /// compaction and per-turn triggers.
     pub cooldown_ms: u64,
 }
 
@@ -280,7 +293,6 @@ impl Default for AutoRefineGates {
     fn default() -> Self {
         Self {
             enabled: true,
-            turn_interval: 25,
             compact: true,
             cooldown_ms: 20 * 60 * 1000,
         }
@@ -288,7 +300,7 @@ impl Default for AutoRefineGates {
 }
 
 impl AutoRefineGates {
-    /// The interval clamps to at least 1.
+    /// The `autoRefine` settings block over the defaults.
     #[must_use]
     pub fn from_settings(raw: Option<&crate::settings::AutoRefineSettings>) -> Self {
         let Some(raw) = raw else {
@@ -297,7 +309,6 @@ impl AutoRefineGates {
         let defaults = Self::default();
         Self {
             enabled: raw.enabled.unwrap_or(defaults.enabled),
-            turn_interval: raw.turn_interval.unwrap_or(defaults.turn_interval).max(1),
             compact: raw.compact.unwrap_or(defaults.compact),
             cooldown_ms: raw.cooldown_ms.unwrap_or(defaults.cooldown_ms),
         }
@@ -330,14 +341,31 @@ impl RefinementSource {
     }
 }
 
-/// One committed refinement: the result plus the live-context rows the
-/// commit persisted (the TUI outcome row, then the model-facing notice
-/// only when an edit applied), selected from the durable entries so
-/// background reporters replay the persisted rows byte for byte.
+/// One committed refinement: the result, the entries the commit appended
+/// to the engine session, and the live-context rows built from them.
 #[derive(Debug)]
 pub struct CommittedRefinement {
     pub result: RefinementResult,
+    /// The TUI outcome row, then the model-facing notice only when
+    /// something besides status-note updates applied.
     pub rows: Vec<CustomMessage>,
+    /// Every entry the commit appended, in order: the
+    /// [`REFINEMENT_AUDIT_CUSTOM_TYPE`] audit entry, then `rows`' entries.
+    /// A host whose engine session does not persist (the daemon worker
+    /// owns the session file) writes these, ids and timestamps kept.
+    pub entries: Vec<FileEntry>,
+}
+
+/// A per-turn review that declined: the reviewer's rationale and the
+/// [`REFINEMENT_DECLINE_CUSTOM_TYPE`] row appended to the engine session.
+#[derive(Debug)]
+pub struct DeclinedRefinement {
+    pub rationale: String,
+    /// The decline row, for display.
+    pub rows: Vec<CustomMessage>,
+    /// The decline row's entry, as appended (see
+    /// [`CommittedRefinement::entries`]).
+    pub entries: Vec<FileEntry>,
 }
 
 pub(crate) fn now_millis() -> u64 {
@@ -374,10 +402,10 @@ pub fn create_refinement_outcome_message(result: &RefinementResult) -> CustomMes
 /// the chat scrollback.
 pub const REFINEMENT_DECLINE_DISPLAY_CLIP: usize = 240;
 
-/// Review-declined row. Called from the per-turn memory extractor's
-/// `Declined` path (`pa-daemon::agent_engine::side_ux.rs`) so the
-/// reviewer's judgment is visible in the transcript and auditable via
-/// `grep refinement_decline` on the session JSONL.
+/// Review-declined row. The per-turn round appends it on a decline
+/// (`refine::per_turn`) so the reviewer's judgment is visible in the
+/// transcript and auditable via `grep refinement_decline` on the session
+/// JSONL; it never reaches the model (`convert_to_llm`).
 ///
 /// `rationale` is the reviewer's own `rationale` field; `reason` is the
 /// trigger reason ([`AUTO_REFINE_COMPACT_REASON`] or
@@ -420,6 +448,23 @@ fn clip_decline_display(rationale: &str) -> String {
     format!("{truncated}…")
 }
 
+/// Whether a committed `result` gets a model-facing notice: something
+/// besides status-note updates applied (an entry, a status note's first
+/// write, or an extension's change). A status note is session state the
+/// model already sees in the harness digest, so a notice per rewrite is
+/// noise.
+#[must_use]
+pub fn refinement_notice_due(result: &RefinementResult) -> bool {
+    result.applied_edits.iter().any(|edit| {
+        edit.applied
+            && !(edit.action == crate::refinement::RefinementAction::Update
+                && edit
+                    .after
+                    .as_ref()
+                    .is_some_and(|after| after.lane.is_status()))
+    }) || !crate::refinement::extension::applied_extension_changes(&result.extensions).is_empty()
+}
+
 /// Model-facing notice (display=false).
 #[must_use]
 pub fn create_refinement_notice_message(
@@ -450,21 +495,31 @@ pub fn create_refinement_notice_message(
     }
 }
 
-/// This run's live-context rows (the outcome, plus the notice only when any
-/// edit applied), selected BY ID so interleaved runs never select each other's rows.
-pub(crate) fn context_rows_by_ids(entries: &[FileEntry], ids: &[String]) -> Vec<CustomMessage> {
+/// The entries a round just appended, in `ids` order, selected BY ID so
+/// interleaved runs never select each other's rows. They were appended
+/// last, so the search runs from the end.
+pub(crate) fn appended_entries_by_ids(entries: &[FileEntry], ids: &[String]) -> Vec<FileEntry> {
+    ids.iter()
+        .filter_map(|id| {
+            entries
+                .iter()
+                .rev()
+                .find(|entry| entry.id() == Some(id.as_str()))
+                .cloned()
+        })
+        .collect()
+}
+
+/// The live-context rows among `entries` (custom messages; the audit
+/// entry is not one).
+pub(crate) fn custom_message_rows(entries: &[FileEntry]) -> Vec<CustomMessage> {
     entries
         .iter()
-        .filter_map(|entry| {
-            let id = entry.id()?;
-            ids.iter()
-                .position(|wanted| wanted == id)
-                .map(|_| match entry {
-                    FileEntry::CustomMessage { payload, .. } => {
-                        crate::session::create_custom_message(payload, entry)
-                    }
-                    _ => unreachable!("refinement context rows are custom-message rows"),
-                })
+        .filter_map(|entry| match entry {
+            FileEntry::CustomMessage { payload, .. } => {
+                Some(crate::session::create_custom_message(payload, entry))
+            }
+            _ => None,
         })
         .collect()
 }
@@ -502,25 +557,20 @@ pub fn load_refinement_history(
 /// The session's local harness state directory: `<session artifact dir>/harness`, the store
 /// the kernel's `rlm.harness` and the harness digest read (`RLM_HARNESS_STATE_DIR`). A daemon
 /// worker's engine session is in memory (the worker owns the durable file), so its artifact dir
-/// is the one its conversation log implies, as the engine wires it. The session dir is shared by
-/// every session saved there, so only a session with neither keeps its store under it.
-///
-/// # Panics
-///
-/// The `expect` cannot fire: the mapping is total for `Some` dirs.
+/// is the one its conversation log implies, as the engine wires it. `None` for a session with
+/// neither: the session dir is shared by every session saved there, so it is never a local store.
 #[must_use]
-pub fn local_harness_state_dir(session: &SessionManager) -> PathBuf {
-    let dir = session
-        .get_session_artifact_dir()
-        .or_else(|| {
-            crate::features::session_transcript_path(session.get_session_id())
-                .as_deref()
-                .and_then(super::harness_digest::session_artifact_dir_for_log)
-        })
-        .unwrap_or_else(|| session.get_session_dir().to_path_buf());
-    crate::refinement::get_local_harness_state_dir(Some(&dir))
-        .expect("a dir always yields a local harness dir")
+pub fn local_harness_state_dir(session: &SessionManager) -> Option<PathBuf> {
+    let artifact_dir = session.get_session_artifact_dir().or_else(|| {
+        crate::features::session_transcript_path(session.get_session_id())
+            .as_deref()
+            .and_then(super::harness_digest::session_artifact_dir_for_log)
+    });
+    crate::refinement::get_local_harness_state_dir(artifact_dir.as_deref())
 }
+
+/// The refusal of a local harness write in a session with no local store.
+pub(crate) const NO_LOCAL_HARNESS_STORE: &str = "This session has no local harness store (no session artifact directory); use global refinement instead.";
 
 /// Strip display-only `local:`/`global:`/`package:` prefixes from edit ids.
 fn strip_display_prefixes(plan: RefinementPlan) -> RefinementPlan {
@@ -667,8 +717,8 @@ pub async fn preview_refinement(
 /// (slow) planning pass never holds the session lock.
 #[derive(Debug, Clone)]
 pub struct RefinementSessionDirs {
-    pub local_harness_dir: PathBuf,
-    pub has_session_dir: bool,
+    /// `None` for a session with no artifact dir: a local refinement is refused.
+    pub local_harness_dir: Option<PathBuf>,
     /// The session's read-only package overlay (upstream #2298) a preview
     /// plans against.
     pub package_state: Option<std::sync::Arc<crate::refinement::HarnessState>>,
@@ -681,7 +731,6 @@ impl RefinementSessionDirs {
     pub fn of(session: &SessionManager) -> Self {
         Self {
             local_harness_dir: local_harness_state_dir(session),
-            has_session_dir: session.has_session_dir(),
             package_state: None,
             agent_dir: None,
         }
@@ -703,30 +752,28 @@ fn refine_planning_inputs(
     global_harness_dir: &Path,
     options: &RefineOptions,
 ) -> anyhow::Result<RefinePlanningInputs> {
-    let local_harness_dir = session.local_harness_dir.clone();
+    let local_harness_dir = session.local_harness_dir.as_deref();
     let requested_scope = if options.global {
         HarnessScope::Global
     } else {
         HarnessScope::Local
     };
-    // A local refinement needs the session's own directory: its harness state
-    // and artifact paths live there. The daemon's engine session is deliberately
-    // non-persisted but carries the session's directory, so local refinement runs.
+    // A local refinement needs the session's own store under its artifact dir
+    // (a daemon worker's in-memory session has the one its conversation log
+    // implies); a rollback's scope is read from its history entry below.
     if options.rollback_id.is_none()
         && requested_scope == HarnessScope::Local
-        && !session.has_session_dir
+        && local_harness_dir.is_none()
     {
-        anyhow::bail!(
-            "Local harness refinement requires a session directory; use global refinement instead."
-        );
+        anyhow::bail!(NO_LOCAL_HARNESS_STORE);
     }
     // Planning state: global, or merged global+local for local refinements.
     let global_state = load_harness_state(global_harness_dir, HarnessScope::Global);
     let mut planning_state = if requested_scope == HarnessScope::Global {
         global_state
     } else {
-        let local_state = load_harness_state(&local_harness_dir, HarnessScope::Local);
-        merge_harness_states(&global_state, Some(&local_state))
+        let local_state = local_harness_dir.map(|dir| load_harness_state(dir, HarnessScope::Local));
+        merge_harness_states(&global_state, local_state.as_ref())
     };
     // Read-only package overlays plan as context below the editable entries.
     if let Some(package) = &options.package_state {
@@ -743,10 +790,12 @@ fn refine_planning_inputs(
         .and_then(crate::refinement::infer_refinement_result_scope)
         .unwrap_or(requested_scope);
     let baseline_dir = match baseline_scope {
-        HarnessScope::Global => global_harness_dir.to_path_buf(),
-        HarnessScope::Local => local_harness_dir,
+        HarnessScope::Global => global_harness_dir,
+        HarnessScope::Local => {
+            local_harness_dir.ok_or_else(|| anyhow::anyhow!(NO_LOCAL_HARNESS_STORE))?
+        }
     };
-    let baseline_state = load_harness_state(&baseline_dir, baseline_scope);
+    let baseline_state = load_harness_state(baseline_dir, baseline_scope);
     Ok(RefinePlanningInputs {
         planning_state,
         history,
@@ -763,64 +812,7 @@ pub(crate) enum AutoRefineRound {
     /// boundary runs it.
     Deferred(AutoRefineReview),
     /// The refinement ran.
-    Ran(RefinementResult),
-}
-
-/// The per-turn memory-extraction trigger's resolution.
-#[derive(Debug, Clone)]
-pub enum PerTurnReviewOutcome {
-    /// The trigger did not even run the review; see [`PerTurnSkipReason`].
-    Skipped(PerTurnSkipReason),
-    /// The review ran and said no; the marker has advanced so unchanged
-    /// prose will not fire the trigger again. The carried rationale is
-    /// the reviewer model's own `rationale` field, so the daemon's
-    /// `[extractMemories] review declined` log line names *why* the turn
-    /// was skipped instead of just that it was.
-    Declined(String),
-    /// The review approved: the caller runs the refinement with this
-    /// proposal (RAVO still gates it inside the run).
-    Approved(AutoRefineReview),
-}
-
-/// Why a per-turn memory-extraction trigger was skipped. The daemon turns
-/// these into `[extractMemories] skipping — ...` log lines (Claude Code's
-/// shape).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PerTurnSkipReason {
-    /// `experimental.perTurnMemory` is off (the default).
-    Disabled,
-    /// The master harness-refinements switch is off; both triggers skip.
-    RefinementsDisabled,
-    /// No user message since the last extraction advanced the marker.
-    NoUserProse,
-}
-
-impl PerTurnSkipReason {
-    /// Claude Code's `[extractMemories] skipping — …` tail for an
-    /// operator-friendly log line.
-    #[must_use]
-    pub fn log_tail(self) -> &'static str {
-        match self {
-            Self::Disabled => "experimental.perTurnMemory is off",
-            Self::RefinementsDisabled => "harness refinements are disabled",
-            Self::NoUserProse => "no user prose since last extraction",
-        }
-    }
-}
-
-/// The per-turn memory-extraction trigger's full round (review + run).
-/// The `Ran` variant is boxed so a frequent skip (the default on a cold
-/// cadence) does not drag the whole `RefinementResult` payload around.
-#[derive(Debug)]
-pub enum PerTurnRunOutcome {
-    /// The trigger did not even run the review (see [`PerTurnSkipReason`]).
-    Skipped(PerTurnSkipReason),
-    /// The review ran and said no; the carried rationale is the reviewer
-    /// model's own `rationale` field (see
-    /// [`PerTurnReviewOutcome::Declined`]).
-    Declined(String),
-    /// The refinement ran; the result carries the written entries.
-    Ran(Box<RefinementResult>),
+    Ran(CommittedRefinement),
 }
 
 impl AgentSession {
@@ -835,6 +827,7 @@ impl AgentSession {
             session: std::sync::Arc::clone(&self.session),
             agent: std::sync::Arc::clone(&self.agent),
             compaction_flight: std::sync::Arc::clone(&self.compaction_flight),
+            refinement_flight: std::sync::Arc::clone(&self.refinement_flight),
             refinements_in_flight: std::sync::Arc::clone(&self.refinements_in_flight),
             cancel,
             agent_dir: self.agent_dir.clone(),
@@ -862,11 +855,25 @@ impl AgentSession {
         }
     }
 
+    /// The session's refinement flight for an automatic round (compaction,
+    /// observer, per turn); `None` while another refinement holds it, and
+    /// the round skips instead of waiting.
+    pub(crate) fn try_enter_refinement_flight(&self) -> Option<RefinementFlightGuard> {
+        let run = std::sync::Arc::clone(&self.refinement_flight)
+            .try_lock_owned()
+            .ok()?;
+        Some(RefinementFlightGuard::held(
+            run,
+            std::sync::Arc::clone(&self.refinements_in_flight),
+        ))
+    }
+
     /// Start one refinement in the background and return its completion
     /// handle; awaiting it is optional for hosts that deliver the outcome
-    /// through their event stream. Planning never reserves a user turn; the
-    /// committed rows append at a full-run idle boundary. Session disposal
-    /// or branch navigation cancels it.
+    /// through their event stream. It waits for a refinement already in
+    /// flight. Planning never reserves a user turn; the committed rows
+    /// append at a full-run idle boundary. Session disposal or branch
+    /// navigation cancels it.
     pub fn start_refinement(
         &self,
         options: RefineOptions,
@@ -876,7 +883,14 @@ impl AgentSession {
         global_harness_dir: PathBuf,
     ) -> tokio::task::JoinHandle<anyhow::Result<CommittedRefinement>> {
         let runtime = self.refinement_runtime(self.refinement_signal());
-        tokio::spawn(runtime.run(options, source, model, api_key, global_harness_dir))
+        tokio::spawn(runtime.run(
+            RefinementAdmission::Wait,
+            options,
+            source,
+            model,
+            api_key,
+            global_harness_dir,
+        ))
     }
 
     /// The compact-trigger review: an LLM call over the conversation, the
@@ -915,22 +929,29 @@ impl AgentSession {
 
     /// Review a compacted conversation and plan its refinement in the
     /// background. The returned task follows the same disposal and
-    /// full-run commit boundary as [`Self::start_refinement`]; a decline
-    /// settles as `Ok(None)`.
+    /// full-run commit boundary as [`Self::start_refinement`]; a decline,
+    /// a round skipped because another refinement is in flight, and an
+    /// approval a branch move since this call made stale settle as
+    /// `Ok(None)`.
     pub fn start_auto_refine_after_compaction(
         &self,
         model: pa_types::ai::Model,
         api_key: Option<String>,
         global_harness_dir: PathBuf,
         turns_since_last_review: u32,
-        branch_version: u64,
     ) -> tokio::task::JoinHandle<anyhow::Result<Option<CommittedRefinement>>> {
         let enabled = self.harness_refinements_enabled();
+        let branch_version = self.compact_auto_refine_branch_version();
+        let flight = self.try_enter_refinement_flight();
         let runtime = self.refinement_runtime(self.refinement_signal());
         tokio::spawn(async move {
             if !enabled {
                 return Ok(None);
             }
+            let Some(flight) = flight else {
+                tracing::debug!(target: "pa_core::refine", "compaction auto-refine skipped: a refinement is in flight");
+                return Ok(None);
+            };
             let cancel = runtime.cancel.clone();
             let Some(review) = pa_agent::abort::race_with_abort(
                 runtime.review_compact(
@@ -948,6 +969,7 @@ impl AgentSession {
             };
             runtime
                 .run_approved(
+                    flight,
                     &review,
                     AUTO_REFINE_COMPACT_REASON,
                     model,
@@ -959,165 +981,21 @@ impl AgentSession {
         })
     }
 
-    /// The per-turn memory-extraction review (Claude Code's
-    /// `[extractMemories]` cadence): fires at every settled turn in
-    /// addition to compaction when `experimental.perTurnMemory` is on.
-    ///
-    /// Three skip guards mirror Claude Code's:
-    /// 1. `experimental.perTurnMemory` is off (default): decline silently.
-    /// 2. The harness refinements master switch is off.
-    /// 3. "No new user prose since the last extraction": the session's
-    ///    [`AgentSession::per_turn_memory_marker`] matches the current
-    ///    user-message count, so nothing fresh is worth reviewing.
-    ///
-    /// On an active review (`Approved` or `Declined`) the marker advances
-    /// to the current user-message count before returning, so the next
-    /// per-turn tick after a skipped intermediate turn cannot double-spend
-    /// the model call on unchanged prose.
-    ///
-    /// # Errors
-    ///
-    /// Returns the underlying transcript-read or review-call error. A
-    /// skip is a successful [`PerTurnReviewOutcome::Skipped`], not an
-    /// error.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the in-memory `per_turn_memory_marker` mutex is
-    /// poisoned by a panicking refinement reader; the session is
-    /// unusable at that point and a clean restart is the recovery.
-    pub async fn review_per_turn_auto_refine(
-        &self,
-        model: &pa_types::ai::Model,
-        api_key: Option<String>,
-        global_harness_dir: &Path,
-        user_message_count: u32,
-    ) -> anyhow::Result<PerTurnReviewOutcome> {
-        if !self.per_turn_memory_enabled() {
-            return Ok(PerTurnReviewOutcome::Skipped(PerTurnSkipReason::Disabled));
-        }
-        if !self.harness_refinements_enabled() {
-            return Ok(PerTurnReviewOutcome::Skipped(
-                PerTurnSkipReason::RefinementsDisabled,
-            ));
-        }
-        // "No new user prose since last extraction" (Claude Code's
-        // `[extractMemories] skipping — no user prose since last
-        // extraction`). The marker lives on the session (in-memory, not
-        // persisted); a fresh session starts at 0 and the first prompt
-        // bumps it above the marker.
-        {
-            let marker = self
-                .per_turn_memory_marker
-                .lock()
-                .expect("per_turn_memory_marker lock");
-            if user_message_count <= *marker {
-                return Ok(PerTurnReviewOutcome::Skipped(
-                    PerTurnSkipReason::NoUserProse,
-                ));
-            }
-        }
-        // The review reads the same planning inputs the compact-trigger
-        // review uses, with a different reason tag so RAVO and the history
-        // can tell the paths apart.
-        let review = self
-            .refinement_runtime(self.refinement_signal())
-            .review(
-                model,
-                api_key,
-                global_harness_dir,
-                AutoRefineReviewContext {
-                    reason: AUTO_REFINE_PER_TURN_REASON.to_string(),
-                    turns_since_last_review: 0,
-                },
-            )
-            .await?;
-        // Advance the marker whether the review approved or declined, so a
-        // declined call doesn't fire again against identical prose.
-        *self
-            .per_turn_memory_marker
-            .lock()
-            .expect("per_turn_memory_marker lock") = user_message_count;
-        Ok(if review.should_refine {
-            PerTurnReviewOutcome::Approved(review)
-        } else {
-            PerTurnReviewOutcome::Declined(review.rationale)
-        })
-    }
-
-    /// Set the per-turn memory marker to a specific user-message count. A
-    /// resumed session calls this with the resumed transcript's user count
-    /// so the per-turn trigger cannot re-extract history that preceded the
-    /// resume.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the in-memory `per_turn_memory_marker` mutex is
-    /// poisoned by a panicking refinement reader; the session is
-    /// unusable at that point and a clean restart is the recovery.
-    pub fn set_per_turn_memory_marker(&self, user_message_count: u32) {
-        *self
-            .per_turn_memory_marker
-            .lock()
-            .expect("per_turn_memory_marker lock") = user_message_count;
-    }
-
-    /// The per-turn equivalent of [`Self::start_auto_refine_after_compaction`],
-    /// awaited: run the review, and on approval execute the refinement. The
-    /// outcome carries the skip reason (if any), decline, or the written
-    /// refinement; the daemon turns it into the memory-saved chrome row.
-    ///
-    /// # Errors
-    ///
-    /// Returns the underlying review-call or refinement-run error. A skip
-    /// or decline is NOT an error.
-    pub async fn auto_refine_per_turn(
-        &self,
-        model: &pa_types::ai::Model,
-        api_key: Option<String>,
-        global_harness_dir: std::path::PathBuf,
-        user_message_count: u32,
-    ) -> anyhow::Result<PerTurnRunOutcome> {
-        let review = match self
-            .review_per_turn_auto_refine(
-                model,
-                api_key.clone(),
-                &global_harness_dir,
-                user_message_count,
-            )
-            .await?
-        {
-            PerTurnReviewOutcome::Skipped(reason) => return Ok(PerTurnRunOutcome::Skipped(reason)),
-            PerTurnReviewOutcome::Declined(rationale) => {
-                return Ok(PerTurnRunOutcome::Declined(rationale));
-            }
-            PerTurnReviewOutcome::Approved(review) => review,
-        };
-        let committed = self
-            .refinement_runtime(self.refinement_signal())
-            .run_approved(
-                &review,
-                AUTO_REFINE_PER_TURN_REASON,
-                model.clone(),
-                api_key,
-                global_harness_dir,
-            )
-            .await?;
-        Ok(PerTurnRunOutcome::Ran(Box::new(committed.result)))
-    }
-
-    /// The approved review's refinement run; the result consumes the
-    /// review. `cancel` stops it (a branch move since the review started).
+    /// The approved review's refinement run under the held `flight`; the
+    /// result consumes the review. `cancel` stops it (a branch move since
+    /// the review started).
     pub(crate) async fn run_approved_refine(
         &self,
+        flight: RefinementFlightGuard,
         review: &AutoRefineReview,
         model: &pa_types::ai::Model,
         api_key: Option<String>,
         global_harness_dir: std::path::PathBuf,
         cancel: pa_agent::abort::AbortSignal,
-    ) -> anyhow::Result<RefinementResult> {
+    ) -> anyhow::Result<CommittedRefinement> {
         self.refinement_runtime(cancel)
             .run_approved(
+                flight,
                 review,
                 AUTO_REFINE_COMPACT_REASON,
                 model.clone(),
@@ -1125,7 +1003,6 @@ impl AgentSession {
                 global_harness_dir,
             )
             .await
-            .map(|committed| committed.result)
     }
 }
 
@@ -1169,7 +1046,7 @@ impl RefinementRuntime {
         turns_since_last_review: u32,
         branch_version: u64,
     ) -> anyhow::Result<Option<AutoRefineReview>> {
-        let review = self
+        let Some(review) = self
             .review(
                 model,
                 api_key,
@@ -1179,7 +1056,10 @@ impl RefinementRuntime {
                     turns_since_last_review,
                 },
             )
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         if !review.should_refine {
             return Ok(None);
         }
@@ -1192,19 +1072,22 @@ impl RefinementRuntime {
 
     /// One automatic-refine review over the session's transcript, the
     /// merged harness state, and the refinement history, preceded by the
-    /// opt-in recurrence probe.
+    /// opt-in recurrence probe. `None` without a review for a session with
+    /// no local harness store.
     async fn review(
         &self,
         model: &pa_types::ai::Model,
         api_key: Option<String>,
         global_harness_dir: &Path,
         review_context: AutoRefineReviewContext,
-    ) -> anyhow::Result<AutoRefineReview> {
+    ) -> anyhow::Result<Option<AutoRefineReview>> {
         // The review reads the same planning inputs the run plans
         // against, extracted under this lock from the retained rows.
         let (parts, local_harness_dir, merged_state, history) = {
             let session = self.session.lock().await;
-            let local_harness_dir = local_harness_state_dir(&session);
+            let Some(local_harness_dir) = local_harness_state_dir(&session) else {
+                return Ok(None);
+            };
             let local_state = load_harness_state(&local_harness_dir, HarnessScope::Local);
             let global_state = load_harness_state(global_harness_dir, HarnessScope::Global);
             (
@@ -1256,6 +1139,7 @@ impl RefinementRuntime {
             votes,
         )
         .await
+        .map(Some)
     }
 
     /// Post-fix recurrence probe (opt-in): scan the failure ledger for any
@@ -1296,9 +1180,11 @@ impl RefinementRuntime {
             plans = plans.len(),
             "recurrence revert apply flag is on; plans surface at next refinement boundary",
         );
-        let mut local_state = load_harness_state(local_harness_dir, HarnessScope::Local);
-        stage_pending_reverts(&mut local_state, &plans);
-        if let Err(err) = save_harness_state(local_harness_dir, &local_state) {
+        if let Err(err) = crate::refinement::update_harness_state(
+            local_harness_dir,
+            HarnessScope::Local,
+            |local_state| stage_pending_reverts(local_state, &plans),
+        ) {
             tracing::warn!(
                 target: "pa_core::refinement::recurrence",
                 %err,
@@ -1356,9 +1242,11 @@ impl RefinementRuntime {
         }
     }
 
-    /// The approved review's refinement run under the session's policy.
+    /// The approved review's refinement run under the session's policy,
+    /// inside the automatic round's held `flight`.
     pub(crate) async fn run_approved(
         self,
+        flight: RefinementFlightGuard,
         review: &AutoRefineReview,
         reason: &str,
         model: pa_types::ai::Model,
@@ -1372,6 +1260,7 @@ impl RefinementRuntime {
             ..RefineOptions::default()
         };
         self.run(
+            RefinementAdmission::Held(flight),
             options,
             RefinementSource::Auto,
             model,
@@ -1431,12 +1320,21 @@ pub fn default_refiner_call(
 
 #[cfg(test)]
 mod tests {
-    use super::local_harness_state_dir;
+    use super::{
+        NO_LOCAL_HARNESS_STORE,
+        PerTurnRunOutcome,
+        PerTurnSkipReason,
+        RefineOptions,
+        RefinementSessionDirs,
+        RefinementSource,
+        local_harness_state_dir,
+        refine_planning_inputs,
+    };
     use crate::session::manager::{NewSessionOptions, SessionManager};
 
     /// A daemon worker's engine session is in memory; its local harness store
-    /// is the artifact dir its conversation log implies, not the shared
-    /// session dir.
+    /// is the artifact dir its conversation log implies, and before a log is
+    /// recorded it has none (never the shared session dir).
     #[test]
     fn in_memory_session_stores_under_its_transcript_artifacts() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -1446,7 +1344,7 @@ mod tests {
             id: Some("refine-dir-test".to_string()),
             ..Default::default()
         });
-        assert_eq!(local_harness_state_dir(&session), sessions.join("harness"));
+        assert_eq!(local_harness_state_dir(&session), None);
 
         crate::features::set_session_transcript_path(
             "refine-dir-test",
@@ -1454,10 +1352,103 @@ mod tests {
         );
         assert_eq!(
             local_harness_state_dir(&session),
-            root.path()
-                .join("session-artifacts")
-                .join("refine-dir-test")
-                .join("harness")
+            Some(
+                root.path()
+                    .join("session-artifacts")
+                    .join("refine-dir-test")
+                    .join("harness")
+            )
+        );
+    }
+
+    /// A local refinement in a session with no local store is refused; a
+    /// global one still plans.
+    #[test]
+    fn local_refinement_without_a_store_is_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dirs = RefinementSessionDirs {
+            local_harness_dir: None,
+            package_state: None,
+            agent_dir: None,
+        };
+        let global_dir = root.path().join("harness");
+        let Err(error) = refine_planning_inputs(&dirs, &[], &global_dir, &RefineOptions::default())
+        else {
+            panic!("a local refinement without a local store must be refused");
+        };
+        assert_eq!(error.to_string(), NO_LOCAL_HARNESS_STORE);
+        let global = RefineOptions {
+            global: true,
+            ..RefineOptions::default()
+        };
+        assert!(refine_planning_inputs(&dirs, &[], &global_dir, &global).is_ok());
+    }
+
+    /// One refinement at a time per session: an automatic round finding
+    /// the flight held skips without a review, and a `/refine` waits for
+    /// the flight and then runs.
+    #[tokio::test]
+    async fn an_automatic_round_skips_and_a_refine_waits_while_one_is_in_flight() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let manager =
+            SessionManager::in_memory_in_session_dir(root.path(), &root.path().join("sessions"));
+        let agent = std::sync::Arc::new(pa_agent::agent::Agent::new(
+            pa_agent::agent::AgentOptions::default(),
+        ));
+        let session = crate::session_engine::AgentSession::new(agent, manager, Vec::new())
+            .await
+            .expect("session");
+        let model = pa_ai::models_generated::get_models("anthropic")[0].clone();
+        let global_dir = root.path().join("harness");
+        let in_flight = || {
+            session
+                .refinements_in_flight
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+
+        let held = session
+            .try_enter_refinement_flight()
+            .expect("the flight is free");
+        assert_eq!(in_flight(), 1);
+        assert!(session.try_enter_refinement_flight().is_none());
+        let outcome = session
+            .auto_refine_per_turn(&model, None, global_dir.clone(), 1)
+            .await
+            .expect("a skip is no error");
+        assert!(
+            matches!(
+                outcome,
+                PerTurnRunOutcome::Skipped(PerTurnSkipReason::RefinementInFlight)
+            ),
+            "{outcome:?}"
+        );
+
+        let waiting = session.start_refinement(
+            RefineOptions::default(),
+            RefinementSource::SelfRefine,
+            model.clone(),
+            None,
+            global_dir.clone(),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!waiting.is_finished(), "the refine waits for the flight");
+        drop(held);
+        let Err(error) = waiting.await.expect("the refine task") else {
+            panic!("a local refine in a session without a local store is refused");
+        };
+        assert_eq!(error.to_string(), NO_LOCAL_HARNESS_STORE);
+        assert_eq!(in_flight(), 0);
+
+        let outcome = session
+            .auto_refine_per_turn(&model, None, global_dir, 1)
+            .await
+            .expect("a skip is no error");
+        assert!(
+            matches!(
+                outcome,
+                PerTurnRunOutcome::Skipped(PerTurnSkipReason::Disabled)
+            ),
+            "the free flight lets the round reach its own gates: {outcome:?}"
         );
     }
 }

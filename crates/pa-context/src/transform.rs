@@ -104,6 +104,10 @@ pub(crate) struct Report {
     /// Tool outputs outside the history that are neither dropped nor queued
     /// to drop, oldest first.
     pub(crate) outputs: Vec<Output>,
+    /// Estimated tokens of the tool outputs queued to drop but still sent.
+    pub(crate) queued_tokens: usize,
+    /// Those outputs by tag.
+    pub(crate) queued: Vec<(u32, usize)>,
     /// Tags the emergency drop added.
     pub(crate) emergency_dropped: Vec<u32>,
     /// Tags a pressure rewrite dropped to make room under [`EXECUTE`].
@@ -229,8 +233,9 @@ fn cut(keys: &[Option<String>], state: &ContextState) -> Option<(usize, usize)> 
 ///   changed: it starts at the boundary before its first output and ends
 ///   before the boundary after its last, inside the span the historian
 ///   folded, so no message is hidden without its summary.
-/// - Chunks at either end whose messages are all gone (a rewind or branch
-///   switch past them, a compaction this state did not see) are dropped:
+/// - Chunks at either end whose messages are all gone (a compaction this
+///   state did not see; a branch move drops its gone chunks first,
+///   `ContextState::retain_branch`) are dropped:
 ///   kept, they left the cut unplaceable and the historian stopped for good
 ///   (it continues after the last chunk's end key).
 fn place_history(
@@ -365,7 +370,7 @@ fn rewrite(
     let unrewritten =
         (!inputs.cold && !flush && (EXECUTE..FORCE).contains(&share)).then(|| state.clone());
     if report.permitted {
-        apply_queued(messages, tags, state, report);
+        apply_queued(messages, tokens, tags, state, report);
     }
 
     let mut cut = cut(keys, state);
@@ -453,18 +458,29 @@ fn sent(state: &ContextState) -> (usize, usize, Option<usize>) {
 /// `ctx.reduce`), and every published compartment applies.
 fn apply_queued(
     messages: &[AgentMessage],
+    tokens: &[usize],
     tags: &[Option<u32>],
     state: &mut ContextState,
     report: &mut Report,
 ) {
     let queued = std::mem::take(&mut state.queued);
-    state.dropped.extend(queued);
+    let mut landed: std::collections::HashSet<u32> = queued
+        .into_iter()
+        .filter(|tag| state.dropped.insert(*tag))
+        .collect();
     let newest: std::collections::HashSet<u32> =
         tags.iter().flatten().rev().take(3).copied().collect();
     report.superseded = crate::supersede::superseded(messages, tags, &newest)
         .into_iter()
         .filter(|tag| state.dropped.insert(*tag))
         .collect();
+    landed.extend(report.superseded.iter().copied());
+    report.freed_tokens += tags
+        .iter()
+        .zip(tokens)
+        .filter(|(tag, _)| tag.is_some_and(|tag| landed.contains(&tag)))
+        .map(|(_, tokens)| *tokens)
+        .sum::<usize>();
     state.applied = state.compartments.len();
     state.flush_requested = false;
 }
@@ -520,6 +536,7 @@ fn drop_oldest(
             continue;
         }
         if let Some(tag) = tags[index]
+            && !state.queued.contains(&tag)
             && state.dropped.insert(tag)
         {
             estimate = estimate.saturating_sub(tokens[index]);
@@ -638,7 +655,13 @@ pub(crate) fn run(
         if message::kind(message) == Kind::ToolResult
             && let Some(tag) = tags[index]
             && !state.dropped.contains(&tag)
-            && !state.queued.contains(&tag)
+            && state.queued.contains(&tag)
+        {
+            report.queued_tokens += tokens[index];
+            report.queued.push((tag, tokens[index]));
+        } else if message::kind(message) == Kind::ToolResult
+            && let Some(tag) = tags[index]
+            && !state.dropped.contains(&tag)
         {
             report.outputs.push(Output {
                 tag,
@@ -811,5 +834,63 @@ mod measured_prompt_tests {
         // The fields hold 97.6M of children's cache reads; the total is the reply's own request.
         let folded = usage(10, 5, 97_600_000, 20, 135);
         assert_eq!(measured_prompt(&folded), 130);
+    }
+}
+
+#[cfg(test)]
+mod rewrite_tests {
+    use pa_agent::types::{Message, ToolResultContent, ToolResultMessage};
+
+    use super::*;
+
+    fn output(tag: u32) -> AgentMessage {
+        AgentMessage::Standard(Message::ToolResult(ToolResultMessage {
+            tool_call_id: format!("call-{tag}"),
+            tool_name: "read".into(),
+            content: vec![ToolResultContent::text("x")],
+            details: None,
+            is_error: false,
+            timestamp: 0,
+        }))
+    }
+
+    #[test]
+    fn queued_drops_count_toward_the_pressure_target() {
+        let messages: Vec<_> = (1..=6).map(output).collect();
+        let tags: Vec<Option<u32>> = (1..=6).map(Some).collect();
+        let tokens = vec![10_000; 6];
+        let keys = vec![None; 6];
+        let mut state = ContextState::default();
+        state.queued.extend([1, 2]);
+        let inputs = Inputs {
+            window: 100_000,
+            cold: false,
+            min_usage: 0,
+        };
+        let mut report = Report {
+            usage: 70_000,
+            window: 100_000,
+            ..Report::default()
+        };
+
+        rewrite(
+            &messages,
+            &tokens,
+            &tags,
+            &keys,
+            &mut state,
+            &inputs,
+            &mut report,
+            false,
+        );
+
+        assert!(report.permitted);
+        assert_eq!(report.freed_tokens, 20_000);
+        assert!(
+            report.pressure_dropped.is_empty(),
+            "{:?}",
+            report.pressure_dropped
+        );
+        assert_eq!(state.dropped.len(), 2);
     }
 }

@@ -566,6 +566,10 @@ impl IpythonKernelProvisioner for KernelProvisioner {
         self.session_id_for_log().to_string()
     }
 
+    fn tasks_dir(&self) -> Option<std::path::PathBuf> {
+        KernelProvisioner::tasks_dir(self)
+    }
+
     fn release_restart_restore(&self) {
         KernelProvisioner::release_restart_restore(self);
     }

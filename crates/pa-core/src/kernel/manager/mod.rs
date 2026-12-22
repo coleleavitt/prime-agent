@@ -343,8 +343,8 @@ struct Guarded {
     /// Settled USER executions only (internal state requests never touch the
     /// user namespace); the capture-freshness memo compares this counter.
     user_executions: u64,
-    /// A restore attempt failed or revived only part of the saved namespace;
-    /// only a fully-successful restore clears it.
+    /// A restore attempt failed, so the namespace lacks the saved state; a restore
+    /// that settled clears it (the runtime carries any per-name failure's record forward).
     restore_incomplete: bool,
     /// The restore settle's execution count: the debounced auto-snapshot stays suppressed
     /// until a third execution settles, so a near-zero debounce cannot fire before the skip arm.
@@ -849,10 +849,12 @@ impl ReplKernelManager {
         let result = self
             .enqueue_execute(code, opts, execution_timeout_ms)
             .await?;
-        // An ok cell committed its namespace changes: refresh the snapshot,
-        // or a crash would revive a namespace missing the cell.
-        if result.result.status == ExecuteStatus::Ok {
-            self.schedule_snapshot();
+        // A settled cell committed its namespace changes (one that raised keeps whatever it
+        // bound before the error): refresh the snapshot, or a crash would revive a namespace
+        // missing the cell.
+        match result.result.status {
+            ExecuteStatus::Ok | ExecuteStatus::Error => self.schedule_snapshot(),
+            ExecuteStatus::Aborted => {}
         }
         Ok(result.result)
     }

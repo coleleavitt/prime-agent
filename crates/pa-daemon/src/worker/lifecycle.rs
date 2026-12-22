@@ -636,6 +636,7 @@ impl Worker {
                 // the goal-continue branch defers to that turn's boundary instead of
                 // interleaving before it.
                 let engine = std::sync::Arc::clone(&self.engine);
+                let fence = super::RefinementFence::capture(&self.core.lock_or_recover());
                 let refined = if goal_continue_scheduled {
                     Ok(None)
                 } else {
@@ -645,43 +646,18 @@ impl Worker {
                             Err(anyhow::anyhow!("auto-refinement task failed: {error}"))
                         })
                 };
-                match refined {
-                    Ok(Some(result)) => {
-                        let outcome_row =
-                            pa_core::session_engine::refine::create_refinement_outcome_message(
-                                &result,
-                            );
-                        if let Ok(value) = serde_json::to_value(
-                            pa_types::session::AgentMessage::Custom(outcome_row),
-                        ) {
-                            self.emit_custom_row(&value);
-                        }
-                        if result.applied_edits.iter().any(|edit| edit.applied) {
-                            let notice =
-                                pa_core::session_engine::refine::create_refinement_notice_message(
-                                    &result,
-                                    pa_core::session_engine::refine::RefinementSource::Auto,
-                                );
-                            if let Ok(value) = serde_json::to_value(
-                                pa_types::session::AgentMessage::Custom(notice),
-                            ) {
-                                self.emit_custom_row(&value);
-                            }
-                        }
-                        crate::user_bash::emit_session_event_frame(
-                            &self.core,
-                            &self.events,
-                            crate::worker::refine_complete_event(&result),
-                        );
+                let report = match refined {
+                    Ok(Some(committed)) => {
+                        Some(super::RefinementReport::Committed(Box::new(committed)))
                     }
-                    Ok(None) => {}
+                    Ok(None) => None,
                     Err(error) => {
                         eprintln!("pa-daemon: auto-refinement after compaction failed: {error:#}");
-                        self.emit_worker_event(json!({
-                            "type": "refine_failed",
-                            "error": format!("{error:#}"),
-                        }));
+                        Some(super::RefinementReport::Failed(error))
                     }
+                };
+                if let (Some(report), Some(fence)) = (report, fence) {
+                    super::emit_committed_refinement(&self.core, &self.events, &fence, report);
                 }
                 response_success(None, "compact", Some(run.result))
             }

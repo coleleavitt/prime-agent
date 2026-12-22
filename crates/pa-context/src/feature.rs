@@ -1,9 +1,10 @@
 //! The session feature: the request-context hook, the `ctx.*` requests and
 //! skill, the reduce nudge after tool batches, and the reset of folded
-//! history after a native compaction. RLM children run magic-context's
-//! subagent mode: everything but the historian and its folded history.
+//! history after a native compaction or a branch move. RLM children run
+//! magic-context's subagent mode: everything but the historian and its
+//! folded history.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pa_agent::types::AgentMessage;
@@ -146,6 +147,18 @@ impl SessionFeature for ContextFeature {
         if let Some(session) = self.existing(&context.session_id) {
             session.update(crate::state::ContextState::clear_compartments);
         }
+    }
+
+    /// The folds, tags and queued drops follow the conversation to its new
+    /// branch: what the abandoned turns left is dropped, not re-anchored.
+    fn after_branch_change(&self, context: &Arc<SessionFeatureContext>, messages: &[AgentMessage]) {
+        if !Self::enabled(context) {
+            return;
+        }
+        let keys = crate::message::keys(messages);
+        let present: HashSet<&str> = keys.iter().flatten().map(String::as_str).collect();
+        self.session(context)
+            .update(|state| state.retain_branch(&present));
     }
 
     fn on_session_end(&self, context: &Arc<SessionFeatureContext>, _reason: &str) {

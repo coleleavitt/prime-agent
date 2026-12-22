@@ -12,7 +12,7 @@ const MIN_TAIL: usize = 60_000;
 const MIN_UNDROPPED: usize = 25_000;
 /// The undropped share of the tail that starts each band.
 const BANDS: [f64; 3] = [0.2, 0.4, 0.6];
-/// Growth that refires the same band: the larger of this and 8% of the tail.
+/// Growth that refires the same band: the larger of this and a twelfth of the tail.
 const REFIRE_GROWTH: usize = 25_000;
 /// The oldest outputs a nudge names.
 const NAMED: usize = 6;

@@ -16,7 +16,12 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use pa_core::refinement::extension::{ExtensionContext, ExtensionEdit, RefinementExtension};
+use pa_core::refinement::extension::{
+    ExtensionContext,
+    ExtensionEdit,
+    ExtensionTarget,
+    RefinementExtension,
+};
 use serde_json::json;
 
 use crate::rule::{LifecycleState, Origin, Scope, parse_rules};
@@ -136,7 +141,11 @@ impl RefinementExtension for RuleProposals {
         GUIDANCE.to_string()
     }
 
-    fn validate(&self, edit: &ExtensionEdit, context: &ExtensionContext) -> Result<(), String> {
+    fn validate(
+        &self,
+        edit: &ExtensionEdit,
+        context: &ExtensionContext,
+    ) -> Result<ExtensionTarget, String> {
         let agent_dir = agent_dir(context)?;
         let mut parsed = parse_rules(&edit.content, Origin::Inline, None);
         if parsed.len() != 1 {
@@ -169,7 +178,7 @@ impl RefinementExtension for RuleProposals {
                 ));
             }
         }
-        Ok(())
+        Ok(ExtensionTarget::New)
     }
 
     fn apply(&self, edit: &ExtensionEdit, context: &ExtensionContext) -> Result<String, String> {

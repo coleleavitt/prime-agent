@@ -11,9 +11,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use pa_core::definitions::{self, DefinitionKind, proposals};
+use pa_core::refinement::HarnessScope;
 use pa_core::refinement::extension::{
     ExtensionContext,
     ExtensionEdit,
+    ExtensionTarget,
     PROPOSED_PREFIX,
     RefinementExtension,
 };
@@ -53,28 +55,29 @@ const MAX_USER_LISTED: usize = 80;
 const LISTED_DESCRIPTION_CHARS: usize = 160;
 
 const GUIDANCE: &str = "a reusable PROCEDURE or standing rule for a class of task, written as a Markdown skill the \
-agent can load in later sessions. Propose one when the trajectory shows work that took trial and error, a \
-non-trivial workflow worth repeating, or the user correcting HOW a recurring kind of task should be done or \
-stating a preference about it. When an existing skill covers the topic, update it by reusing its `id`: keep what \
-still holds, strengthen or extend its rules instead of repeating them. A learned skill (listed below) is updated \
+agent can load in later sessions. Propose one only for a kind of task likely to come up again: a non-trivial \
+workflow that took trial and error to get right and would otherwise be rediscovered, or the user correcting HOW a \
+recurring kind of task should be done or stating a preference about it. When an existing skill covers the topic, \
+update it by reusing its `id` rather than adding a second skill on the same topic: keep what still holds, \
+strengthen or extend its rules instead of repeating them. A learned skill (listed below) is updated \
 directly. A skill the user wrote (named below) can be improved too when the trajectory shows it missing something \
 or the user corrected it: the change becomes a proposal the user reviews before it is saved, so send the WHOLE new \
-body. Do NOT record environment or tool failures, a narrative of this one task, facts a memory or AGENTS.md already \
-holds, or anything cheaply re-derivable from the code. `id` is the skill name (lowercase letters, digits and single \
+body. Do NOT record a task done once, environment or tool failures, a narrative of this one task, generic advice a \
+capable model already follows, version pins or commit hashes that will go stale, facts a memory or AGENTS.md \
+already holds, or anything cheaply re-derivable from the code. `id` is the skill name (lowercase letters, digits and single \
 hyphens, at most 64 characters); `title` is the skill's description, ONE line that says when to load it (\"Use when \
 ...\"); `content` is the skill body in Markdown with NO frontmatter: numbered steps or rules, the user's stated \
 preferences in their own terms, and a short why when it is not obvious. A pinned skill or one that ships with Prime \
 Agent is never changed. A new or changed skill loads in new sessions.";
 
-/// What the automatic review gate is told, so a skill-worthy turn reaches
-/// the refiner instead of being scored as one-off.
-const REVIEW_HINT: &str = "a reusable procedure becomes a learned skill. Skill evidence: work that took trial and \
-error before it succeeded, a multi-step workflow the agent will meet again, or the user correcting HOW a recurring \
-kind of task should be done or stating a standing preference about it (including a correction to one of the user's \
-own skills, which becomes a proposal they review). Be active: such evidence clears the bar on its own, even when the \
-rest of the trajectory is one-off, so return shouldRefine=true and say in `instructions` which procedure or \
-correction to capture as a `learned-skill` edit (and which existing skill to update, when one covers it). \
-Environment or tool failures, a narrative of the task, and plain facts are not skill evidence.";
+/// What the automatic review gate is told about learned skills.
+const REVIEW_HINT: &str = "a reusable procedure. Skill evidence is a multi-step workflow for a kind of task the user \
+does repeatedly, which took trial and error to get right and would otherwise be rediscovered, or the user correcting \
+HOW a recurring kind of task should be done or stating a standing preference about it (a correction to one of the \
+user's own skills becomes a proposal they review). A task done once, environment or tool failures, a narrative of the \
+task, generic advice, and plain facts are not skill evidence, and trial and error on a one-off task does not make it \
+reusable. When the review approves a skill, its `instructions` can name the procedure or correction and the existing \
+skill that covers it, if one does.";
 
 /// The `learned-skill` refinement kind.
 #[derive(Debug, Default, Clone, Copy)]
@@ -102,6 +105,21 @@ pub(crate) fn agent_dir(context: &ExtensionContext) -> Result<&Path, String> {
         .agent_dir
         .as_deref()
         .ok_or_else(|| "the session has no agent directory to store skills in".to_string())
+}
+
+/// Refuses a local refinement: a `noun` lives in the agent directory, where
+/// every session reads it.
+pub(crate) fn require_global_refinement(
+    context: &ExtensionContext,
+    noun: &str,
+) -> Result<(), String> {
+    match context.scope {
+        HarnessScope::Global => Ok(()),
+        HarnessScope::Local => Err(format!(
+            "a {noun} is stored for every session, and this refinement is local to the session; \
+             only a global refinement writes one"
+        )),
+    }
 }
 
 /// Whether `name` is a definition name: lowercase letters, digits and
@@ -292,7 +310,12 @@ impl RefinementExtension for LearnedSkills {
         text
     }
 
-    fn validate(&self, edit: &ExtensionEdit, context: &ExtensionContext) -> Result<(), String> {
+    fn validate(
+        &self,
+        edit: &ExtensionEdit,
+        context: &ExtensionContext,
+    ) -> Result<ExtensionTarget, String> {
+        require_global_refinement(context, "learned skill")?;
         let agent_dir = agent_dir(context)?;
         let name = edit.id.as_deref().unwrap_or_default();
         skill_dir(agent_dir, name)?;
@@ -318,7 +341,11 @@ impl RefinementExtension for LearnedSkills {
                     .to_string(),
             );
         }
-        target(name, agent_dir, context).map(|_| ())
+        target(name, agent_dir, context).map(|target| match target {
+            Target::New(_) => ExtensionTarget::New,
+            Target::Learned(_) => ExtensionTarget::Owned,
+            Target::Users(_) => ExtensionTarget::Foreign,
+        })
     }
 
     fn apply(&self, edit: &ExtensionEdit, context: &ExtensionContext) -> Result<String, String> {
@@ -412,6 +439,7 @@ mod tests {
             cwd: env.cwd.clone(),
             agent_dir: Some(env.agent_dir.clone()),
             proposal_id: "refine_test".to_string(),
+            scope: HarnessScope::Global,
         }
     }
 
@@ -422,6 +450,7 @@ mod tests {
             title: Some(description.to_string()),
             content: body.to_string(),
             reason: None,
+            planned_target: None,
         }
     }
 
@@ -554,6 +583,40 @@ mod tests {
             proposals::list(&env.agent_dir)[0].path,
             project.join("taken").join(SKILL_FILE)
         );
+    }
+
+    #[test]
+    fn a_local_refinement_refuses_a_learned_skill_with_a_reason() {
+        register_refinement_extension(std::sync::Arc::new(LearnedSkills::new()));
+        let env = env();
+        let context = ExtensionContext {
+            scope: HarnessScope::Local,
+            ..context(&env)
+        };
+        let edit = skill_edit("deploys", "Use when deploying", "1. Build.");
+        let refused = LearnedSkills
+            .validate(&edit, &context)
+            .expect_err("a local run writes no learned skill");
+        assert!(refused.contains("local"), "{refused}");
+
+        let reply = serde_json::json!({
+            "summary": "s", "rationale": "r", "expectedOutcome": "o",
+            "edits": [{
+                "action": "create",
+                "kind": LEARNED_SKILL_KIND,
+                "id": "deploys",
+                "title": "Use when deploying",
+                "content": "1. Build.",
+            }],
+        })
+        .to_string();
+        let mut proposal = parse_proposal(&reply).expect("proposal");
+        let records = validate_extension_edits(&mut proposal, &context);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["applied"], false);
+        assert_eq!(records[0]["error"], refused.as_str());
+        assert!(proposal.edits.is_empty());
+        assert!(!env.agent_dir.join("skills").exists());
     }
 
     #[test]

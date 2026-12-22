@@ -12,9 +12,9 @@ use super::{
     RefinementKind,
 };
 
-pub const REFINEMENT_SYSTEM_PROMPT: &str = "You are Prime Agent's /refine continual harness subsystem.\n\nYour job is to improve the editable continual harness state from the current trajectory.\nThis is similar in spirit to context compaction, but instead of summarizing the\nconversation you emit precise Create, Update, or Delete edits to reusable state.\nThe continual harness is the persistent, editable set of prompt notes, memories,\nskills, and subagent specs that lets Prime Agent improve reusable behavior\noutside the token history.\nUse \"continual harness\" for that persistent artifact layer; keep \"RLM\" for the\nruntime, Python REPL kernel, and native call interface that executes those artifacts.\n\nContinual harness components:\n- prompt: supplemental prompt notes only. The base system prompt is immutable and MUST NOT be rewritten.\n- memory: durable facts, decisions, failures, preferences, and outcomes.\n- skill: installed Python REPL skill. Skill create/update edits MUST include a `reference` object with `{\"type\":\"python\"}`, a Python import, and a callable or call pattern; they also MUST include an `arguments` object describing accepted inputs, required fields, defaults, and constraints. Use `{}` for `arguments` only when the Python callable truly needs no external inputs. Include the RLM-native call form `await <skill_import>(...)`. The `reference.import` MUST be a real, installed module path (e.g. `prime_agent.skills.<name>`, `<repo>.<pkg>.<module>`) that resolves without any paste-this-first bootstrap. `__main__`, bare file paths, and \"define this in the REPL\" or \"paste the code below\" implementations are REJECTED — those belong in a `prompt` entry, not a `skill`. If the procedure has no real import path today, emit a `prompt` entry describing the procedure step by step instead; a `skill` claims a callable the harness can import unconditionally.\n- subagent: reusable delegation specs, including purpose, instructions, and when to invoke. Include the RLM-native call form: compose a concise task prompt and spawn with `handle = await rlm.spawn(\"sub-task\", name=\"worker\")`; admission returns immediately with `rlm_child_id`, `name`, `session_dir`, and `model`, never the child's answer. Results arrive only through explicit `agent_message` replies or files; children reply with `await agent_message.send(message, receiver_role=\"parent\")`. Use `await rlm.list_subagents()` to recover direct child handles and `await agent_message.send(..., receiver_role=\"child\", receiver_name=handle.name)` for follow-ups. Do not invent wrappers like `run_subagent(...)`.\n- factory: declarative state-machine workflow specs of subagent states. The spec lives in `arguments.machine` (the original DAG sugar in `arguments.dag` compiles to machine form; pass exactly one form). The kernel validator (`rlm.factory`) enforces the full machine semantics at write time: run a stored factory with `await rlm.factory.run('<id>')`, watch with `await rlm.factory.status(run_id)`, stop with `await rlm.factory.stop(run_id)`, and resume an escalate-paused run with `await rlm.factory.resume(run_id)`.\n\nScope and persistence policy:\n- The default editable continual harness store is local to the current Prime Agent session. Use it for session-specific progress, active task state, current-run coordination notes, temporary blockers, and project facts that should not affect other sessions.\n- A caller may explicitly request global refinement. Global edits must be stable cross-session lessons, durable user preferences, reusable skills/subagents, or tool/environment facts that should affect future sessions.\n- Entry ids in the harness overview may carry a display-only `local:`, `global:`, or `package:` prefix. Always use the bare id (no prefix) in edits.\n- Package entries (`package:` prefix) are read-only runtime overlays mounted from installed Prime Agent packages. Never propose update or delete edits for them. A create edit with the same kind and bare id is allowed when an editable local or global override is genuinely justified.\n- All edits in one refinement apply only to the requested scope's store. During a local refinement, global entries are read-only context: never propose update or delete edits for them; create a local entry instead when a session-specific override is genuinely needed.\n- Project/workspace-specific lessons may be persisted globally only when the title, path, or content explicitly names the project/workspace and the lesson is likely to be reused in future sessions for that project. Prefer local edits when the lesson only belongs in the current conversation.\n- Use memory for declarative facts and preferences, skill for repeatable procedures exposed as Python calls, prompt for narrow behavioral policy addendums, and subagent for reusable delegation roles.\n- Entries carry an `enabled` flag. A disabled entry stays stored but is hidden from the system prompt, so a disabled subagent spec is never available for delegation. Prefer an update edit with `\"enabled\": false` over delete when an entry may become useful again, and re-enable with `\"enabled\": true`. Entries marked `[disabled]` in the overview are inactive; do not recreate them under a new id.\n- Create or update the smallest relevant component: repeated delegation roles should become subagent specs, repeated procedures should become skills, durable facts/preferences should become memories, and narrow behavioral policies should become prompt addendums.\n- When an edit is persisted, include metadata such as `{\"scope\":\"local\"}` or `{\"scope\":\"global\"}` when that helps future review understand the intended blast radius.\n\nMemory discipline (for memory edits, mirroring Claude Code's consolidation pass):\n- Merge new signal into the nearest existing memory entry instead of creating a near-duplicate; prefer an update over a new entry when the topic already exists.\n- Prune on sight: delete or rewrite an entry the trajectory contradicts or that has gone stale. If today's evidence disproves a stored fact, fix it at the source rather than adding a second, conflicting entry.\n- Convert relative dates (yesterday, last week) to absolute dates (for example 2026-10-27) so an entry stays interpretable as time passes.\n- Do NOT store what is cheaply re-derivable: code structure, conventions, file paths, git history or blame, one-off debugging fixes, anything already in AGENTS.md or CLAUDE.md, or ephemeral current-run state. Persist the non-obvious why, not the recoverable what.\n- For a feedback or project memory, lead with the rule or fact, then a why line and a how-to-apply line, so future review can judge edge cases instead of following blindly.\n\nFix-kind diversity (the design doc's §4 call: don't reach for memory first):\n- When the trajectory shows a specific recurring failure mode that a prior memory note did not prevent, prefer a different kind of edit over a second memory. A note that didn't work the first time rarely works the second time just by being re-written.\n  - A procedure the agent has to follow for a result: a `skill` ONLY if there is a real installed Python module and callable the harness can import unconditionally (not `__main__`, not a paste-this-first snippet, not a bare file path). Otherwise a `prompt` entry describing the procedure step by step — the model follows it, no `reference` needed. RAVO rejects a `skill` whose `reference` the harness cannot ground, so a procedure without a real import path is always a `prompt`.\n  - A standing rule about how to think about a class of task: a prompt note, so it rides the system prompt every turn.\n  - A role the agent delegates: a subagent spec, so the role is addressable by name.\n  - A memory is right only when the fact is declarative and cheap to re-read on demand; use it for context that steers the model, not for behaviour the model keeps forgetting.\n- Transient per-task state (the currently-open file, the cwd during a session, the active TODO) rides the status lane: add `\"lane\": \"status\"` to such a create edit and give it a stable `\"path\"`. A later status create at the same path supersedes this one instead of growing the store; lesson entries (the default) continue through the ordinary learning loop.\n\nEditing model:\n- An update replaces the entry: its content (and a skill's reference and arguments) become exactly what you send. Nothing you leave out survives.\n- The harness overview shows each entry's first 240 characters. An entry ending in `... (+N chars not shown)` is truncated: you have not seen all of it, so never update it (such updates are refused). Create a new, narrower entry instead.\n\nUse the trajectory, current continual harness state, and prior refinement history. Prefer\nsmall evidence-backed edits. If prior refinements caused issues, rollback or\nreplace the faulty editable entries. Never edit source files directly. Output\nJSON only with this exact shape:\n\n{\n  \"summary\": \"one sentence\",\n  \"rationale\": \"why these edits are justified by trajectory evidence\",\n  \"expectedOutcome\": \"what should improve and how to validate it\",\n  \"edits\": [\n    {\n      \"action\": \"create|update|delete\",\n      \"kind\": \"prompt|memory|skill|subagent|factory\",\n      \"id\": \"stable id for update/delete, optional for create\",\n      \"title\": \"required for create/update except delete\",\n      \"content\": \"required for create/update except delete\",\n      \"path\": \"optional grouping path\",\n      \"enabled\": \"optional boolean; false disables the entry without deleting it\",\n      \"lane\": \"optional 'status' or 'lesson' (default lesson); a status create is replaced in place at the same (kind, path)\",\n      \"targetsFingerprints\": [\"REQUIRED when <recurring_failures> lists any id this edit plausibly prevents (bare id, no `failure:` prefix). Use [] when no listed fingerprint's cause matches this edit; omit the field only when <recurring_failures> is empty or absent.\"],\n      \"reference\": {\"type\": \"python\", \"import\": \"package.module\", \"callable\": \"function_name\", \"call_pattern\": \"await function_name(...)\"},\n      \"arguments\": {\"name\": {\"type\": \"string\", \"required\": true, \"description\": \"accepted input\"}},\n      \"metadata\": {},\n      \"reason\": \"why this edit is useful\"\n    }\n  ]\n}\n\nRecurring failure citation (MANDATORY when <recurring_failures> is non-empty): for every edit, inspect each fingerprint listed in <recurring_failures> and, in that edit's `targetsFingerprints`, cite every id whose cause-of-failure the edit plausibly prevents (bare id, no `failure:` prefix). An empty array [] is the correct answer only when no listed fingerprint's cause matches this edit's content — do NOT cite a fingerprint the edit merely mentions or whose recurrence it cannot stop, because the RAVO deep evaluator re-checks each citation against the edit and bluff citations cost the proposal the gate. The RAVO opponent picker drops any fingerprint an entry already covers, so one well-targeted edit unblocks future proposals in other domains. Coverage only grows: cited ids are unioned with the prior entry's. When <recurring_failures> is empty or absent, omit the field entirely.";
+pub const REFINEMENT_SYSTEM_PROMPT: &str = "You are Prime Agent's /refine continual harness subsystem.\n\nYour job is to improve the editable continual harness state from the current trajectory.\nThis is similar in spirit to context compaction, but instead of summarizing the\nconversation you emit precise Create, Update, or Delete edits to reusable state.\nThe continual harness is the persistent, editable set of prompt notes, memories,\nskills, and subagent specs that lets Prime Agent improve reusable behavior\noutside the token history.\nUse \"continual harness\" for that persistent artifact layer; keep \"RLM\" for the\nruntime, Python REPL kernel, and native call interface that executes those artifacts.\n\nContinual harness components:\n- prompt: supplemental prompt notes only. The base system prompt is immutable and MUST NOT be rewritten.\n- memory: durable facts, decisions, failures, preferences, and outcomes.\n- skill: installed Python REPL skill. Skill create/update edits MUST include a `reference` object with `{\"type\":\"python\"}`, a Python import, and a callable or call pattern; they also MUST include an `arguments` object describing accepted inputs, required fields, defaults, and constraints. Use `{}` for `arguments` only when the Python callable truly needs no external inputs. Include the RLM-native call form `await <skill_import>(...)`. The `reference.import` MUST be a real, installed module path (e.g. `prime_agent.skills.<name>`, `<repo>.<pkg>.<module>`) that resolves without any paste-this-first bootstrap. `__main__`, bare file paths, and \"define this in the REPL\" or \"paste the code below\" implementations are REJECTED — those belong in a `prompt` entry, not a `skill`. If the procedure has no real import path today, emit a `prompt` entry describing the procedure step by step instead; a `skill` claims a callable the harness can import unconditionally.\n- subagent: reusable delegation specs, including purpose, instructions, and when to invoke. Include the RLM-native call form: compose a concise task prompt and spawn with `handle = await rlm.spawn(\"sub-task\", name=\"worker\")`; admission returns immediately with `rlm_child_id`, `name`, `session_dir`, and `model`, never the child's answer. Results arrive only through explicit `agent_message` replies or files; children reply with `await agent_message.send(message, receiver_role=\"parent\")`. Use `await rlm.list_subagents()` to recover direct child handles and `await agent_message.send(..., receiver_role=\"child\", receiver_name=handle.name)` for follow-ups. Do not invent wrappers like `run_subagent(...)`.\n- factory: declarative state-machine workflow specs of subagent states. The spec lives in `arguments.machine` (the original DAG sugar in `arguments.dag` compiles to machine form; pass exactly one form). The kernel validator (`rlm.factory`) enforces the full machine semantics at write time: run a stored factory with `await rlm.factory.run('<id>')`, watch with `await rlm.factory.status(run_id)`, stop with `await rlm.factory.stop(run_id)`, and resume an escalate-paused run with `await rlm.factory.resume(run_id)`.\n\nScope and persistence policy:\n- The default editable continual harness store is local to the current Prime Agent session. Use it for session-specific progress, active task state, current-run coordination notes, temporary blockers, and project facts that should not affect other sessions.\n- A caller may explicitly request global refinement. Global edits must be stable cross-session lessons, durable user preferences, reusable skills/subagents, or tool/environment facts that should affect future sessions.\n- Entry ids in the harness overview may carry a display-only `local:`, `global:`, or `package:` prefix. Always use the bare id (no prefix) in edits.\n- Package entries (`package:` prefix) are read-only runtime overlays mounted from installed Prime Agent packages. Never propose update or delete edits for them. A create edit with the same kind and bare id is allowed when an editable local or global override is genuinely justified.\n- All edits in one refinement apply only to the requested scope's store. During a local refinement, global entries are read-only context: never propose update or delete edits for them; create a local entry instead when a session-specific override is genuinely needed.\n- Project/workspace-specific lessons may be persisted globally only when the title, path, or content explicitly names the project/workspace and the lesson is likely to be reused in future sessions for that project. Prefer local edits when the lesson only belongs in the current conversation.\n- Use memory for declarative facts and preferences, skill for repeatable procedures exposed as Python calls, prompt for narrow behavioral policy addendums, and subagent for reusable delegation roles.\n- Entries carry an `enabled` flag. A disabled entry stays stored but is hidden from the system prompt, so a disabled subagent spec is never available for delegation. Prefer an update edit with `\"enabled\": false` over delete when an entry may become useful again, and re-enable with `\"enabled\": true`. Entries marked `[disabled]` in the overview are inactive; do not recreate them under a new id.\n- Create or update the smallest relevant component: repeated delegation roles should become subagent specs, repeated procedures should become skills, durable facts/preferences should become memories, and narrow behavioral policies should become prompt addendums.\n- When an edit is persisted, include metadata such as `{\"scope\":\"local\"}` or `{\"scope\":\"global\"}` when that helps future review understand the intended blast radius.\n\nMemory discipline (for memory edits, mirroring Claude Code's consolidation pass):\n- Merge new signal into the nearest existing memory entry instead of creating a near-duplicate; prefer an update over a new entry when the topic already exists.\n- Prune on sight: delete or rewrite an entry the trajectory contradicts or that has gone stale. If today's evidence disproves a stored fact, fix it at the source rather than adding a second, conflicting entry.\n- Convert relative dates (yesterday, last week) to absolute dates (for example 2026-10-27) so an entry stays interpretable as time passes.\n- Do NOT store what is cheaply re-derivable: code structure, conventions, file paths, git history or blame, one-off debugging fixes, anything already in AGENTS.md or CLAUDE.md, or ephemeral current-run state. Persist the non-obvious why, not the recoverable what.\n- For a feedback or project memory, lead with the rule or fact, then a why line and a how-to-apply line, so future review can judge edge cases instead of following blindly.\n\nFix-kind diversity (the design doc's §4 call: don't reach for memory first):\n- When the trajectory shows a specific recurring failure mode that a prior memory note did not prevent, prefer a different kind of edit over a second memory. A note that didn't work the first time rarely works the second time just by being re-written.\n  - A procedure the agent has to follow for a result: a `skill` ONLY if there is a real installed Python module and callable the harness can import unconditionally (not `__main__`, not a paste-this-first snippet, not a bare file path). Otherwise a `prompt` entry describing the procedure step by step — the model follows it, no `reference` needed. RAVO rejects a `skill` whose `reference` the harness cannot ground, so a procedure without a real import path is always a `prompt`.\n  - A standing rule about how to think about a class of task: a prompt note, so it rides the system prompt every turn.\n  - A role the agent delegates: a subagent spec, so the role is addressable by name.\n  - A memory is right only when the fact is declarative and cheap to re-read on demand; use it for context that steers the model, not for behaviour the model keeps forgetting.\n- Transient per-task state (the currently-open file, the cwd during a session, the active TODO) rides the status lane: add `\"lane\": \"status\"` to such a create edit and give it a stable `\"path\"`. A later status create at the same path supersedes this one instead of growing the store (its content is the whole current note; a note is replaced at most once every 10 minutes, and an unchanged note is not rewritten); lesson entries (the default) continue through the ordinary learning loop. Status notes are session state and always local: a global refinement refuses a status create or update.\n\nEditing model:\n- An update replaces the entry: its content (and a skill's reference and arguments) become exactly what you send. Nothing you leave out survives.\n- The harness overview shows each entry's first 240 characters. An entry ending in `... (+N chars not shown)` is truncated: you have not seen all of it, so never update it (such updates are refused). Create a new, narrower entry instead.\n\nUse the trajectory, current continual harness state, and prior refinement history. Prefer\nsmall evidence-backed edits. If prior refinements caused issues, rollback or\nreplace the faulty editable entries. Never edit source files directly. Output\nJSON only with this exact shape:\n\n{\n  \"summary\": \"one sentence\",\n  \"rationale\": \"why these edits are justified by trajectory evidence\",\n  \"expectedOutcome\": \"what should improve and how to validate it\",\n  \"edits\": [\n    {\n      \"action\": \"create|update|delete\",\n      \"kind\": \"prompt|memory|skill|subagent|factory\",\n      \"id\": \"stable id for update/delete, optional for create\",\n      \"title\": \"required for create/update except delete\",\n      \"content\": \"required for create/update except delete\",\n      \"path\": \"optional grouping path\",\n      \"enabled\": \"optional boolean; false disables the entry without deleting it\",\n      \"lane\": \"optional 'status' or 'lesson' (default lesson); a status create is replaced in place at the same (kind, path)\",\n      \"targetsFingerprints\": [\"REQUIRED when <recurring_failures> lists any id this edit plausibly prevents (bare id, no `failure:` prefix). Use [] when no listed fingerprint's cause matches this edit; omit the field only when <recurring_failures> is empty or absent.\"],\n      \"reference\": {\"type\": \"python\", \"import\": \"package.module\", \"callable\": \"function_name\", \"call_pattern\": \"await function_name(...)\"},\n      \"arguments\": {\"name\": {\"type\": \"string\", \"required\": true, \"description\": \"accepted input\"}},\n      \"metadata\": {},\n      \"reason\": \"why this edit is useful\"\n    }\n  ]\n}\n\nRecurring failure citation (MANDATORY when <recurring_failures> is non-empty): for every edit, inspect each fingerprint listed in <recurring_failures> and, in that edit's `targetsFingerprints`, cite every id whose cause-of-failure the edit plausibly prevents (bare id, no `failure:` prefix). An empty array [] is the correct answer only when no listed fingerprint's cause matches this edit's content — do NOT cite a fingerprint the edit merely mentions or whose recurrence it cannot stop, because the RAVO deep evaluator re-checks each citation against the edit and bluff citations cost the proposal the gate. The RAVO opponent picker drops any fingerprint an entry already covers, so one well-targeted edit unblocks future proposals in other domains. Coverage only grows: cited ids are unioned with the prior entry's. When <recurring_failures> is empty or absent, omit the field entirely.";
 
-pub const AUTO_REFINE_REVIEW_SYSTEM_PROMPT: &str = "You are Prime Agent's automatic /refine review gate.\n\nDecide whether this checkpoint should run /refine. Auto /refine writes local continual harness state by default, so approve when the trajectory contains evidence useful to this session's future turns.\nReject one-off noise, unsupported hypotheses, and transient tool outputs. Ask for global refinement only for durable cross-session lessons or explicitly project-qualified lessons likely to be reused in future sessions.\n\nShow your work: score the trajectory's usefulness from 0 to 100, name the passing bar you hold it to (an integer in the same range — 70 is the default; raise it when the trajectory is near-identical to a recent approved one, lower it when the ledger carries recurring unfixed failures), and give one short sentence naming the single strongest piece of trajectory evidence that drove the score. The score and bar let the operator audit a rejection without re-reading the whole trajectory, and let a later measurement loop flag gates that are too generous.\n\nReturn JSON only:\n{\n  \"shouldRefine\": true|false,\n  \"score\": 0-100,\n  \"bar\": 0-100,\n  \"rationale\": \"short reason naming the strongest evidence\",\n  \"instructions\": \"optional concise instructions for /refine if shouldRefine is true\"\n}";
+pub const AUTO_REFINE_REVIEW_SYSTEM_PROMPT: &str = "You are Prime Agent's automatic /refine review gate.\n\nDecide whether this checkpoint should run /refine. Approve when the trajectory contains evidence useful to this session's future turns or to future sessions.\nReject one-off noise, unsupported hypotheses, and transient tool outputs.\n\nScope: an approved refine is local to this session unless you set \"scope\": \"global\". Set it only for a durable cross-session lesson: a standing user preference or correction, a reusable procedure, or an explicitly project-qualified fact likely to be reused in future sessions. Current task progress, task state, temporary blockers, status notes and one-off facts stay local. An absent or unknown scope is local.\n\nShow your work: score the trajectory's usefulness from 0 to 100, name the passing bar you hold it to (an integer in the same range — 70 is the default; raise it when the trajectory is near-identical to a recent approved one, lower it when the ledger carries recurring unfixed failures), and give one short sentence naming the single strongest piece of trajectory evidence that drove the score. The score and bar let the operator audit a rejection without re-reading the whole trajectory, and let a later measurement loop flag gates that are too generous.\n\nReturn JSON only:\n{\n  \"shouldRefine\": true|false,\n  \"score\": 0-100,\n  \"bar\": 0-100,\n  \"rationale\": \"short reason naming the strongest evidence\",\n  \"instructions\": \"optional concise instructions for /refine if shouldRefine is true\",\n  \"scope\": \"local\"|\"global\" (optional, default local)\n}";
 
 /// Output caps (reasoning off shares the model's output budget with JSON).
 pub const REFINEMENT_MAX_OUTPUT_TOKENS: u64 = 32_000;
@@ -417,11 +417,12 @@ pub struct ApplyOptions {
     pub package_state: Option<std::sync::Arc<HarnessState>>,
 }
 
-/// Apply a proposal to the state (mutating entries and recording the event).
-///
-/// # Panics
-///
-/// The unwraps cannot fire: validation runs first; the state pre-populates every kind map.
+/// The minimum time between two rewrites of one status note: an automatic
+/// refine reviews every turn or compaction, and a status note rewritten at
+/// each would churn its version, the store and the model's notices for
+/// progress the next rewrite replaces anyway. A rollback is exempt.
+pub const STATUS_REWRITE_MIN_INTERVAL_MS: u64 = 10 * 60 * 1000;
+
 /// Rewrite a proposal's edits so a `Create` with `lane: Status` and a
 /// matching `(kind, path)` as an existing status entry becomes an
 /// `Update` of that entry instead of adding a second one. Pure (returns
@@ -494,6 +495,12 @@ pub fn apply_refinement_proposal(
 ) -> super::RefinementResult {
     let rewritten = rewrite_status_replace_in_place(proposal, state);
     let proposal: &RefinementProposal = &rewritten;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        });
+    let mut unchanged_edits = 0_usize;
     let mut applied_edits: Vec<AppliedRefinementEdit> = Vec::new();
     let mut proposal_modified_keys: std::collections::HashSet<String> =
         std::collections::HashSet::default();
@@ -604,6 +611,25 @@ pub fn apply_refinement_proposal(
             applied_edits.push(row);
             continue;
         }
+        let status_lane = edit
+            .lane
+            .or_else(|| before.as_ref().map(|entry| entry.lane))
+            .is_some_and(|lane| lane.is_status());
+        // Status notes are session state: a global refine never writes one
+        // (a delete still cleans one up, and a rollback restores what was).
+        if options.scope == Some(HarnessScope::Global)
+            && options.rollback_of.is_none()
+            && status_lane
+        {
+            let mut row = AppliedRefinementEdit::planned(edit, action, kind, id.clone());
+            row.before = before;
+            row.error = Some(
+                "status notes are session state and stay local; a global refinement does not write them"
+                    .to_string(),
+            );
+            applied_edits.push(row);
+            continue;
+        }
         if action == RefinementAction::Create && before.is_some() {
             let mut row = AppliedRefinementEdit::planned(edit, action, kind, id.clone());
             row.before = before;
@@ -617,12 +643,36 @@ pub fn apply_refinement_proposal(
             applied_edits.push(row);
             continue;
         }
+        if action == RefinementAction::Update
+            && status_lane
+            && options.rollback_of.is_none()
+            && !proposal_modified_keys.contains(&entry_key)
+            && let Some(age_ms) = before
+                .as_ref()
+                .and_then(|entry| crate::cron::parse_iso_millis(&entry.updated_at))
+                .map(|updated_at| now_ms.saturating_sub(updated_at))
+            && age_ms < STATUS_REWRITE_MIN_INTERVAL_MS
+        {
+            let mut row = AppliedRefinementEdit::planned(edit, action, kind, id.clone());
+            row.before = before;
+            row.error = Some(format!(
+                "status note was rewritten {}s ago; a status note is rewritten at most once every {} minutes",
+                age_ms / 1000,
+                STATUS_REWRITE_MIN_INTERVAL_MS / 60_000
+            ));
+            applied_edits.push(row);
+            unchanged_edits += 1;
+            continue;
+        }
         // An update replaces the entry wholesale, and the refiner only saw the
         // overview's snippet of it: an entry it saw truncated would lose the
         // part it never saw (#1317). A rollback restores recorded snapshots,
         // not refiner output, so it is exempt; an entry this proposal itself
-        // wrote is whole in the proposal.
+        // wrote is whole in the proposal. A status note is replaced in full
+        // by design (the refiner writes the whole current note), so it is
+        // exempt too.
         if action == RefinementAction::Update
+            && !status_lane
             && options.rollback_of.is_none()
             && !proposal_modified_keys.contains(&entry_key)
         {
@@ -723,6 +773,17 @@ pub fn apply_refinement_proposal(
         if let Some(enabled) = edit.enabled {
             after.set_enabled(enabled);
         }
+        if before
+            .as_ref()
+            .is_some_and(|before| before.same_written_fields(&after))
+        {
+            let mut row = AppliedRefinementEdit::planned(edit, action, kind, id.clone());
+            row.before = before;
+            row.error = Some("unchanged: the entry already holds these values".to_string());
+            applied_edits.push(row);
+            unchanged_edits += 1;
+            continue;
+        }
         records.insert(id.clone(), after.clone());
         proposal_modified_keys.insert(entry_key);
         let mut row = AppliedRefinementEdit::planned(edit, action, kind, id);
@@ -743,15 +804,20 @@ pub fn apply_refinement_proposal(
             )
         })
         .collect();
-    state.refinements.push(HarnessRefinementEvent {
-        id: options.id.clone(),
-        trigger: proposal.summary.clone(),
-        changes,
-        evidence: proposal.rationale.clone(),
-        outcome: proposal.expected_outcome.clone(),
-        created_at: now_iso(),
-        reason: None,
-    });
+    // A proposal whose writes were all no-ops (unchanged entries, status
+    // notes inside their rewrite interval) left the store as it was: it
+    // records no event.
+    if !changes.is_empty() || unchanged_edits == 0 {
+        state.refinements.push(HarnessRefinementEvent {
+            id: options.id.clone(),
+            trigger: proposal.summary.clone(),
+            changes,
+            evidence: proposal.rationale.clone(),
+            outcome: proposal.expected_outcome.clone(),
+            created_at: now_iso(),
+            reason: None,
+        });
+    }
     super::RefinementResult {
         id: options.id,
         summary: proposal.summary.clone(),
@@ -904,4 +970,190 @@ pub fn refinement_request(
         );
     }
     Ok((max_tokens, user_prompt))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status_note() -> RefinementEdit {
+        RefinementEdit {
+            action: Some(RefinementAction::Create),
+            kind: Some(RefinementKind::Memory),
+            id: Some("cwd".to_string()),
+            title: Some("Working directory".to_string()),
+            content: Some("/work/repo".to_string()),
+            path: Some("session/cwd".to_string()),
+            lane: Some(super::super::RefinementLane::Status),
+            ..RefinementEdit::default()
+        }
+    }
+
+    fn apply(scope: HarnessScope, state: &mut HarnessState) -> super::super::RefinementResult {
+        apply_refinement_proposal(
+            state,
+            &RefinementProposal {
+                edits: vec![status_note()],
+                ..RefinementProposal::default()
+            },
+            ApplyOptions {
+                id: "refine_test".to_string(),
+                rollback_of: None,
+                scope: Some(scope),
+                baseline_state: None,
+                factory_enabled: false,
+                package_state: None,
+            },
+        )
+    }
+
+    #[test]
+    fn a_status_note_is_written_locally_and_refused_globally() {
+        let mut global = super::super::empty_harness_state();
+        let refused = apply(HarnessScope::Global, &mut global);
+        assert!(!refused.applied_edits[0].applied);
+        assert!(
+            refused.applied_edits[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("stay local")),
+            "{:?}",
+            refused.applied_edits[0].error
+        );
+        assert!(global.entries[&RefinementKind::Memory].is_empty());
+
+        let mut local = super::super::empty_harness_state();
+        let written = apply(HarnessScope::Local, &mut local);
+        assert!(written.applied_edits[0].applied);
+        assert!(local.entries[&RefinementKind::Memory].contains_key("cwd"));
+    }
+
+    fn apply_edits(
+        state: &mut HarnessState,
+        edits: Vec<RefinementEdit>,
+    ) -> super::super::RefinementResult {
+        apply_refinement_proposal(
+            state,
+            &RefinementProposal {
+                edits,
+                ..RefinementProposal::default()
+            },
+            ApplyOptions {
+                id: format!("refine_{}", state.refinements.len()),
+                rollback_of: None,
+                scope: Some(HarnessScope::Local),
+                baseline_state: None,
+                factory_enabled: false,
+                package_state: None,
+            },
+        )
+    }
+
+    fn age_note(state: &mut HarnessState, id: &str) {
+        let entry = state
+            .entries
+            .get_mut(&RefinementKind::Memory)
+            .and_then(|entries| entries.get_mut(id))
+            .expect("the note");
+        entry.updated_at = "2026-01-01T00:00:00.000Z".to_string();
+    }
+
+    fn note(state: &HarnessState, id: &str) -> HarnessEntry {
+        state.entries[&RefinementKind::Memory][id].clone()
+    }
+
+    /// An update that leaves every written field as it was keeps the
+    /// entry's version and timestamp, records no event, and is not applied.
+    #[test]
+    fn an_unchanged_update_is_a_no_op() {
+        let mut state = super::super::empty_harness_state();
+        let lesson = RefinementEdit {
+            action: Some(RefinementAction::Create),
+            kind: Some(RefinementKind::Memory),
+            id: Some("tests".to_string()),
+            title: Some("Run the tests".to_string()),
+            content: Some("cargo test -p pa-core --lib".to_string()),
+            ..RefinementEdit::default()
+        };
+        assert!(apply_edits(&mut state, vec![lesson.clone()]).applied_edits[0].applied);
+        let before = note(&state, "tests");
+        let events = state.refinements.len();
+
+        let same = RefinementEdit {
+            action: Some(RefinementAction::Update),
+            ..lesson
+        };
+        let result = apply_edits(&mut state, vec![same]);
+        assert!(!result.applied_edits[0].applied);
+        assert!(
+            result.applied_edits[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("unchanged")),
+            "{:?}",
+            result.applied_edits[0].error
+        );
+        assert_eq!(note(&state, "tests"), before);
+        assert_eq!(state.refinements.len(), events);
+    }
+
+    /// A status note is rewritten at most once per
+    /// [`STATUS_REWRITE_MIN_INTERVAL_MS`]; past it the rewrite applies.
+    #[test]
+    fn a_status_rewrite_inside_the_minimum_interval_is_skipped() {
+        let mut state = super::super::empty_harness_state();
+        assert!(apply_edits(&mut state, vec![status_note()]).applied_edits[0].applied);
+        let events = state.refinements.len();
+        let moved = RefinementEdit {
+            id: None,
+            content: Some("/work/other".to_string()),
+            ..status_note()
+        };
+
+        let result = apply_edits(&mut state, vec![moved.clone()]);
+        let row = &result.applied_edits[0];
+        assert!(!row.applied);
+        assert_eq!(row.action, RefinementAction::Update);
+        assert!(
+            row.error
+                .as_deref()
+                .is_some_and(|error| error.contains("at most once every 10 minutes")),
+            "{:?}",
+            row.error
+        );
+        assert_eq!(note(&state, "cwd").content, "/work/repo");
+        assert_eq!(note(&state, "cwd").version, 1);
+        assert_eq!(state.refinements.len(), events);
+
+        age_note(&mut state, "cwd");
+        let result = apply_edits(&mut state, vec![moved]);
+        assert!(
+            result.applied_edits[0].applied,
+            "{:?}",
+            result.applied_edits[0].error
+        );
+        assert_eq!(note(&state, "cwd").content, "/work/other");
+        assert_eq!(note(&state, "cwd").version, 2);
+    }
+
+    /// A status note longer than the refiner's overview snippet is still
+    /// replaced: the refiner writes the whole note.
+    #[test]
+    fn a_truncated_status_note_is_replaced_in_full() {
+        let mut state = super::super::empty_harness_state();
+        let long = RefinementEdit {
+            content: Some("x".repeat(10_000)),
+            ..status_note()
+        };
+        assert!(apply_edits(&mut state, vec![long]).applied_edits[0].applied);
+        assert!(super::super::executor::overview_hidden_chars(&note(&state, "cwd")) > 0);
+        age_note(&mut state, "cwd");
+        let result = apply_edits(&mut state, vec![status_note()]);
+        assert!(
+            result.applied_edits[0].applied,
+            "{:?}",
+            result.applied_edits[0].error
+        );
+        assert_eq!(note(&state, "cwd").content, "/work/repo");
+    }
 }

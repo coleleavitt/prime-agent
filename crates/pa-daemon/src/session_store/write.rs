@@ -157,6 +157,7 @@ impl SessionFile {
         if let Some(traces) = &self.trace_upload {
             traces.persisted(&self.path);
         }
+        pa_core::session::persist_observer::notify(&self.path);
         Ok(())
     }
 
@@ -224,6 +225,29 @@ impl SessionFile {
         self.persist_built_entry(entry)
     }
 
+    /// Persist a row the engine's in-memory session appended (a daemon
+    /// session's engine does not write the file): its id, type and
+    /// timestamp are kept, and its parent is this file's leaf. A row whose
+    /// id the file already holds was written before and is not written
+    /// again (`Ok(false)`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the row is not a session entry, or the append
+    /// fails (see [`Self::persist_entry`]).
+    pub(crate) fn persist_engine_entry(
+        &mut self,
+        entry: &pa_types::session::FileEntry,
+    ) -> Result<bool> {
+        let entry: SessionEntry = serde_json::from_value(serde_json::to_value(entry)?)
+            .context("an engine row as a session entry")?;
+        if self.by_id.contains_key(&entry.id) {
+            return Ok(false);
+        }
+        self.persist_built_entry(entry)?;
+        Ok(true)
+    }
+
     /// The durable-append core [`Self::persist_entry_at`] and the attribution
     /// append-once share: the entry arrives fully built (its id included),
     /// its line reaches the file first, and the entry joins the index only
@@ -262,6 +286,7 @@ impl SessionFile {
             if let Some(traces) = &self.trace_upload {
                 traces.persisted(&self.path);
             }
+            pa_core::session::persist_observer::notify(&self.path);
         } else {
             // The rewrite path serializes the whole index, so the entry must be
             // indexed first; a failed rewrite rolls the index back. The live
@@ -318,4 +343,39 @@ fn write_line<T: Serialize>(writer: &mut impl Write, value: &T) -> Result<()> {
     line.push('\n');
     writer.write_all(line.as_bytes())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod observer_tests {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    use super::SessionFile;
+
+    static SEEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    #[test]
+    fn a_rewrite_and_an_append_both_report_the_session_file() {
+        // One observer per process: this test binary's only one.
+        pa_core::session::persist_observer::install(Box::new(|path| {
+            SEEN.lock().unwrap().push(path.to_path_buf());
+        }));
+        let dir = std::env::temp_dir().join(format!("pa-observer-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("observed.jsonl");
+        let mut store = SessionFile::create("/work", None, 0);
+        store.set_path(path.clone());
+        // The file does not exist yet: the first row goes through the rewrite arm.
+        store
+            .persist_entry("custom", serde_json::json!({"customType": "t", "data": {}}))
+            .unwrap();
+        // The second is a durable append.
+        store
+            .persist_entry("custom", serde_json::json!({"customType": "t", "data": {}}))
+            .unwrap();
+        let seen = SEEN.lock().unwrap();
+        let ours = seen.iter().filter(|seen| **seen == path).count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ours, 2, "seen: {seen:?}");
+    }
 }

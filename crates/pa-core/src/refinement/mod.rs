@@ -132,6 +132,23 @@ impl HarnessEntry {
             ..self.clone()
         }
     }
+
+    /// Whether `other` holds the same values a write sets (title, content,
+    /// path, reference, arguments, metadata, lane, cited fingerprints and
+    /// the enabled flag): a write that changes none of them is a no-op,
+    /// which keeps the version and timestamps and records no event.
+    #[must_use]
+    pub fn same_written_fields(&self, other: &Self) -> bool {
+        self.title == other.title
+            && self.content == other.content
+            && self.path == other.path
+            && self.reference == other.reference
+            && self.arguments == other.arguments
+            && self.metadata == other.metadata
+            && self.lane == other.lane
+            && self.targets_fingerprints == other.targets_fingerprints
+            && self.is_enabled() == other.is_enabled()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -208,6 +208,9 @@ class RefinementEvent:
 
 
 _ENTRY_FIELDS = {field.name for field in fields(HarnessEntry)} - {"extra"}
+# The entry fields an upsert writes; the host owns the rest (scope, the
+# timestamps, version and every unmodelled key but `enabled`).
+_UPSERT_FIELDS = ("title", "content", "path", "reference", "arguments", "metadata", "source")
 _REFINEMENT_FIELDS = {field.name for field in fields(RefinementEvent)}
 # Top-level keys HarnessState models. Everything else in the store is
 # host-owned (`ravo`, `failures`, `trustWindows`) and is round-tripped.
@@ -370,11 +373,14 @@ class HarnessState:
         self.entries: dict[HarnessKind, dict[str, HarnessEntry]] = {kind: {} for kind in _KINDS}
         self.refinements: list[RefinementEvent] = []
         # Top-level keys this class does not model (`ravo`, `failures`,
-        # `trustWindows`, ...), as of the last call: save() writes them back.
+        # `trustWindows`, ...), as of the last call. Other writers own them:
+        # save() never sends them.
         self._extra: JsonObject = {}
         self._schema: JsonValue = 1
-        # Each viewed entry's payload as last adopted from the store.
+        # Each viewed entry's payload, and the refinement event ids, as last
+        # adopted from the store: save() sends only what differs from them.
         self._adopted: dict[tuple[HarnessKind, str], JsonObject] = {}
+        self._adopted_refinements: set[str] = set()
         self._global_target_state_dir: Path | None = None
         # Why the store's file failed to parse at the last call, if it did. The
         # host backs such a file up before a write replaces it.
@@ -421,6 +427,7 @@ class HarnessState:
         self.refinements = (
             [_event_from_payload(event) for event in events if _is_object(event)] if isinstance(events, list) else []
         )
+        self._adopted_refinements = {event.id for event in self.refinements}
         self.load_error = load_error
 
     def _entry_object(self, kind: HarnessKind, entry_id: str, payload: JsonObject) -> HarnessEntry:
@@ -508,11 +515,63 @@ class HarnessState:
         return target
 
     def save(self) -> "HarnessState":
+        """Write what this view changed since it last mirrored the store.
+
+        Each change is its own store call, made under the store's lock: an
+        entry removed from the view is deleted, a new or edited one upserted
+        (its ``enabled`` flag through ``set_enabled``), and a new refinement
+        event recorded. Entries the view left alone, and the top-level keys it
+        does not model (``ravo``, ``failures``, ``trustWindows``), keep what
+        other writers stored since the view was loaded.
+        """
         _require_refinements_enabled()
         if self.file_path is None:
             # in_memory: the view is the store.
             return self
-        _ = self._call("harness.save", document=self._document())
+        # The whole change set is read before the first call: each call
+        # re-mirrors the store, which drops the view's unsent additions.
+        deleted = [(kind, entry_id) for kind, entry_id in self._adopted if entry_id not in self.entries.get(kind, {})]
+        upserted: list[tuple[HarnessKind, str, JsonObject]] = []
+        toggled: list[tuple[HarnessKind, str, bool]] = []
+        for kind, records in self.entries.items():
+            for entry_id, entry in records.items():
+                payload = cast("JsonObject", _wire(_entry_payload(entry)))
+                before = self._adopted.get((kind, entry_id))
+                if payload == before:
+                    continue
+                if before is None or any(payload.get(name) != before.get(name) for name in _UPSERT_FIELDS):
+                    upserted.append((kind, entry_id, payload))
+                if entry.enabled != (before is None or before.get("enabled") is not False):
+                    toggled.append((kind, entry_id, entry.enabled))
+        recorded = [event for event in self.refinements if event.id not in self._adopted_refinements]
+        if not (deleted or upserted or toggled or recorded):
+            return self.load()
+        for kind, entry_id in deleted:
+            _ = self._call("harness.delete", kind=kind, id=entry_id)
+        for kind, entry_id, payload in upserted:
+            _ = self._write(
+                "harness.upsert",
+                kind,
+                entry_id,
+                title=payload.get("title"),
+                content=payload.get("content"),
+                path=payload.get("path"),
+                reference=payload.get("reference"),
+                arguments=payload.get("arguments"),
+                metadata=payload.get("metadata"),
+                source=payload.get("source"),
+            )
+        for kind, entry_id, enabled in toggled:
+            _ = self._call("harness.set_enabled", kind=kind, id=entry_id, enabled=enabled)
+        for event in recorded:
+            _ = self._call(
+                "harness.record_refinement",
+                trigger=event.trigger,
+                changes=event.changes,
+                evidence=event.evidence,
+                outcome=event.outcome,
+                id=event.id,
+            )
         return self
 
     def upsert(
