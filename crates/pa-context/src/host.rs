@@ -223,18 +223,20 @@ pub(crate) fn expand(session: &ContextSession, data: &Value) -> anyhow::Result<V
 
 /// `ctx.flush`: apply queued work on the next request (one cache rebuild).
 pub(crate) fn flush(session: &ContextSession) -> Value {
-    let queued = session.update(|state| {
+    let (queued, folds) = session.update(|state| {
         let queued = state.queued.len();
-        if queued > 0 {
+        let folds = state.compartments.len().saturating_sub(state.applied);
+        if queued + folds > 0 {
             state.flush_requested = true;
         }
-        queued
+        (queued, folds)
     });
-    if queued == 0 {
-        return json!({ "queued": 0, "note": "nothing queued; nothing to flush" });
+    if queued + folds == 0 {
+        return json!({ "queued": 0, "folds": 0, "note": "nothing queued or folded; nothing to flush" });
     }
     json!({
         "queued": queued,
+        "folds": folds,
         "appliesOn": "the next request (it costs one prompt-cache rebuild)"
     })
 }

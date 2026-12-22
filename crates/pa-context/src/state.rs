@@ -85,23 +85,6 @@ pub(crate) struct NudgeState {
     pub(crate) band: u8,
 }
 
-/// The emergency-drain latch (magic-context's hysteresis). Once usage crosses
-/// the force band the latch arms and the drain keeps running on every pass
-/// until usage falls a margin below the execute share, so the high-usage band
-/// drains in one sustained stretch instead of flapping a cache rewrite each
-/// turn around the threshold.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Latch {
-    /// Unix ms the latch armed; `None` when inactive.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) active_since_ms: Option<u64>,
-    /// Unix ms of the last drain that freed nothing; bypass is suppressed for
-    /// a backoff so a stuck drain does not spin on a warm cache.
-    #[serde(default)]
-    pub(crate) failure_at_ms: u64,
-}
-
 /// The session's state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,9 +115,6 @@ pub(crate) struct ContextState {
     /// `ctx.flush` asked the next request to apply queued work.
     #[serde(default)]
     pub(crate) flush_requested: bool,
-    /// The emergency-drain latch's hysteresis state.
-    #[serde(default)]
-    pub(crate) latch: Latch,
     #[serde(default)]
     pub(crate) historian: HistorianState,
     #[serde(default)]
@@ -153,7 +133,6 @@ impl Default for ContextState {
             applied: 0,
             frozen: None,
             flush_requested: false,
-            latch: Latch::default(),
             historian: HistorianState::default(),
             nudge: NudgeState::default(),
         }

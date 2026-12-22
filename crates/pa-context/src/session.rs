@@ -415,7 +415,6 @@ impl ContextSession {
                     window,
                     cold,
                     min_usage,
-                    now_ms: now,
                     execute: transform::execute_share(),
                 },
             );
